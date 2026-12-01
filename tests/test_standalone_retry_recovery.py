@@ -103,3 +103,20 @@ def test_live_web_retry_is_preserved_until_expiry_and_its_late_result_is_fenced(
 def test_standalone_recovery_requires_exact_owner_and_refreshes_replaced_claim(tmp_path):
     with child(tmp_path, "owner-guards", "unused") as process:
         assert process.wait(timeout=30) == 0
+
+
+@pytest.mark.parametrize("checkpoint", ["after-admission", "during-asr"])
+def test_running_managed_worker_takes_over_sigkilled_web_retry_on_tick(tmp_path, checkpoint):
+    with child(tmp_path, "periodic", checkpoint) as managed:
+        assert managed.wait(timeout=40) == 0
+
+
+@pytest.mark.parametrize("owner", ["dead", "unknown"])
+def test_inactive_web_retry_status_agrees_across_recording_surfaces(tmp_path, owner):
+    with child(tmp_path, "web", "during-asr") as web:
+        await_checkpoint(tmp_path, web)
+        web.kill()
+        assert web.wait(timeout=5) == -signal.SIGKILL
+
+    with child(tmp_path, "status-surfaces", owner) as inspection:
+        assert inspection.wait(timeout=30) == 0

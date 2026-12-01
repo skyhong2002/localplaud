@@ -4,9 +4,12 @@ import hashlib
 import importlib
 import os
 import re
+import signal
 import sys
 import time
 import wave
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Event
@@ -22,6 +25,7 @@ from localplaud.asr.base import Segment, Transcript, Word
 from localplaud.config import get_settings
 from localplaud.db.models import ExecutionProfile, FileStatus, PlaudFile, StageAttempt, StageName
 from localplaud.db.session import init_db, session_scope
+from localplaud.db.tenancy import system_scope
 from localplaud.poller import poll
 from localplaud.preferences import (
     DEFAULT_WORKSPACE_PREFERENCES,
@@ -30,6 +34,8 @@ from localplaud.preferences import (
 )
 from localplaud.providers.service import resolve_recording_profile
 from localplaud.worker import claims, pipeline
+from localplaud.worker.daemon import DaemonJobs
+from tests.test_standalone_retry_recovery import await_checkpoint, child
 
 api = importlib.import_module("localplaud.api.app")
 FILE_ID = "synthetic-retry"
@@ -40,8 +46,8 @@ CORRECTION = "Manually corrected fixture transcript"
 WAV_FRAMES = bytes(32_000)
 
 
-def wait_for_file(path):
-    deadline = time.monotonic() + 30
+def wait_for_file(path, *, timeout=30):
+    deadline = time.monotonic() + timeout
     while not path.exists():
         assert time.monotonic() < deadline, f"timed out waiting for {path.name}"
         time.sleep(0.02)
@@ -244,6 +250,152 @@ def assert_open_lease(result):
     assert result["lease"].replace(tzinfo=UTC) > datetime.now(UTC) + timedelta(hours=1), result
     assert result["intent"]["snapshot"]["stages"]["transcribe"]["model"] == MODEL_B, result
     assert not result["retry_count"] and result["retry_due"] is None, result
+
+
+@contextmanager
+def installed_managed_worker(settings):
+    owner, previous = poll.register_daemon_owner()
+    scheduler = BackgroundScheduler()
+    jobs = DaemonJobs(settings, owner, scheduler)
+    try:
+        # Match service startup once, before the Web-only retry even exists.
+        with system_scope():
+            assert poll.reset_inflight(force=True, previous_owner=previous) == 0
+        jobs.install()
+        worker = scheduler.get_job("worker")
+        assert worker is not None and scheduler.get_job("sync") is None
+        yield worker.func
+    finally:
+        jobs.shutdown()
+        poll.release_daemon_owner(owner)
+
+
+def periodic_takeover(root, checkpoint):
+    init_db()
+    settings = get_settings()
+    assert not settings.poller.enabled
+    assert settings.pipeline.retry_max_attempts == settings.pipeline.retry_exhausted_interval_seconds == 0
+
+    with installed_managed_worker(settings) as tick:
+        with child(root, "web", checkpoint) as web:
+            await_checkpoint(root, web)
+            live = snapshot()
+            assert_open_lease(live)
+            assert live["raw"][1] == MODEL_A
+            assert tick() == 0
+            assert snapshot() == live
+            web.kill()
+            assert web.wait(timeout=5) == -signal.SIGKILL
+
+        assert snapshot() == live  # SIGKILL could not run application cleanup.
+        assert live["lease"].replace(tzinfo=UTC) > datetime.now(UTC) + timedelta(hours=23)
+        select_default_model(MODEL_C)
+        with session_scope() as session:
+            assert get_workspace_preferences(session)["auto_process_new_recordings"] is False
+            current = resolve_recording_profile(session, FILE_ID).to_dict()
+            assert current["stages"]["transcribe"]["model"] == MODEL_C
+
+        calls = []
+        entered, release = Event(), Event()
+
+        def fake_asr(wav, selected):
+            assert wav == root / "fixture.wav"
+            calls.append(selected.asr.mlx_whisper.model)
+            entered.set()
+            assert release.wait(10), "concurrent tick did not finish"
+            return transcript(calls[-1])
+
+        with patch.object(pipeline.transcribe, "run_asr", fake_asr), ThreadPoolExecutor(2) as threads:
+            first = threads.submit(tick)
+            try:
+                # Start the competitor while the first tick is executing ASR, with
+                # a new claim already committed. A second tick must return promptly.
+                deadline = time.monotonic() + 8
+                while not entered.wait(0.05) and not first.done() and time.monotonic() < deadline:
+                    pass
+                assert entered.is_set(), (
+                    f"ordinary tick never reclaimed lease: "
+                    f"result={first.result() if first.done() else 'still running'} "
+                    f"unchanged={snapshot() == live}"
+                )
+                takeover = snapshot()
+                assert takeover["token"] and takeover["token"] != live["token"]
+                assert takeover["intent"]["id"] == live["intent"]["id"]
+                assert threads.submit(tick).result(timeout=4) in {None, 0}
+                assert snapshot() == takeover
+            finally:
+                release.set()
+            assert first.result(timeout=10) == 1
+            assert tick() == 0
+
+        result = snapshot()
+        assert_complete(TestClient(api.app), result)
+        assert calls == [MODEL_B]
+        assert result["corrected"] == live["corrected"]
+        expected = list(live["speech"])
+        if checkpoint == "during-asr":
+            expected[-1] = (MODEL_B, "failed")
+        assert result["speech"] == expected + [(MODEL_B, "completed")]
+        with wave.open(str(root / "fixture.wav"), "rb") as wav:
+            assert wav.readframes(16_000) == WAV_FRAMES
+
+
+def inactive_status_surfaces(owner):
+    init_db()
+    settings = get_settings()
+    if owner == "unknown":
+        # Only the claimed process's namespace changes. Keep the original token,
+        # attempt and future expiry so unknown cannot be treated as proven dead.
+        with session_scope() as session:
+            row = session.get(PlaudFile, FILE_ID)
+            intent = row.transcription_retry
+            row.transcription_retry = intent | {
+                "standalone_owner": intent["standalone_owner"] | {"scope": "foreign-fixture"}
+            }
+
+    before = snapshot()
+    assert_open_lease(before)
+    client = TestClient(api.app)
+    retry = client.get(RETRY_PATH)
+    detail = client.get(FILE_PATH, params={"tab": "transcript", "view": "raw", "workspace": "true"})
+    usage = client.get(f"/api/files/{FILE_ID}/usage")
+    assert retry.status_code == detail.status_code == usage.status_code == 200
+    attempts = [a for a in usage.json()["attempts"] if a["stage"] == "transcribe"]
+    assert [(a["attempt"], a["model"], a["status"]) for a in attempts[:2]] == [
+        (1, MODEL_A, "completed"), (2, MODEL_B, "failed"),
+    ]
+    assert len(attempts) == 3 and attempts[-1]["attempt"] == 3 and attempts[-1]["model"] == MODEL_B
+    assert attempts[-1]["completed_at"] is None
+
+    label = "Worker status unverified" if owner == "unknown" else "Waiting for processing"
+    expected_retry = "Worker status unverified" if owner == "unknown" else "Transcription interrupted"
+    assert 'data-active="false"' in retry.text and expected_retry in retry.text
+    assert 'data-retry-resume' not in retry.text
+    guidance = "waiting for a worker" if owner == "dead" else "may need to expire"
+    assert guidance in retry.text
+    badge = re.search(r'id="recording-state-label"[^>]*>([^<]+)', detail.text)[1]
+    assert badge == label
+    assert f'data-file-status-label="{badge}"' in retry.text
+    assert snapshot() == before  # GETs may project effective status but cannot write history.
+    if owner == "unknown":
+        with installed_managed_worker(settings) as tick:
+            assert tick() == 0
+        assert snapshot() == before
+
+    sidebar = re.search(rf'<a [^>]*data-recording-id="{FILE_ID}".*?</a>', detail.text, re.S)[0]
+    assert label in sidebar, f"active sidebar disagrees with detail badge: {sidebar}"
+    details = detail.text.split('id="processing-details"', 1)[1].split("</details>", 1)[0]
+    assert "synthetic-b" in details
+    stages, ledger = details.split("Attempt usage ledger", 1)
+    stage_label = "unverified" if owner == "unknown" else "interrupted"
+    assert 'class="st running"' not in stages
+    assert stage_label in stages.casefold()
+    if owner == "unknown":
+        assert 'class="st interrupted"' not in stages, "unknown ownership cannot prove interruption"
+    for attempt in attempts:
+        assert re.search(rf'#{attempt["attempt"]}\b[^<]*{attempt["model"]}', ledger), ledger
+    assert stage_label in ledger.casefold(), "the ledger should describe the stale attempt"
+    assert attempts[-1].get("effective_status", attempts[-1]["status"]) == stage_label
 
 
 def managed_startup(expected_reset, expected_drain):
@@ -472,6 +624,10 @@ def main():
         web_process(root, checkpoint)
     elif phase == "owner-guards":
         owner_guards(root)
+    elif phase == "periodic":
+        periodic_takeover(root, checkpoint)
+    elif phase == "status-surfaces":
+        inactive_status_surfaces(checkpoint)
     else:
         assert phase == "replacement"
         replacement_process(root, checkpoint)
