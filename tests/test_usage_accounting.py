@@ -8,12 +8,12 @@ import pytest
 from sqlalchemy import create_engine, inspect, select, text
 
 
-def _reset(monkeypatch, tmp_path):
+def _reset(monkeypatch, tmp_path, *, asr_provider="faster-whisper"):
     import localplaud.db.session as db_session
     from localplaud.config import get_settings
 
     monkeypatch.setenv("LOCALPLAUD_STORE__DATABASE_URL", f"sqlite:///{tmp_path / 'usage.db'}")
-    monkeypatch.setenv("LOCALPLAUD_ASR__PROVIDER", "faster-whisper")
+    monkeypatch.setenv("LOCALPLAUD_ASR__PROVIDER", asr_provider)
     monkeypatch.setenv("LOCALPLAUD_PIPELINE__CONVERT", "false")
     monkeypatch.setenv("LOCALPLAUD_PIPELINE__DIARIZE", "false")
     monkeypatch.setenv("LOCALPLAUD_PIPELINE__POLISH", "false")
@@ -428,6 +428,141 @@ def test_pipeline_persists_priced_attempt_and_usage_api(monkeypatch, tmp_path):
     page = client.get("/file/priced")
     assert "Attempt usage ledger" in page.text
     assert "60.0 audio s" in page.text
+
+
+def test_forced_asr_failure_attributes_selected_model_and_preserves_prior_artifact(
+    monkeypatch, tmp_path
+):
+    from fastapi.testclient import TestClient
+
+    import localplaud.worker.pipeline as pipeline
+    from localplaud.api.app import app
+    from localplaud.asr.base import Segment, Transcript
+    from localplaud.db.models import (
+        ExecutionProfile,
+        FileStatus,
+        ModelCatalogEntry,
+        PlaudFile,
+        StageAttempt,
+        StageName,
+        StageRun,
+    )
+    from localplaud.db.models import Transcript as TranscriptRow
+    from localplaud.db.session import session_scope
+
+    model_a, model_b = "synthetic-model-a", "synthetic-model-b"
+    monkeypatch.setenv("LOCALPLAUD_ASR__MLX_WHISPER__MODEL", model_a)
+    settings = _reset(monkeypatch, tmp_path, asr_provider="mlx-whisper")
+    file_id = "asr-retry"
+    audio = tmp_path / "retry.wav"
+    audio.write_bytes(b"RIFF")
+    with session_scope() as session:
+        session.add(
+            PlaudFile(
+                id=file_id,
+                filename="Synthetic recording",
+                generated_title="Synthetic transcript",
+                status=FileStatus.downloaded,
+                audio_path=str(audio),
+                duration_ms=60_000,
+            )
+        )
+        profile = session.scalar(select(ExecutionProfile).where(ExecutionProfile.is_system_default))
+        profile.cost_ceiling = 0.10
+        selection = next(item for item in profile.stage_selections if item.stage == "transcribe")
+        selection.model_entry.capabilities = selection.model_entry.capabilities | {
+            "metadata": {"pricing": {"audio_per_minute_usd": 0.006}}
+        }
+        session.add(
+            ModelCatalogEntry(
+                connection_id=selection.connection_id,
+                model_key=model_b,
+                display_name=model_b,
+                capabilities=selection.model_entry.capabilities | {
+                    "metadata": {"pricing": {"audio_per_minute_usd": 0.012}}
+                },
+            )
+        )
+
+    calls = []
+    run_query = select(StageRun).where(
+        StageRun.file_id == file_id, StageRun.stage == StageName.transcribe
+    )
+    attempt_query = select(StageAttempt).where(
+        StageAttempt.file_id == file_id, StageAttempt.stage == StageName.transcribe
+    ).order_by(StageAttempt.attempt)
+    raw_query = select(TranscriptRow).where(TranscriptRow.file_id == file_id)
+
+    def fake_asr(_wav, candidate_settings):
+        model = candidate_settings.asr.mlx_whisper.model
+        with session_scope() as session:
+            calls.append((model, session.scalar(run_query).model))
+        if len(calls) == 2:
+            raise RuntimeError("synthetic ASR failure")
+        return Transcript(
+            segments=[Segment(text=f"Transcript from {model}", start=0, end=60)],
+            language="en",
+            duration=60,
+            provider="mlx-whisper",
+            model=model,
+        )
+
+    monkeypatch.setattr(pipeline.transcribe, "run_asr", fake_asr)
+    pipeline.process_file(file_id, settings)
+    with session_scope() as session:
+        original = session.scalar(raw_query)
+        selection = session.scalar(
+            select(ExecutionProfile).where(ExecutionProfile.is_system_default)
+        ).stage_selections
+        transcribe = next(item for item in selection if item.stage == "transcribe")
+        transcribe.model_entry = session.scalar(
+            select(ModelCatalogEntry).where(
+                ModelCatalogEntry.connection_id == transcribe.connection_id,
+                ModelCatalogEntry.model_key == model_b,
+            )
+        )
+
+    with pytest.raises(RuntimeError, match="synthetic ASR failure"):
+        pipeline.process_file(file_id, settings, force=True)
+
+    response = TestClient(app).get(f"/api/files/{file_id}/usage")
+    assert response.status_code == 200
+    usage = response.json()
+    asr_usage = [attempt for attempt in usage["attempts"] if attempt["stage"] == "transcribe"]
+    with session_scope() as session:
+        run = session.scalar(run_query)
+        first, failed = session.scalars(attempt_query).all()
+        raw = session.scalar(raw_query)
+        assert (raw.id, raw.text, raw.model, raw.resolved_profile_snapshot) == (
+            original.id, original.text, model_a, original.resolved_profile_snapshot
+        )
+        assert first.resolved_profile_snapshot == raw.resolved_profile_snapshot
+        assert run.status == failed.status == "failed"
+        assert run.resolved_profile_snapshot == failed.resolved_profile_snapshot
+        assert failed.resolved_profile_snapshot["stages"]["transcribe"]["model"] == model_b
+        assert [first.estimated_cost_usd, failed.estimated_cost_usd] == pytest.approx([0.006, 0.012])
+        assert {
+            "invoked and running": calls,
+            "attempts": [first.model, failed.model],
+            "failed run": run.model,
+            "usage API": [attempt["model"] for attempt in asr_usage],
+        } == {
+            "invoked and running": [(model_a, model_a), (model_b, model_b)],
+            "attempts": [model_a, model_b],
+            "failed run": model_b,
+            "usage API": [model_a, model_b],
+        }
+    assert [attempt["estimated_cost_usd"] for attempt in asr_usage] == pytest.approx([0.006, 0.012])
+    assert usage["totals"]["estimated_cost_usd"] == pytest.approx(0.018)
+
+    pipeline.process_file(file_id, settings, force=True)
+    with session_scope() as session:
+        attempts = session.scalars(attempt_query).all()
+        assert [(attempt.status.value, attempt.model) for attempt in attempts] == [
+            ("completed", model_a), ("failed", model_b), ("completed", model_b)
+        ]
+        assert attempts[-1].estimated_cost_usd == pytest.approx(0.012)
+        assert session.scalar(raw_query).model == session.scalar(run_query).model == model_b
 
 
 def test_failed_then_successful_stage_keeps_both_attempts(monkeypatch, tmp_path):

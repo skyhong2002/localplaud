@@ -660,14 +660,21 @@ def _set_stage_in_session(
         run.started_at = now
         run.completed_at = None
         selection = (snapshot or {}).get("stages", {}).get(profile_stage) or {}
+        selected_provider = (selection.get("connection") or "").split(":", 1)[-1] or None
+        selected_model = selection.get("model")
+        if stage == StageName.transcribe:
+            # A failed ASR attempt can leave a previous transcript available.
+            # The run describes the new attempt as soon as it starts.
+            run.provider = selected_provider
+            run.model = selected_model
         session.add(
             StageAttempt(
                 file_id=file_id,
                 stage=stage,
                 attempt=run.attempts,
                 status=StageStatus.running,
-                provider=(selection.get("connection") or "").split(":", 1)[-1] or None,
-                model=selection.get("model"),
+                provider=selected_provider,
+                model=selected_model,
                 resolved_profile_snapshot=snapshot,
                 started_at=now,
             )
