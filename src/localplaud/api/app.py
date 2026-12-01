@@ -1427,7 +1427,8 @@ def file_usage(file_id: str) -> dict:
     from ..providers.usage import cost_budget_status
 
     with session_scope() as session:
-        if session.get(PlaudFile, file_id) is None:
+        recording = session.get(PlaudFile, file_id)
+        if recording is None:
             raise HTTPException(status_code=404, detail="recording not found")
         rows = list(
             session.scalars(
@@ -1436,14 +1437,21 @@ def file_usage(file_id: str) -> dict:
                 .order_by(StageAttempt.id)
             )
         )
-        budget = cost_budget_status(
-            session, file_id, resolve_recording_profile(session, file_id).to_dict()
+        snapshot = resolve_recording_profile(session, file_id).to_dict()
+        budget = cost_budget_status(session, file_id, snapshot)
+        retry = (
+            _transcription_retry_state(session, recording, get_settings(), snapshot=snapshot)
+            if any(row.status == StageStatus.running for row in rows) else {}
         )
+        stage_numbers = {run.stage: run.attempts for run in recording.stage_runs}
     attempts = [
         {
             "stage": row.stage.value,
             "attempt": row.attempt,
             "status": row.status.value,
+            "effective_status": _effective_processing_status(
+                row.stage, row.status, row.attempt, stage_numbers, retry
+            ),
             "provider": row.provider,
             "model": row.model,
             "latency_ms": row.latency_ms,
@@ -3368,25 +3376,27 @@ def _transcription_retry_state(
     }
 
 
+def _effective_processing_status(stage, status, number: int, stage_numbers: dict, retry: dict) -> str:
+    if status != StageStatus.running:
+        return status.value
+    # A newer attempt is evidence that an unfinished historical attempt
+    # is no longer executing. Keep the persisted ledger unchanged.
+    if number < stage_numbers.get(stage, 0):
+        return "interrupted"
+    if stage == StageName.transcribe and number == retry.get("latest_attempt_number"):
+        return retry["attempt_running_status"]
+    return retry.get("running_status", "running")
+
+
 def _processing_details(recording, attempt_rows, retry: dict) -> dict:
     stage_numbers = {run.stage: run.attempts for run in recording.stage_runs}
-
-    def display_status(stage, status, number):
-        if status != StageStatus.running:
-            return status.value
-        # Keep the ledger immutable. A newer attempt is evidence that an
-        # unfinished historical attempt is no longer executing.
-        if number < stage_numbers.get(stage, 0):
-            return "interrupted"
-        if stage == StageName.transcribe and number == retry.get("latest_attempt_number"):
-            return retry["attempt_running_status"]
-        return retry.get("running_status", "running")
-
     return {
         "stages": [
             {
                 "name": stage.stage.value,
-                "status": display_status(stage.stage, stage.status, stage.attempts),
+                "status": _effective_processing_status(
+                    stage.stage, stage.status, stage.attempts, stage_numbers, retry
+                ),
                 "attempts": stage.attempts,
                 "provider": stage.provider,
                 "model": stage.model,
@@ -3411,7 +3421,9 @@ def _processing_details(recording, attempt_rows, retry: dict) -> dict:
                 {
                     "stage": item.stage.value,
                     "attempt": item.attempt,
-                    "status": display_status(item.stage, item.status, item.attempt),
+                    "status": _effective_processing_status(
+                        item.stage, item.status, item.attempt, stage_numbers, retry
+                    ),
                     "provider": item.provider,
                     "model": item.model,
                     "latency_ms": item.latency_ms,

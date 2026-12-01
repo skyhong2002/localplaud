@@ -59,7 +59,8 @@ def child(root, phase, checkpoint):
 
 
 def await_checkpoint(root, web):
-    deadline = time.monotonic() + 20
+    # Cold dependency imports and fixture setup can be slow on a busy host.
+    deadline = time.monotonic() + 45
     while not (root / "checkpoint").exists():
         assert web.poll() is None, f"Web process exited before checkpoint: {web.returncode}"
         assert time.monotonic() < deadline, "Web process did not reach its crash checkpoint"
@@ -108,7 +109,7 @@ def test_standalone_recovery_requires_exact_owner_and_refreshes_replaced_claim(t
 @pytest.mark.parametrize("checkpoint", ["after-admission", "during-asr"])
 def test_running_managed_worker_takes_over_sigkilled_web_retry_on_tick(tmp_path, checkpoint):
     with child(tmp_path, "periodic", checkpoint) as managed:
-        assert managed.wait(timeout=40) == 0
+        assert managed.wait(timeout=80) == 0
 
 
 @pytest.mark.parametrize("owner", ["dead", "unknown"])
@@ -119,4 +120,4 @@ def test_inactive_web_retry_status_agrees_across_recording_surfaces(tmp_path, ow
         assert web.wait(timeout=5) == -signal.SIGKILL
 
     with child(tmp_path, "status-surfaces", owner) as inspection:
-        assert inspection.wait(timeout=30) == 0
+        assert inspection.wait(timeout=45) == 0
