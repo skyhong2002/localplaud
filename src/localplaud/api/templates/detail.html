@@ -224,7 +224,9 @@
       {% endif %}
       {% else %}
       {% set generation_pending = f.has_audio and (f.status == 'processing' or (request.query_params.get('queued') and f.status in ('downloaded', 'downloading', 'processing'))) %}
-      {% if generation_pending %}
+      {% if retry %}
+      <div class="empty" data-retry-empty>{{ icon('waveform', none, cls='empty-icon') }}{{ t('Transcript is not available yet.') }}</div>
+      {% elif generation_pending %}
       <div class="empty generate-empty" data-generation-progress>
         {{ icon('rotate-cw', none, cls='empty-icon generate-progress-icon') }}
         <strong class="empty-title" id="generation-progress-title">{{ t('Generating…') if f.status == 'processing' else t('Queued for generation') }}</strong>
@@ -943,6 +945,8 @@
           badge.classList.add(body.dataset.fileStatus);
           badge.textContent = tr(body.dataset.fileStatus);
         }
+        const empty = recordingShell.querySelector('[data-retry-empty]');
+        if (empty) empty.hidden = !!body.querySelector('.transcription-retry-links');
         pending = false;
         if (message) notice(message);
         else if (announcement !== previous || feedback.dataset.unavailable) notice(announcement || '', false);
