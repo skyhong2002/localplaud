@@ -455,7 +455,9 @@ A successful speech attempt commits the new raw result, attempt outcome, and a
 resume checkpoint together. If interrupted after publication, the daemon resumes
 dependent processing from the saved result without repeating speech recognition.
 If preparation fails and no automatic retry is scheduled, the workspace shows
-the error and offers a new transcription retry.
+the error, the model saved with the accepted retry, and a separate action to
+start a new retry with today's selection. Once a first transcript is available,
+an open Transcript tab loads it and preserves focus on surviving controls.
 
 Runtime admission (2026-10-18): recording processing claims share the host's
 `pipeline.concurrency` limit across workspaces, daemon slots, CLI work, and manual

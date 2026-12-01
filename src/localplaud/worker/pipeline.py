@@ -638,7 +638,7 @@ def _set_stage_in_session(
     error: str | None = None,
     expected_stale_generation: object = _STALE_GENERATION_UNSET,
 ) -> None:
-    _assert_processing_claim_in_session(session, file_id)
+    recording = _assert_processing_claim_in_session(session, file_id)
     now = datetime.now(UTC)
     run = session.scalar(
         select(StageRun).where(StageRun.file_id == file_id, StageRun.stage == stage)
@@ -669,6 +669,13 @@ def _set_stage_in_session(
             # The run describes the new attempt as soon as it starts.
             run.provider = selected_provider
             run.model = selected_model
+            claim = current_processing_claim()
+            if recording.transcription_retry is not None and claim is not None:
+                recording.transcription_retry = {
+                    **recording.transcription_retry,
+                    "attempt": run.attempts,
+                    "attempt_claim": hashlib.sha256(claim.token.encode()).hexdigest(),
+                }
         session.add(
             StageAttempt(
                 file_id=file_id,

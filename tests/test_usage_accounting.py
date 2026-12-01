@@ -996,7 +996,7 @@ def test_summary_cost_projection_accounts_for_bounded_ollama_sections(monkeypatc
 
 
 @pytest.mark.parametrize(
-    "scenario", ["direct", "queued", "published", "conversion", "backoff", "stale"]
+    "scenario", ["direct", "queued", "published", "conversion", "backoff", "stale", "historical"]
 )
 def test_workspace_retries_actual_asr_without_discarding_saved_transcript(
     monkeypatch, tmp_path, scenario
@@ -1102,6 +1102,17 @@ def test_workspace_retries_actual_asr_without_discarding_saved_transcript(
     started = []
     monkeypatch.setattr(api, "tracked_thread", DeferredWorker)
     monkeypatch.setattr("localplaud.poller.poll.current_daemon_owner", lambda: "retry-owner")
+    if scenario == "historical":
+        from localplaud.db.models import StageStatus
+
+        with session_scope() as session:
+            legacy = session.scalar(select(StageAttempt).where(
+                StageAttempt.file_id == file_id, StageAttempt.stage == StageName.transcribe,
+                StageAttempt.attempt == 2,
+            ))
+            legacy.status = StageStatus.running
+            legacy.model = "historical-model"
+        assert "Transcription interrupted" in client.get(retry_path).text
     assert client.post(retry_path, data={"selection": "stale"}).status_code == 409
     assert not started
     assert client.post(retry_path, data={"selection": selection}).status_code == 202
@@ -1110,6 +1121,8 @@ def test_workspace_retries_actual_asr_without_discarding_saved_transcript(
     during = client.get(retry_path).text
     assert 'data-active="true"' in during and "Retry transcription" not in during
     assert "Transcription completed" not in during
+    assert "Transcription retry queued" in during and model_b in during
+    assert "historical-model" not in during
     target, args, kwargs = started[0]
     if scenario in {"conversion", "backoff"}:
         def unavailable(*args, **kwargs):
@@ -1137,8 +1150,21 @@ def test_workspace_retries_actual_asr_without_discarding_saved_transcript(
             assert pipeline.process_pending(settings, explicit_transcription_only=True) == 1
         else:
             assert "Retry stopped before speech recognition" in failed
-            assert 'data-active="false"' in failed and "Retry transcription" in failed
-            assert client.post(retry_path, data={"selection": selection}).status_code == 202
+            assert 'data-active="false"' in failed and "Start new transcription retry" in failed
+            with session_scope() as session:
+                recording = session.get(PlaudFile, file_id)
+                retry_id = recording.transcription_retry["id"]
+                profile = session.scalar(select(ExecutionProfile).where(ExecutionProfile.is_system_default))
+                stage = next(item for item in profile.stage_selections if item.stage == "transcribe")
+                stage.model_entry.model_key = "current-model"
+            page = client.get(f"{path}?tab=transcript").text
+            assert "Resume with the active AI profile" not in page
+            assert f"Continue with the accepted model</strong> mlx-whisper · {model_b}" in page
+            assert "Retry with</strong> mlx-whisper · current-model" in page
+            assert client.post(f"{path}/reprocess?retry_id=incorrect").status_code == 409
+            assert len(started) == 1
+            assert "Synthetic converter unavailable" in client.get(retry_path).text
+            assert client.post(f"{path}/reprocess?retry_id={retry_id}").is_success
             target, args, kwargs = started[-1]
 
     if scenario == "published":
@@ -1183,7 +1209,9 @@ def test_workspace_retries_actual_asr_without_discarding_saved_transcript(
     ).order_by(StageAttempt.attempt)
     with session_scope() as session:
         assert [(row.model, row.status.value) for row in session.scalars(attempts)] == [
-            (model_a, "completed"), (model_b, "failed"), (model_b, "completed")
+            (model_a, "completed"),
+            (("historical-model", "running") if scenario == "historical" else (model_b, "failed")),
+            (model_b, "completed"),
         ]
         recording = session.get(PlaudFile, file_id)
         assert recording.local_transcript.model == model_b

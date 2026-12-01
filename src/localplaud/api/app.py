@@ -3172,7 +3172,7 @@ def _transcription_retry_token(snapshot: dict, attempt_number: int) -> str:
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
-def _transcription_retry_state(session, recording, settings, *, snapshot=None) -> dict:
+def _transcription_retry_state(session, recording, settings, *, snapshot=None, web_only=False) -> dict:
     from ..providers.fallback import candidate_snapshots
     from ..providers.service import resolve_recording_profile
     from ..worker.pipeline import processing_claim_active, transcription_retry_stopped
@@ -3185,7 +3185,12 @@ def _transcription_retry_state(session, recording, settings, *, snapshot=None) -
     stopped = bool(intent and transcription_retry_stopped(recording, settings))
     claimed = processing_claim_active(recording)
     status = attempt.status.value
-    if status == "running" and not claimed:
+    retry_owns_attempt = intent is None or (
+        intent.get("attempt") == number and claimed
+        and intent.get("attempt_claim")
+        == hashlib.sha256(recording.processing_token.encode()).hexdigest()
+    )
+    if status == "running" and (not claimed or not retry_owns_attempt):
         status = "interrupted"
     if intent is None and number == 1 and status == "running":
         # Ordinary first-pass ASR uses the recording readiness poller.
@@ -3199,23 +3204,24 @@ def _transcription_retry_state(session, recording, settings, *, snapshot=None) -
     problem = None
     fallbacks = []
     token = None
+    requested = intent["snapshot"]["stages"]["transcribe"] if intent is not None else None
     provider, model = attempt.provider, attempt.model
     if intent is not None and not published and status != "running":
         status = "retry_failed" if stopped else "queued"
-        requested = intent["snapshot"]["stages"]["transcribe"]
         provider = requested.get("provider_type") or requested.get("connection")
         model = requested["model"]
         if not settings.pipeline.transcribe:
             problem = "Transcription is disabled in the current configuration."
         elif not recording.audio_path or not Path(recording.audio_path).is_file():
             problem = "Restore the audio before retrying transcription."
-    if published and not claimed and not stopped and (
+    if published and not claimed and (
         not recording.audio_path or not Path(recording.audio_path).is_file()
     ):
         problem = "Restore the audio to finish processing the saved transcript."
     active = claimed or (
         intent is not None and not stopped and problem is None and not recording.is_trash
     )
+    resume_allowed = bool(intent and not active and not problem and not recording.is_trash)
     failed = status in {"failed", "degraded", "interrupted", "retry_failed"}
     if failed and not active and not recording.is_trash:
         if not recording.audio_path or not Path(recording.audio_path).is_file():
@@ -3273,6 +3279,10 @@ def _transcription_retry_state(session, recording, settings, *, snapshot=None) -
         "fallbacks": fallbacks,
         "token": token,
         "problem": problem,
+        "intent_id": intent["id"] if intent else None,
+        "resume_allowed": resume_allowed,
+        "resume_speech": requested if not published else None,
+        "web_only": bool(web_only and intent and status == "queued"),
     }
 
 
@@ -3726,6 +3736,7 @@ def file_detail(
         f["transcription_retry"] = _transcription_retry_state(
             session, r, settings,
             snapshot=profile_resolution if not f["profile_resolution_error"] else {},
+            web_only=not getattr(request.app.state, "managed_daemon", False),
         )
         # Notes-stage privacy boundary (principle 7): shown before generation so
         # sending a transcript to a cloud or remote provider is never implicit.
@@ -4719,7 +4730,7 @@ def export_original_audio(file_id: str):
 
 
 @app.post("/file/{file_id}/reprocess", response_class=HTMLResponse)
-def reprocess(file_id: str, force: bool = False):
+def reprocess(file_id: str, force: bool = False, retry_id: str | None = None):
     """Kick off a pipeline re-run for one recording in the background."""
     from ..imports import ensure_plaud_audio
     from ..poller.poll import current_daemon_owner
@@ -4740,6 +4751,8 @@ def reprocess(file_id: str, force: bool = False):
             return HTMLResponse(
                 '<span style="color:var(--err)">recording not found</span>', status_code=404
             )
+        if retry_id is not None and (r.transcription_retry or {}).get("id") != retry_id:
+            raise HTTPException(409, "The accepted retry changed. Review its latest status.")
         previous_status, previous_error = r.status, r.error
         has_audio = bool(r.audio_path and Path(r.audio_path).exists())
     if not has_audio:
@@ -4752,7 +4765,9 @@ def reprocess(file_id: str, force: bool = False):
             )
     try:
         with processing_owner(current_daemon_owner()):
-            claim_token = claim_processing_work(file_id, require_audio=True)
+            claim_token = claim_processing_work(
+                file_id, require_audio=True, mark_processing=retry_id is None,
+            )
     except PipelineCapacityBusy as exc:
         return HTMLResponse(
             f'<span style="color:var(--warn)">{escape(str(exc))}</span>', status_code=409
@@ -4764,7 +4779,12 @@ def reprocess(file_id: str, force: bool = False):
     try:
         with processing_claim(file_id, claim_token), session_scope() as session:
             r = _assert_processing_claim_in_session(session, file_id)
-            reset_pipeline_retry(r)
+            changed = retry_id is not None and (r.transcription_retry or {}).get("id") != retry_id
+            if not changed:
+                reset_pipeline_retry(r)
+        if changed:
+            release_processing_claim(file_id, claim_token)
+            raise HTTPException(409, "The accepted retry changed. Review its latest status.")
         worker = tracked_thread(
             target=process_file,
             args=(file_id,),
@@ -4772,11 +4792,13 @@ def reprocess(file_id: str, force: bool = False):
             daemon=True,
         )
         worker.start()
+    except HTTPException:
+        raise
     except Exception:
         release_processing_claim(
             file_id,
             claim_token,
-            status=previous_status,
+            status=previous_status if retry_id is None else None,
             error=previous_error,
         )
         return HTMLResponse(
@@ -4792,7 +4814,10 @@ def transcription_retry_status(request: Request, file_id: str, return_to: str | 
         recording = session.get(PlaudFile, file_id)
         if recording is None:
             raise HTTPException(404, "Recording not found.")
-        retry = _transcription_retry_state(session, recording, get_settings())
+        retry = _transcription_retry_state(
+            session, recording, get_settings(),
+            web_only=not getattr(request.app.state, "managed_daemon", False),
+        )
         t = translator(get_workspace_preferences(session)["locale"])
     return templates.TemplateResponse(
         request=request,

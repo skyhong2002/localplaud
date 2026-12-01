@@ -11,6 +11,7 @@
 {% block body %}
 {% set mindmaps = f.summaries | selectattr('template', 'equalto', 'mind_map') | list %}
 {% set notes = f.summaries | rejectattr('template', 'equalto', 'mind_map') | list %}
+{% set retry = f.transcription_retry %}
 {# One shared active target keeps the highlighted tab and the initially
    visible panel in lockstep even if either list's ordering changes. #}
 {% set active_note_target = (('saved-' ~ f.selected_note_id) if f.selected_note_id else (('sum-' ~ notes[0].id) if notes else (('saved-' ~ f.user_notes[0].id) if f.user_notes else none))) %}
@@ -95,15 +96,14 @@
     {% if not f.is_trash and f.has_local_transcript %}<div class="ws-tab-add"><button type="button" class="note-tab note-add-tab" data-open-note-generation aria-label="{{ t('Generate AI note') }}" title="{{ t('Generate AI note') }}">{{ icon('plus', 'xs') }}</button></div>{% endif %}
     </div>
     <div id="reprocess-msg" class="sub" aria-live="polite" style="margin:6px 0; font-size:13px">{% if f.audio_on_demand %}{{ t('Processing is complete. Audio is stored in Plaud and downloads automatically when played, exported, or reprocessed.') }}{% elif not f.has_audio and f.origin == 'plaud' %}{{ t('Metadata and available Plaud artifacts are local. Import audio only when you are ready to process or play this recording.') }}{% endif %}</div>
-    {% set retry = f.transcription_retry %}
     {% if retry %}
-    <section class="transcription-retry" data-transcription-retry data-url="/file/{{ f.id }}/transcription-retry" data-status-url="/file/{{ f.id }}/transcription-retry?return_to={{ return_to_param }}" aria-labelledby="transcription-retry-title">
+    <section class="transcription-retry" data-transcription-retry data-status-url="/file/{{ f.id }}/transcription-retry?return_to={{ return_to_param }}" aria-labelledby="transcription-retry-title">
       <h2 id="transcription-retry-title" tabindex="-1">{{ t('Speech recognition') }}</h2>
       {% with file_id = f.id %}{% include "_transcription_retry.html" %}{% endwith %}
       <p class="transcription-retry-feedback" role="status" aria-atomic="true" data-retry-feedback></p>
     </section>
     {% endif %}
-    {% set show_processing_error = f.error and (not retry.failed or retry.pipeline_error) %}
+    {% set show_processing_error = f.error and not retry.intent_id and (not retry.failed or retry.pipeline_error) %}
     {% if show_processing_error and notes %}<details class="recording-recovery" style="margin:8px 0;color:var(--muted);font-size:12px"><summary style="cursor:pointer">{{ t('Processing details') }} · {{ t('Processing paused') }}</summary>{% endif %}
     {% if show_processing_error %}<div class="recording-alert">{{ icon('alert') }}<div class="recording-alert-body"><strong>{{ t('Processing paused') }}</strong><div class="sub" style="font-size:11.5px;margin-top:3px">{% if f.retry.exhausted %}{{ t('Resume with the active AI profile and a fresh retry budget.') }}{% elif f.retry.next_at %}{{ t('Automatic retry scheduled for') }} {{ f.retry.next_at }}.{% else %}{{ t('Resume the missing or failed stages when ready.') }}{% endif %}</div><details class="technical-error"><summary>{{ t('Technical details') }}</summary><div>{{ f.error }}</div></details></div>{% if f.has_audio %}<div class="recording-alert-actions"><button class="icon-action" hx-post="/file/{{ f.id }}/reprocess" hx-target="#reprocess-msg" hx-swap="innerHTML">{{ t('Resume') }}</button></div>{% endif %}</div>{% endif %}
     {% if show_processing_error and notes %}</details>{% endif %}
@@ -914,13 +914,60 @@
     let body = retryPanel.querySelector('[data-retry-body]');
     let pending = false;
     let timer;
+    let transcriptRefresh;
+    let navigation;
     const notice = (message, visual = true) => {
       feedback.classList.toggle('visually-hidden', !visual);
       if (feedback.textContent !== message) feedback.textContent = message;
     };
     const schedule = (delay = 1200) => {
+      clearTimeout(timer);
       if (!signal.aborted) timer = setTimeout(() => refreshRetry(), delay);
     };
+    const canRefreshTranscript = () => !signal.aborted && !navigation && !activeDialog
+      && recordingShell.dataset.activePanel === 'transcript'
+      && !document.activeElement.closest('input, textarea, select, [contenteditable]')
+      && !!recordingShell.querySelector('[data-retry-empty]')
+      && body.dataset.hasTranscript === 'true';
+    document.addEventListener('htmx:beforeRequest', event => {
+      if (event.detail.target !== appView) return;
+      if (event.detail.elt === retryPanel) {
+        transcriptRefresh = event.detail.xhr;
+      } else {
+        const request = navigation = event.detail.xhr;
+        transcriptRefresh?.abort();
+        request.addEventListener('loadend', () => {
+          if (navigation === request) navigation = null;
+        }, {once:true});
+      }
+    }, {signal});
+    retryPanel.addEventListener('htmx:beforeOnLoad', event => {
+      if (event.detail.xhr === transcriptRefresh && !canRefreshTranscript()) event.preventDefault();
+    }, {signal});
+    const revealTranscript = async () => {
+      if (transcriptRefresh || recordingShell.dataset.activePanel !== 'transcript'
+          || !recordingShell.querySelector('[data-retry-empty]') || body.dataset.hasTranscript !== 'true') return;
+      if (!canRefreshTranscript()) {
+        schedule(2500);
+        return;
+      }
+      // Use the complete workspace directly so HTMX can restore focus by ID
+      // in one swap, without first replacing the controls with a loading shell.
+      const url = new URL(location.href);
+      url.searchParams.set('workspace', 'true');
+      try {
+        await window.htmx.ajax('GET', url.pathname + url.search, {
+          source: retryPanel, target: appView, select: '#app-view',
+          swap: 'outerHTML transition:false focus-scroll:false'
+        });
+      } catch {
+        // Recheck only while this workspace is still mounted.
+      } finally {
+        transcriptRefresh = null;
+        if (!signal.aborted && appView.isConnected) schedule(2500);
+      }
+    };
+    retryPanel.addEventListener('localplaud:transcript-open', revealTranscript, {signal});
     const refreshRetry = async (message = '') => {
       try {
         const response = await fetch(retryPanel.dataset.statusUrl, {signal});
@@ -934,9 +981,11 @@
         const details = updated.querySelector('[data-retry-details]');
         if (details) details.open = !!body.querySelector('[data-retry-details][open]');
         if (!body.isEqualNode(updated)) {
-          if (body.contains(document.activeElement)) retryPanel.querySelector('h2').focus({preventScroll:true});
+          const focused = body.contains(document.activeElement) ? document.activeElement : null;
+          const replacement = focused?.id && updated.querySelector('#' + CSS.escape(focused.id));
           body.replaceWith(updated);
           body = updated;
+          if (focused) (replacement || retryPanel.querySelector('h2')).focus({preventScroll:true});
         }
         const badge = document.getElementById('recording-state-label');
         if (badge && body.dataset.fileStatus) {
@@ -945,12 +994,11 @@
           badge.classList.add(body.dataset.fileStatus);
           badge.textContent = tr(body.dataset.fileStatus);
         }
-        const empty = recordingShell.querySelector('[data-retry-empty]');
-        if (empty) empty.hidden = !!body.querySelector('.transcription-retry-links');
         pending = false;
         if (message) notice(message);
         else if (announcement !== previous || feedback.dataset.unavailable) notice(announcement || '', false);
         delete feedback.dataset.unavailable;
+        void revealTranscript();
         if (body.dataset.active === 'true') schedule();
       } catch {
         if (signal.aborted) return;
@@ -967,18 +1015,19 @@
       if (pending || body.dataset.active === 'true') return;
       pending = true;
       const button = form.querySelector('button');
+      const resume = form.hasAttribute('data-retry-resume');
       button.setAttribute('aria-disabled', 'true');
       retryPanel.querySelector('h2').focus({preventScroll:true});
-      notice(tr('Starting transcription retry…'));
+      notice(tr(resume ? 'Resuming processing…' : 'Starting transcription retry…'));
       try {
-        const response = await fetch(retryPanel.dataset.url, {method:'POST', body:new FormData(form), signal});
-        if (response.status !== 202) {
+        const response = await fetch(form.action, {method:'POST', body:new FormData(form), signal});
+        if (response.redirected || (resume ? !response.ok : response.status !== 202)) {
           const data = await response.json().catch(() => ({}));
           button.removeAttribute('aria-disabled');
           await refreshRetry(tr(typeof data.detail === 'string' ? data.detail : 'Could not start the transcription retry.'));
           return;
         }
-        notice(tr('Transcription retry accepted.'));
+        notice(tr(resume ? 'Resuming processing…' : 'Transcription retry accepted.'));
         await refreshRetry();
       } catch {
         if (signal.aborted) return;
@@ -1064,7 +1113,7 @@
   };
   const syncFilelistTab=name=>document.querySelectorAll('#recording-file-list [data-recording-id]').forEach(link=>{for(const attribute of ['href','hx-get']){const raw=link.getAttribute(attribute);if(raw)link.setAttribute(attribute,workspacePathForTab(raw,name));}});
   const activePanelName=()=>document.querySelector('.tabs>button.on')?.dataset.panel||'transcript';
-  const activatePanel=(requested,push=false)=>{if(requested==='ask'&&!askDock)requested='notes';const previous=activePanelName();if(requested==='ask'&&previous!=='ask')askDockLayout.dataset.previousPanel=previous;const dockRequest=requested==='ask'&&askDockMedia.matches,name=dockRequest?'transcript':requested,button=(name==='notes'&&document.querySelector('.tabs>button[data-note-target].on'))||document.querySelector(`.tabs>button[data-panel="${name}"]`);if(!button)return;recordingShell.dataset.activePanel=name;if(dockRequest)setAskDock(true);document.querySelectorAll('.tabs>button').forEach(item=>{const active=item===button;item.classList.toggle('on',active);item.setAttribute('aria-selected',String(active));item.tabIndex=active?0:-1;});panels.forEach(panel=>{if(panel===askDock&&askDockMedia.matches)panel.hidden=!askDockLayout.classList.contains('ask-dock-open');else panel.hidden=panel.dataset.panel!==name;});syncFilelistTab(name);if(push){const url=new URL(location.href);url.searchParams.set('tab',requested);if(requested!=='notes'){url.searchParams.delete('note');url.searchParams.delete('note_id');}pushWorkspaceUrl(url,{localplaudTab:requested});}};
+  const activatePanel=(requested,push=false)=>{if(requested==='ask'&&!askDock)requested='notes';const previous=activePanelName();if(requested==='ask'&&previous!=='ask')askDockLayout.dataset.previousPanel=previous;const dockRequest=requested==='ask'&&askDockMedia.matches,name=dockRequest?'transcript':requested,button=(name==='notes'&&document.querySelector('.tabs>button[data-note-target].on'))||document.querySelector(`.tabs>button[data-panel="${name}"]`);if(!button)return;recordingShell.dataset.activePanel=name;if(dockRequest)setAskDock(true);document.querySelectorAll('.tabs>button').forEach(item=>{const active=item===button;item.classList.toggle('on',active);item.setAttribute('aria-selected',String(active));item.tabIndex=active?0:-1;});panels.forEach(panel=>{if(panel===askDock&&askDockMedia.matches)panel.hidden=!askDockLayout.classList.contains('ask-dock-open');else panel.hidden=panel.dataset.panel!==name;});syncFilelistTab(name);if(push){const url=new URL(location.href);url.searchParams.set('tab',requested);if(requested!=='notes'){url.searchParams.delete('note');url.searchParams.delete('note_id');}pushWorkspaceUrl(url,{localplaudTab:requested});}if(name==='transcript')retryPanel?.dispatchEvent(new Event('localplaud:transcript-open'));};
   document.querySelectorAll('.tabs>button').forEach(button=>button.onclick=()=>{if(!button.dataset.noteTarget)activatePanel(button.dataset.panel,true);});
   const mindmapPreview = recordingShell.querySelector('[data-mindmap-preview]');
   if (mindmapPreview) {
