@@ -432,8 +432,9 @@
           <label class="bulk-export-choice"><input id="bulk-export-transcript" type="checkbox" checked> {{ t('Transcript') }}</label>
           <div class="bulk-export-controls" id="bulk-export-transcript-controls">
             <label class="sub">{{ t('Format') }}<select class="search-input" id="bulk-export-transcript-format"><option value="txt">TXT</option><option value="srt">SRT</option><option value="vtt">VTT</option><option value="docx">DOCX</option><option value="pdf">PDF</option></select></label>
-            <label><input id="bulk-export-timestamps" type="checkbox" checked> {{ t('Timestamps') }}</label>
-            <label><input id="bulk-export-speakers" type="checkbox" checked> {{ t('Speaker labels') }}</label>
+            <label><input id="bulk-export-timestamps" type="checkbox" checked aria-describedby="bulk-export-transcript-help"> {{ t('Timestamps') }}</label>
+            <label><input id="bulk-export-speakers" type="checkbox" checked aria-describedby="bulk-export-transcript-help"> {{ t('Speaker labels') }}</label>
+            <span class="sub" id="bulk-export-transcript-help">{{ t('Timestamps apply to TXT, DOCX, and PDF. SRT and VTT always include subtitle timecodes. Speaker labels are optional in every format.') }}</span>
           </div>
         </fieldset>
         <fieldset class="bulk-export-option">

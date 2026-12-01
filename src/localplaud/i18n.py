@@ -768,6 +768,10 @@ _ZH_HANT_TW = {
     "Canonical corrected transcript when available": "若有修正版，將匯出標準修正版逐字稿",
     "Timestamps": "時間戳記",
     "Speaker labels": "語者標籤",
+    (
+        "Timestamps apply to TXT, DOCX, and PDF. SRT and VTT always include subtitle timecodes. "
+        "Speaker labels are optional in every format."
+    ): "時間戳記設定適用於 TXT、DOCX 和 PDF。SRT 和 VTT 一律保留字幕時間碼。所有格式都可關閉語者標籤。",
     "Notes": "筆記",
     "Generated notes and saved notes, without transcript": "生成筆記與已儲存筆記，不包含逐字稿",
     "Combined archive": "整合封存",

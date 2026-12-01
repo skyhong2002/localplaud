@@ -118,6 +118,15 @@ def test_transcript_portable_formats_and_options(seeded_db):
     vtt, _ = render_transcript(FILE_ID, "vtt")
     assert vtt.startswith(b"WEBVTT\n") and b"00:01:05.200" in vtt
 
+    for fmt, cue in (
+        ("srt", b"00:00:00,000 --> 00:00:01,500"),
+        ("vtt", b"00:00:00.000 --> 00:00:01.500"),
+    ):
+        labeled, _ = render_transcript(FILE_ID, fmt, timestamps=False, speakers=True)
+        unlabeled, _ = render_transcript(FILE_ID, fmt, timestamps=False, speakers=False)
+        assert cue + b"\nSpeaker 1: hello there" in labeled
+        assert cue + b"\nhello there" in unlabeled
+
 
 def test_transcript_document_formats_and_options(seeded_db):
     docx_bytes, docx_media = render_transcript(
