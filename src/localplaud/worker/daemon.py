@@ -47,7 +47,7 @@ class DaemonJobs:
         self.scheduler.add_job(
             self.work,
             "interval",
-            seconds=_WORK_INTERVAL_SECONDS,
+            seconds=min(_WORK_INTERVAL_SECONDS, self.settings.poller.interval_seconds),
             id="worker",
             max_instances=1,
             coalesce=True,
