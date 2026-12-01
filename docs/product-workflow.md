@@ -450,8 +450,12 @@ leaves the saved transcript readable. Successful retries link to the latest raw
 output, and saved corrections remain available in the corrected view.
 An accepted transcription retry stores its resolved selection in the local queue.
 The daemon retries interrupted work with that selection even if automatic
-processing of new recordings is disabled. A successful attempt commits the new
-raw result, attempt outcome, and queue removal together.
+processing of new recordings is disabled or the automatic retry budget is zero.
+A successful speech attempt commits the new raw result, attempt outcome, and a
+resume checkpoint together. If interrupted after publication, the daemon resumes
+dependent processing from the saved result without repeating speech recognition.
+If preparation fails and no automatic retry is scheduled, the workspace shows
+the error and offers a new transcription retry.
 
 Runtime admission (2026-10-18): recording processing claims share the host's
 `pipeline.concurrency` limit across workspaces, daemon slots, CLI work, and manual
@@ -462,6 +466,8 @@ force/profile options and stage scope. Daemon-owner recovery and expired-lease
 recovery release abandoned slots; standalone claims retain the existing 24-hour
 lease. A crashed standalone claimant can occupy shared capacity until that lease
 expires. Rejected requests must be retried by the user.
+The Web-only `serve` command relies on a managed worker to drain the local
+recording queue after a restart. The remote worker API uses its own job queue.
 Other manual processing actions persist their claim. A crash before their stage
 setup may require resubmitting the original force/profile choice.
 

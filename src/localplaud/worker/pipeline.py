@@ -836,7 +836,8 @@ def _finish_stage(
     **metadata,
 ) -> None:
     if publish_transcript is not None:
-        # Publish the artifact and close its attempt and accepted request together.
+        # Publish the artifact, close the attempt, and checkpoint the accepted
+        # request together. A restart can then resume without rerunning ASR.
         with session_scope() as session:
             row = _assert_processing_claim_in_session(session, file_id)
             _persist_transcript_in_session(session, file_id, publish_transcript)
@@ -844,7 +845,8 @@ def _finish_stage(
                 session, file_id, stage, StageStatus.completed,
                 expected_stale_generation=expected_stale_generation, **metadata,
             )
-            row.transcription_retry = None
+            if row.transcription_retry is not None:
+                row.transcription_retry = {**row.transcription_retry, "asr_published": True}
         return
     _set_stage(
         file_id,
@@ -1408,14 +1410,22 @@ def process_file(
     force: bool = False,
     *,
     claim_token: str | None = None,
+    expected_retry_id: str | None = None,
 ) -> None:
     """Process one recording under an exclusive durable lease."""
     settings = settings or get_settings()
-    token = claim_token or _claim_processing(file_id)
+    token = claim_token or _claim_processing(file_id, mark_processing=expected_retry_id is None)
     try:
         with processing_claim(file_id, token):
             if claim_token is not None:
                 _assert_processing_claim(file_id, claim_token)
+            if expected_retry_id is not None:
+                with session_scope() as session:
+                    row = _assert_processing_claim_in_session(session, file_id)
+                    if (row.transcription_retry or {}).get("id") != expected_retry_id or (
+                        not _transcription_retry_ready(row, settings, datetime.now(UTC))
+                    ):
+                        raise PipelineAlreadyRunning(f"transcription retry for {file_id} changed")
             try:
                 _process_file_claimed(
                     file_id,
@@ -1665,12 +1675,13 @@ def _process_file_claimed(
         existing_wav = row.wav_path
         requested_template_key = row.note_template_key or pcfg.summary_template
         retry = row.transcription_retry
+        retry_published = bool(retry and retry.get("asr_published"))
         if retry is None:
             snapshot = resolve_recording_profile(
                 session, file_id, template_key=requested_template_key
             ).to_dict()
         else:
-            if not pcfg.transcribe:
+            if not pcfg.transcribe and not retry_published:
                 raise ValueError("Transcription is disabled in the current configuration.")
             snapshot = retry["snapshot"]
             force = False
@@ -1753,7 +1764,11 @@ def _process_file_claimed(
         transcript: Transcript | None = None
         transcript_source = "local"
         reused_asr = False
-        if pcfg.transcribe:
+        if retry_published:
+            transcript = _load_raw_transcript(file_id, settings, local_only=True)
+            if transcript is None:
+                raise RuntimeError("The transcript saved by this retry is missing.")
+        elif pcfg.transcribe:
             existing = (
                 _load_transcript(file_id, settings)
                 if not force and retry is None
@@ -3586,6 +3601,8 @@ def _finish_processing_cycle(
         else:
             row.status = FileStatus.done
             row.error = None
+            if not derived_only and (row.transcription_retry or {}).get("asr_published"):
+                row.transcription_retry = None
             reset_pipeline_retry(row)
 
 
@@ -3685,11 +3702,15 @@ def _load_transcript(
         return transcript, selected.source
 
 
-def _load_raw_transcript(file_id: str, settings: Settings) -> Transcript | None:
+def _load_raw_transcript(
+    file_id: str, settings: Settings, *, local_only: bool = False,
+) -> Transcript | None:
     """Load the immutable transcript lane without applying canonical revisions."""
     with session_scope() as session:
         row = session.get(PlaudFile, file_id)
-        selected = _select_raw_transcript(row, settings) if row is not None else None
+        if row is None:
+            return None
+        selected = row.local_transcript if local_only else _select_raw_transcript(row, settings)
         return _rehydrate_transcript(selected) if selected is not None else None
 
 
@@ -4559,13 +4580,7 @@ def _pending_scope(row: PlaudFile, settings: Settings, now: datetime) -> str | N
     if processing_claim_active(row, now=now):
         return None
     if row.transcription_retry is not None:
-        if row.is_trash or not settings.pipeline.transcribe:
-            return None
-        if not row.audio_path or not Path(row.audio_path).is_file():
-            return None
-        if _retry_not_due(row.pipeline_retry_count or 0, row.pipeline_next_retry_at, settings, now):
-            return None
-        return "transcription_retry"
+        return "transcription_retry" if _transcription_retry_ready(row, settings, now) else None
     outline_run = next((run for run in row.stage_runs if run.stage == StageName.outline), None)
     if (
         outline_run is not None
@@ -4681,6 +4696,25 @@ def _pending_scope(row: PlaudFile, settings: Settings, now: datetime) -> str | N
     if row.audio_path is None and not (derived_only or mind_map_only):
         return None
     return "derived" if derived_only else ("mind_map" if mind_map_only else "full")
+
+
+def transcription_retry_stopped(row: PlaudFile, settings: Settings) -> bool:
+    """A fresh explicit request (or a crash before a recorded failure) needs no budget."""
+    count = row.pipeline_retry_count or 0
+    return count > 0 and row.pipeline_next_retry_at is None and (
+        count >= settings.pipeline.retry_max_attempts
+    )
+
+
+def _transcription_retry_ready(row: PlaudFile, settings: Settings, now: datetime) -> bool:
+    due = row.pipeline_next_retry_at
+    return (
+        not row.is_trash
+        and (settings.pipeline.transcribe or bool(row.transcription_retry.get("asr_published")))
+        and bool(row.audio_path and Path(row.audio_path).is_file())
+        and not transcription_retry_stopped(row, settings)
+        and (due is None or not _retry_not_due(0, due, settings, now))
+    )
 
 
 def _retry_not_due(count: int, due: datetime | None, settings: Settings, now: datetime) -> bool:
@@ -4804,7 +4838,7 @@ def process_pending(
                 full_retry_ids = {item[0].id for item in full_retries}
                 non_retry_rows = [item for item in rows if item[0].id not in full_retry_ids]
                 selected = [full_retries[0], *non_retry_rows[: limit - 1]]
-        jobs = [(item.id, scope) for item, scope in selected]
+        jobs = [(item.id, scope, (item.transcription_retry or {}).get("id")) for item, scope in selected]
     if not jobs:
         return 0
 
@@ -4813,9 +4847,9 @@ def process_pending(
 
     from ..maintenance import get_gate
 
-    def _execute_pending(job: tuple[str, str]) -> bool:
+    def _execute_pending(job: tuple[str, str, str | None]) -> bool:
         with processing_owner(claim_owner):
-            fid, scope = job
+            fid, scope, retry_id = job
             try:
                 # The batch may have waited behind minutes of ASR/LLM work.
                 # Re-read durable state so a newly deferred or claimed item is
@@ -4836,8 +4870,10 @@ def process_pending(
                     process_mind_map_only(fid, settings)
                 elif scope == "outline":
                     process_outline_only(fid, settings)
+                elif scope == "transcription_retry":
+                    process_file(fid, settings, expected_retry_id=retry_id)
                 else:
-                    process_file(fid, settings, force=force and scope != "transcription_retry")
+                    process_file(fid, settings, force=force)
                 return True
             except Exception:  # noqa: BLE001
                 return False  # error already recorded on the row

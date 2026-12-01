@@ -3175,12 +3175,14 @@ def _transcription_retry_token(snapshot: dict, attempt_number: int) -> str:
 def _transcription_retry_state(session, recording, settings, *, snapshot=None) -> dict:
     from ..providers.fallback import candidate_snapshots
     from ..providers.service import resolve_recording_profile
-    from ..worker.pipeline import processing_claim_active
+    from ..worker.pipeline import processing_claim_active, transcription_retry_stopped
 
     attempt, number = _latest_transcription_attempt(session, recording.id)
     if attempt is None:
         return {}
     intent = recording.transcription_retry
+    published = bool(intent and intent.get("asr_published"))
+    stopped = bool(intent and transcription_retry_stopped(recording, settings))
     claimed = processing_claim_active(recording)
     status = attempt.status.value
     if status == "running" and not claimed:
@@ -3198,8 +3200,8 @@ def _transcription_retry_state(session, recording, settings, *, snapshot=None) -
     fallbacks = []
     token = None
     provider, model = attempt.provider, attempt.model
-    if intent is not None and status != "running":
-        status = "queued"
+    if intent is not None and not published and status != "running":
+        status = "retry_failed" if stopped else "queued"
         requested = intent["snapshot"]["stages"]["transcribe"]
         provider = requested.get("provider_type") or requested.get("connection")
         model = requested["model"]
@@ -3207,8 +3209,14 @@ def _transcription_retry_state(session, recording, settings, *, snapshot=None) -
             problem = "Transcription is disabled in the current configuration."
         elif not recording.audio_path or not Path(recording.audio_path).is_file():
             problem = "Restore the audio before retrying transcription."
-    active = claimed or (intent is not None and problem is None and not recording.is_trash)
-    failed = status in {"failed", "degraded", "interrupted"}
+    if published and not claimed and not stopped and (
+        not recording.audio_path or not Path(recording.audio_path).is_file()
+    ):
+        problem = "Restore the audio to finish processing the saved transcript."
+    active = claimed or (
+        intent is not None and not stopped and problem is None and not recording.is_trash
+    )
+    failed = status in {"failed", "degraded", "interrupted", "retry_failed"}
     if failed and not active and not recording.is_trash:
         if not recording.audio_path or not Path(recording.audio_path).is_file():
             problem = "Restore the audio before retrying transcription."
@@ -3237,14 +3245,19 @@ def _transcription_retry_state(session, recording, settings, *, snapshot=None) -
         "status": status,
         "file_status": recording.status.value,
         "active": active,
-        "number": number if status != "queued" else None,
+        "number": number if status not in {"queued", "retry_failed"} else None,
         "failed": failed,
         "provider": provider,
         "model": model,
-        "error": sanitize_error(attempt.error, max_length=500) if attempt.error else None,
+        "error": (
+            sanitize_error(attempt.error, max_length=500)
+            if attempt.error and (intent is None or status == "running") else None
+        ),
         "pipeline_error": (
             sanitize_error(recording.error, max_length=500)
-            if not active and recording.error and recording.error != attempt.error
+            if not claimed and recording.error and (
+                intent is not None or recording.error != attempt.error
+            )
             else None
         ),
         "has_transcript": raw is not None,
@@ -3254,7 +3267,7 @@ def _transcription_retry_state(session, recording, settings, *, snapshot=None) -
         and recording.corrected_transcript_for_source("local") is not None,
         "fallback": (
             ((attempt.resolved_profile_snapshot or {}).get("fallback") or {}).get("index")
-            if status != "queued" else None
+            if status in {"running", "completed"} or intent is None else None
         ),
         "selection": selection,
         "fallbacks": fallbacks,
@@ -4807,6 +4820,7 @@ def start_transcription_retry(file_id: str, selection: str = Form(..., max_lengt
         process_file,
         release_processing_claim,
         reset_pipeline_retry,
+        transcription_retry_stopped,
     )
 
     settings = get_settings()
@@ -4833,7 +4847,10 @@ def start_transcription_retry(file_id: str, selection: str = Form(..., max_lengt
             recording = _assert_processing_claim_in_session(session, file_id)
             if recording.is_trash:
                 raise HTTPException(404, "Recording not found.")
-            if recording.transcription_retry is not None:
+            intent = recording.transcription_retry
+            if intent is not None and (
+                intent.get("asr_published") or not transcription_retry_stopped(recording, settings)
+            ):
                 raise HTTPException(409, "A transcription retry is already queued.")
             attempt, number = _latest_transcription_attempt(session, file_id)
             if attempt is None or attempt.status not in {

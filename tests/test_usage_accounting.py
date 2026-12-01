@@ -995,9 +995,11 @@ def test_summary_cost_projection_accounts_for_bounded_ollama_sections(monkeypatc
     assert specialist['output_tokens'] >= 2 * 1200 + 3000
 
 
-@pytest.mark.parametrize("restart_before_dispatch", [False, True])
+@pytest.mark.parametrize(
+    "scenario", ["direct", "queued", "published", "conversion", "backoff", "stale"]
+)
 def test_workspace_retries_actual_asr_without_discarding_saved_transcript(
-    monkeypatch, tmp_path, restart_before_dispatch
+    monkeypatch, tmp_path, scenario
 ):
     import importlib
     import re
@@ -1079,6 +1081,9 @@ def test_workspace_retries_actual_asr_without_discarding_saved_transcript(
             stage.model_entry.model_key = model_b
         pipeline.process_file(file_id, settings, force=True)
     pipeline.process_file(file_id, settings)  # A general Resume reuses the saved result.
+    if scenario in {"queued", "published", "conversion"}:
+        settings.pipeline.retry_max_attempts = 0
+        settings.pipeline.retry_exhausted_interval_seconds = 0
 
     page = client.get(f"{path}?tab=transcript").text
     assert "Transcription failed" in page
@@ -1105,9 +1110,58 @@ def test_workspace_retries_actual_asr_without_discarding_saved_transcript(
     during = client.get(retry_path).text
     assert 'data-active="true"' in during and "Retry transcription" not in during
     assert "Transcription completed" not in during
-    if restart_before_dispatch:
+    target, args, kwargs = started[0]
+    if scenario in {"conversion", "backoff"}:
+        def unavailable(*args, **kwargs):
+            raise RuntimeError("Synthetic converter unavailable")
+
+        with monkeypatch.context() as convert_patch:
+            convert_patch.setattr(pipeline.convert, "to_wav", unavailable)
+            convert_patch.setattr(settings.pipeline, "convert", True)
+            with pytest.raises(RuntimeError, match="Synthetic converter unavailable"):
+                target(*args, **kwargs)
+        failed = client.get(retry_path).text
+        assert "Synthetic converter unavailable" in failed
+        assert "Open saved raw transcript" in failed and "Open corrected transcript" in failed
+        assert pipeline.process_pending(settings, explicit_transcription_only=True) == 0
+        if scenario == "backoff":
+            from datetime import UTC, datetime, timedelta
+
+            assert "Preparation failed. Another attempt is scheduled." in failed
+            assert 'data-active="true"' in failed and "Retry transcription" not in failed
+            with session_scope() as session:
+                recording = session.get(PlaudFile, file_id)
+                assert recording.pipeline_retry_count == 1
+                assert recording.pipeline_next_retry_at is not None
+                recording.pipeline_next_retry_at = datetime.now(UTC) - timedelta(seconds=1)
+            assert pipeline.process_pending(settings, explicit_transcription_only=True) == 1
+        else:
+            assert "Retry stopped before speech recognition" in failed
+            assert 'data-active="false"' in failed and "Retry transcription" in failed
+            assert client.post(retry_path, data={"selection": selection}).status_code == 202
+            target, args, kwargs = started[-1]
+
+    if scenario == "published":
+        class Shutdown(BaseException):
+            pass
+
+        def before_followup(*args, **kwargs):
+            raise Shutdown()
+
+        with monkeypatch.context() as restart_patch:
+            restart_patch.setattr(pipeline, "_ensure_generated_title", before_followup)
+            with pytest.raises(Shutdown):
+                target(*args, **kwargs)
+        with session_scope() as session:
+            recording = session.get(PlaudFile, file_id)
+            assert recording.transcription_retry["asr_published"]
+            assert recording.local_transcript.model == model_b
+        assert "Transcription completed" in client.get(retry_path).text
+
+    if scenario in {"queued", "published"}:
         assert reset_inflight(force=True, previous_owner="retry-owner") == 1
-        assert "Transcription retry queued" in client.get(retry_path).text
+        if scenario == "queued":
+            assert "Transcription retry queued" in client.get(retry_path).text
         with session_scope() as session:
             profile = session.scalar(select(ExecutionProfile).where(ExecutionProfile.is_system_default))
             stage = next(item for item in profile.stage_selections if item.stage == "transcribe")
@@ -1115,9 +1169,14 @@ def test_workspace_retries_actual_asr_without_discarding_saved_transcript(
         settings.pipeline.auto_process_untranscribed_only = True
         settings.pipeline.untranscribed_only_retry_hours = 0
         assert pipeline.process_pending(settings, explicit_transcription_only=True) == 1
-    else:
-        target, args, kwargs = started[0]
+    elif scenario != "backoff":
+        with session_scope() as session:
+            accepted_id = session.get(PlaudFile, file_id).transcription_retry["id"]
         target(*args, **kwargs)
+        if scenario == "stale":
+            with pytest.raises(pipeline.PipelineAlreadyRunning, match="retry .* changed"):
+                pipeline.process_file(file_id, settings, expected_retry_id=accepted_id)
+    assert calls == [model_a, model_b, model_b]
 
     attempts = select(StageAttempt).where(
         StageAttempt.file_id == file_id, StageAttempt.stage == StageName.transcribe
@@ -1128,6 +1187,7 @@ def test_workspace_retries_actual_asr_without_discarding_saved_transcript(
         ]
         recording = session.get(PlaudFile, file_id)
         assert recording.local_transcript.model == model_b
+        assert recording.status.value == "done"
         assert recording.transcription_retry is None
         assert audio.read_bytes() == b"RIFF"
     final = client.get(retry_path).text

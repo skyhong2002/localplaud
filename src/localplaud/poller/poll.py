@@ -473,6 +473,15 @@ def reset_inflight(*, force: bool = False, previous_owner: str | None = None) ->
                 completed_at=now,
             )
         )
+        if force and previous_owner:
+            owner_record = session.get(KeyValue, _DAEMON_OWNER_KEY)
+            if owner_record is not None and (owner_record.value or {}).get(
+                "recovering_owner"
+            ) == previous_owner:
+                owner_record.value = {
+                    key: value for key, value in owner_record.value.items()
+                    if key != "recovering_owner"
+                }
         # Older deployments could close the roll-up StageRun while leaving its
         # append-only attempt marked running. Recover those ledger orphans even
         # when the recording itself no longer carries a processing token. A
@@ -609,7 +618,11 @@ def register_daemon_owner() -> tuple[str, str | None]:
         current = row.value or {}
         if _daemon_record_is_live(current, now=now, hostname=hostname):
             raise RuntimeError("another localplaud daemon is already running")
-        previous_owner = current.get("owner") or None
+        # A replacement can die after registration but before claim recovery.
+        # No jobs start in that window, so keep the still-unrecovered owner.
+        previous_owner = current.get("recovering_owner") or current.get("owner") or None
+        if previous_owner:
+            value["recovering_owner"] = previous_owner
         row.value = value
         row.updated_at = now
     _ACTIVE_DAEMON_OWNER = owner
