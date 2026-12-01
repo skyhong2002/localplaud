@@ -3188,7 +3188,11 @@ def _transcription_retry_state(session, recording, settings, *, snapshot=None, w
     retry_has_token = bool(intent and recording.processing_token)
     owner = standalone_retry_owner_status(recording) if retry_has_token else None
     recovering = owner == "dead"
-    active = leased and not recovering
+    unverified_lease = bool(
+        retry_has_token and leased and owner == "unknown"
+        and not recording.processing_token.startswith("daemon:")
+    )
+    active = leased and not recovering and not unverified_lease
     attempt_status = attempt.status.value if attempt else None
     retry_owns_attempt = bool(intent and intent.get("attempt") == number)
     speech_failed = retry_owns_attempt and attempt_status in {"failed", "degraded"}
@@ -3202,6 +3206,8 @@ def _transcription_retry_state(session, recording, settings, *, snapshot=None, w
     elif intent is not None:
         if active and attempt_on_lease and attempt_status == "running":
             status = "running"
+        elif unverified_lease and attempt_on_lease and attempt_status == "running":
+            status = "unverified"
         elif stopped:
             status = attempt_status if speech_failed else "retry_failed"
         elif attempt_status == "running" and (
@@ -3238,7 +3244,8 @@ def _transcription_retry_state(session, recording, settings, *, snapshot=None, w
                 else "Restore the audio before retrying transcription."
             )
     waiting = bool(
-        intent and not active and not stopped and not problem and not recording.is_trash
+        intent and not active and not unverified_lease
+        and not stopped and not problem and not recording.is_trash
     )
     resume_allowed = bool(
         intent and not retry_has_token and not problem and not recording.is_trash
@@ -3276,7 +3283,10 @@ def _transcription_retry_state(session, recording, settings, *, snapshot=None, w
     file_status_label = "Generating…" if file_status == "processing" else file_status
     if intent is not None and file_status == "processing" and not active:
         file_status = "partial" if raw is not None else "downloaded"
-        file_status_label = "Waiting for processing" if waiting else "Processing paused"
+        if unverified_lease:
+            file_status_label = "Worker status unverified"
+        else:
+            file_status_label = "Waiting for processing" if waiting else "Processing paused"
     return {
         "status": status,
         "file_status": file_status,
@@ -3319,9 +3329,9 @@ def _transcription_retry_state(session, recording, settings, *, snapshot=None, w
         "published": published,
         "waiting": waiting,
         "recovering": recovering,
-        "uncleared_lease": retry_has_token and not active and not recovering,
-        "managed_help": bool(web_only and (waiting or (retry_has_token and not active))),
-        "unverified_lease": bool(web_only and leased and owner == "unknown"),
+        "uncleared_lease": retry_has_token and not leased and not recovering,
+        "managed_help": bool(web_only and (waiting or recovering)),
+        "unverified_lease": unverified_lease,
         "retry_scheduled": bool(recording.pipeline_next_retry_at),
         "speech_failed": speech_failed,
     }

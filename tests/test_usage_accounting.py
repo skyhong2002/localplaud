@@ -1123,6 +1123,29 @@ def test_workspace_retries_actual_asr_without_discarding_saved_transcript(
     assert "Transcription completed" not in during
     assert "Transcription retry queued" in during and model_b in during
     assert "historical-model" not in during
+    if scenario == "historical":
+        # An older standalone lease can match an attempt but lack process
+        # identity. It must neither be reclaimed nor be described as live.
+        import hashlib
+        from uuid import uuid4
+
+        with session_scope() as session:
+            recording = session.get(PlaudFile, file_id)
+            claim = recording.processing_token
+            intent = recording.transcription_retry
+            old_token = uuid4().hex
+            recording.processing_token = old_token
+            recording.transcription_retry = {
+                **intent, "attempt": 2, "attempt_claim": hashlib.sha256(old_token.encode()).hexdigest(),
+            }
+        unverified = client.get(retry_path).text
+        assert "Worker status unverified" in unverified
+        assert 'data-active="false"' in unverified and 'data-poll="true"' in unverified
+        assert "Resume accepted retry" not in unverified and "Transcription in progress" not in unverified
+        with session_scope() as session:
+            recording = session.get(PlaudFile, file_id)
+            recording.processing_token = claim
+            recording.transcription_retry = intent
     target, args, kwargs = started[0]
     if scenario in {"conversion", "backoff"}:
         def unavailable(*args, **kwargs):
@@ -1141,7 +1164,8 @@ def test_workspace_retries_actual_asr_without_discarding_saved_transcript(
             from datetime import UTC, datetime, timedelta
 
             assert "Preparation failed. Another attempt is scheduled." in failed
-            assert 'data-active="true"' in failed and "Retry transcription" not in failed
+            assert 'data-active="false"' in failed and 'data-poll="true"' in failed
+            assert "Retry transcription" not in failed
             with session_scope() as session:
                 recording = session.get(PlaudFile, file_id)
                 assert recording.pipeline_retry_count == 1

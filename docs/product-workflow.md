@@ -465,11 +465,15 @@ Reprocess/Generate notes. Admission is atomic in the database. A manual request
 when full returns HTTP 409 with a retry message before changing stage artifacts;
 it is not accepted into a waiting queue. Accepted requests retain their existing
 force/profile options and stage scope. Daemon-owner recovery and expired-lease
-recovery release abandoned slots; standalone claims retain the existing 24-hour
-lease. A crashed standalone claimant can occupy shared capacity until that lease
-expires. Rejected requests must be retried by the user.
-The Web-only `serve` command relies on a managed worker to drain the local
-recording queue after a restart. The remote worker API uses its own job queue.
+recovery release abandoned slots. For accepted standalone transcription retries,
+a managed worker can reclaim the current claim before the 24-hour lease expires
+when it can verify that the owning process was local and has exited. Other
+standalone claims, or claims whose owner cannot be verified, retain their
+existing lease. Rejected requests must be retried by the user.
+After a restart, the Web-only `serve` command leaves saved recording retries for
+a managed worker (`localplaud run`). The recording workspace shows when a retry
+or its remaining stages are waiting for that worker. The remote worker API uses
+its own job queue.
 Other manual processing actions persist their claim. A crash before their stage
 setup may require resubmitting the original force/profile choice.
 
