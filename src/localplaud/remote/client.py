@@ -11,7 +11,13 @@ from urllib.parse import urljoin
 
 import httpx
 
-from .protocol import HandshakeResponse, JobResponse, JobStatus, JobSubmitRequest
+from .protocol import (
+    GPU_MAINTENANCE_DETAIL,
+    HandshakeResponse,
+    JobResponse,
+    JobStatus,
+    JobSubmitRequest,
+)
 
 MAX_PROVIDER_TIMEOUT_SECONDS = 23 * 60 * 60
 
@@ -90,6 +96,17 @@ class RemoteWorkerClient:
             json=request.model_dump(mode="json"),
             timeout=self._request_timeout if timeout is None else timeout,
         )
+        # This specific worker response is issued before a job is admitted.
+        retry_after = response.headers.get("Retry-After", "").strip()
+        if response.status_code == 503 and retry_after.isascii() and retry_after.isdecimal():
+            try:
+                payload = response.json()
+            except ValueError:
+                payload = None
+            if payload == {"detail": GPU_MAINTENANCE_DETAIL}:
+                raise RemoteWorkerError(
+                    GPU_MAINTENANCE_DETAIL, retryable=True, code="worker_gpu_maintenance"
+                )
         response.raise_for_status()
         return JobResponse.model_validate(response.json())
 

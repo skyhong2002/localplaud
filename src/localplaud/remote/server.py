@@ -11,7 +11,7 @@ import os
 import tempfile
 import threading
 import uuid
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -19,17 +19,20 @@ import httpx
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from fastapi.responses import Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import defer
 
-from ..asr.base import AsrResourceError, Segment, Transcript, Word
+from ..asr.base import AsrResourceError, AsrUnavailable, Segment, Transcript, Word
 from ..config import get_settings
 from ..db.models import RemoteJob
 from ..db.session import session_scope
 from ..llm.base import LLMOutputInvalid, LLMTransientError
 from ..plaud.common import _assert_safe_fetch_url
+from ..worker.note_policy import NOTE_PROMPT_VERSION
+from ..worker.title_policy import TITLE_PROMPT_VERSION
 from .protocol import (
+    GPU_MAINTENANCE_DETAIL,
     ArtifactDescriptor,
     CancelResponse,
     HandshakeResponse,
@@ -70,18 +73,13 @@ def gpu_admission_lock():
             fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
         except BlockingIOError:
             raise HTTPException(
-                status_code=503, detail="worker GPU maintenance in progress",
+                status_code=503, detail=GPU_MAINTENANCE_DETAIL,
                 headers={"Retry-After": "120"},
             ) from None
         try:
             yield
         finally:
             fcntl.flock(lock, fcntl.LOCK_UN)
-
-
-def _admit_job():
-    with gpu_admission_lock():
-        yield
 
 
 def _authorize(
@@ -167,6 +165,8 @@ def _execute(request: JobSubmitRequest) -> list[dict]:
     if request.model:
         if request.stage == JobStage.transcribe:
             # Existing queued jobs retain their explicitly selected model.
+            # The controller owns fallback for these model-bound jobs.
+            settings.asr.fallback = []
             if request.model == settings.asr.qwen.model:
                 settings.asr.provider = "qwen"
             elif request.model == settings.asr.faster_whisper.model:
@@ -400,7 +400,14 @@ def _execute_admitted_job(job_id: str) -> None:
                 message=str(exc),
                 retryable=resource
                 or isinstance(
-                    exc, (httpx.TimeoutException, LLMTransientError, LLMOutputInvalid, OSError)
+                    exc,
+                    (
+                        AsrUnavailable,
+                        httpx.TimeoutException,
+                        LLMTransientError,
+                        LLMOutputInvalid,
+                        OSError,
+                    )
                 ),
             ).model_dump(mode="json")
             row.completed_at = datetime.now(UTC)
@@ -522,20 +529,29 @@ def capabilities():
     )
 
 
-@router.post(
-    "/jobs", response_model=JobResponse,
-    dependencies=[Depends(_authorize), Depends(_admit_job)],
-)
-def submit_job(request: JobSubmitRequest, background: BackgroundTasks):
-    from ..worker.note_policy import NOTE_PROMPT_VERSION
-    from ..worker.title_policy import TITLE_PROMPT_VERSION
+def _can_replay_job(row: RemoteJob, stage: JobStage, title_only: bool) -> bool:
+    if row.status == JobStatus.failed:
+        return False
+    if row.status != JobStatus.succeeded or stage != JobStage.summarize:
+        return True
+    try:
+        artifact = next(a for a in row.artifacts if a["name"] == "result.json")
+        payload = json.loads(base64.b64decode(artifact["data_base64"]))
+        if title_only:
+            return payload.get("title_prompt_version") == TITLE_PROMPT_VERSION
+        return (payload.get("coverage") or {}).get("note_prompt_version") == NOTE_PROMPT_VERSION
+    except (KeyError, StopIteration, ValueError, AttributeError, TypeError):
+        return False
 
+
+@router.post("/jobs", response_model=JobResponse, dependencies=[Depends(_authorize)])
+def submit_job(request: JobSubmitRequest, background: BackgroundTasks):
     if request.stage == JobStage.outline:
         from ..worker.outline import PROMPT_VERSION
 
         if request.options.get("prompt_version", PROMPT_VERSION) != PROMPT_VERSION:
             raise HTTPException(status_code=409, detail="outline prompt version is unsupported")
-    title_only = request.stage == JobStage.summarize and request.options.get("title_only")
+    title_only = request.stage == JobStage.summarize and bool(request.options.get("title_only"))
     if (
         request.stage == JobStage.summarize
         and not title_only
@@ -548,74 +564,72 @@ def submit_job(request: JobSubmitRequest, background: BackgroundTasks):
         != TITLE_PROMPT_VERSION
     ):
         raise HTTPException(status_code=409, detail="title prompt version is unsupported")
+    lookup = (
+        select(RemoteJob)
+        .where(RemoteJob.idempotency_key == request.idempotency_key)
+        .options(defer(RemoteJob.input_manifest, raiseload=True))
+    )
     with session_scope() as session:
-        existing = session.scalar(
-            select(RemoteJob).where(RemoteJob.idempotency_key == request.idempotency_key)
-        )
-        if existing is not None:
-            outdated_title = False
-            outdated_note = False
-            if title_only and existing.status == JobStatus.succeeded:
-                try:
-                    artifact = next(a for a in existing.artifacts if a["name"] == "result.json")
-                    payload = json.loads(base64.b64decode(artifact["data_base64"]))
-                    outdated_title = payload.get("title_prompt_version") != TITLE_PROMPT_VERSION
-                except (KeyError, StopIteration, ValueError):
-                    outdated_title = True
-            if (
-                request.stage == JobStage.summarize
-                and not title_only
-                and existing.status == JobStatus.succeeded
-            ):
-                try:
-                    artifact = next(a for a in existing.artifacts if a["name"] == "result.json")
-                    payload = json.loads(base64.b64decode(artifact["data_base64"]))
-                    outdated_note = (payload.get("coverage") or {}).get(
-                        "note_prompt_version"
-                    ) != NOTE_PROMPT_VERSION
-                except (KeyError, StopIteration, ValueError, AttributeError, TypeError):
-                    outdated_note = True
-            if existing.status != JobStatus.failed and not outdated_title and not outdated_note:
-                return _response(existing)
-            # A failure is not a durable result. Re-run the job on resubmit so
-            # one transient error (an LLM timeout, an OOM) can't poison the
-            # idempotency cache and fail every controller retry instantly.
-            existing.status, existing.progress = JobStatus.queued, 0.0
-            existing.error = None
-            existing.artifacts = []
-            existing.cancel_requested = False
-            existing.started_at = None
-            existing.completed_at = None
-            existing.input_manifest = request.model_dump(mode="json")
-            existing.options = {key: value for key, value in request.options.items()
-                                if key != "_maintenance_deferred"}
-            response = _response(existing)
-            job_id = existing.id
-            background.add_task(execute_job, job_id)
-            return response
-        row = RemoteJob(
-            id=uuid.uuid4().hex,
-            idempotency_key=request.idempotency_key,
-            stage=request.stage,
-            model=request.model,
-            input_manifest=request.model_dump(mode="json"),
-            options={key: value for key, value in request.options.items()
-                     if key != "_maintenance_deferred"},
-        )
-        session.add(row)
-        try:
-            session.flush()
-        except IntegrityError:
-            session.rollback()
-            existing = session.scalar(
-                select(RemoteJob).where(RemoteJob.idempotency_key == request.idempotency_key)
-            )
-            if existing is None:
-                raise
+        existing = session.scalar(lookup)
+        if existing is not None and _can_replay_job(existing, request.stage, title_only):
             return _response(existing)
-        response = _response(row)
-        job_id = row.id
-    background.add_task(execute_job, job_id)
+
+    with ExitStack() as admission:
+        maintenance_error = None
+        try:
+            admission.enter_context(gpu_admission_lock())
+        except HTTPException as exc:
+            maintenance_error = exc
+
+        with session_scope() as session:
+            # Another submission can commit between the first lookup and the lock attempt.
+            existing = session.scalar(lookup)
+            if existing is not None and _can_replay_job(existing, request.stage, title_only):
+                return _response(existing)
+            if maintenance_error is not None:
+                raise maintenance_error
+
+            manifest = request.model_dump(mode="json")
+            options = {key: value for key, value in request.options.items()
+                       if key != "_maintenance_deferred"}
+            if existing is not None:
+                # Only one submission may refresh a stale result or retry a failure.
+                claimed = session.execute(
+                    update(RemoteJob)
+                    .where(
+                        RemoteJob.id == existing.id,
+                        RemoteJob.status == existing.status,
+                        RemoteJob.attempts == existing.attempts,
+                    )
+                    .values(
+                        status=JobStatus.queued, progress=0.0, error=None, artifacts=[],
+                        cancel_requested=False, started_at=None, completed_at=None,
+                        input_manifest=manifest, options=options,
+                    )
+                )
+                row = session.scalars(lookup.execution_options(populate_existing=True)).one()
+                if claimed.rowcount != 1:
+                    return _response(row)
+            else:
+                row = RemoteJob(
+                    id=uuid.uuid4().hex,
+                    idempotency_key=request.idempotency_key,
+                    stage=request.stage,
+                    model=request.model,
+                    input_manifest=manifest,
+                    options=options,
+                )
+                session.add(row)
+                try:
+                    session.flush()
+                except IntegrityError:
+                    session.rollback()
+                    existing = session.scalar(lookup)
+                    if existing is None:
+                        raise
+                    return _response(existing)
+            response = _response(row)
+    background.add_task(execute_job, response.job_id)
     return response
 
 

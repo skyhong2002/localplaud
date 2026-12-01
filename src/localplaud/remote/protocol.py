@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 PROTOCOL_NAME = "localplaud-worker"
 PROTOCOL_VERSION = "1"
+GPU_MAINTENANCE_DETAIL = "worker GPU maintenance in progress"
 
 
 class JobStage(enum.StrEnum):

@@ -257,10 +257,12 @@ def test_remote_speech_dispatch_preserves_queued_model_and_metadata(monkeypatch,
 
     settings = Settings()
     settings.asr.provider = "qwen"
+    settings.asr.fallback = ["openai"]
     monkeypatch.setattr(server, "get_settings", lambda: settings)
 
     def run(path, selected):
         assert selected.asr.provider == expected
+        assert selected.asr.fallback == []
         return Transcript(
             segments=[],
             provider=expected,
@@ -286,6 +288,7 @@ def test_remote_speech_dispatch_preserves_queued_model_and_metadata(monkeypatch,
     payload = json.loads(base64.b64decode(artifacts[0]["data_base64"]))
     assert payload["model"] == model
     assert payload["processing_metadata"]["vad"]["skipped_seconds"] == 30
+    assert settings.asr.fallback == ["openai"]
 
 
 def test_token_limit_splits_only_affected_region_and_keeps_full_timeline():

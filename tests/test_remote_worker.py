@@ -59,25 +59,207 @@ def _request(key="same-job"):
     }
 
 
-def test_maintenance_rejects_submission_without_creating_job(monkeypatch, tmp_path):
+def test_maintenance_rejects_new_jobs_and_replays_results(monkeypatch, tmp_path):
     import fcntl
 
     from sqlalchemy import func, select
 
     from localplaud.db.models import RemoteJob
     from localplaud.db.session import session_scope
+    from localplaud.providers.fallback import is_retryable_fallback_error
+    from localplaud.remote import server
 
-    client = _client(monkeypatch, tmp_path)
-    with (tmp_path / "worker.db.gpu-maintenance.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        response = client.post(
-            "/api/worker/v1/jobs", json=_request(),
-            headers={"Authorization": "Bearer worker-secret"},
+    worker = _client(monkeypatch, tmp_path)
+    requests = []
+    responses = []
+    executions = []
+
+    def dispatch(request):
+        executions.append(request)
+        return [server._artifact("transcript.json", "application/json", b'{"model":"test"}')]
+
+    def handler(http_request):
+        requests.append(
+            (
+                http_request.method, http_request.url.path,
+                json.loads(http_request.content) if http_request.content else None,
+            )
         )
-    assert response.status_code == 503
-    assert response.headers["Retry-After"] == "120"
+        response = worker.request(
+            http_request.method, http_request.url.path, headers=http_request.headers,
+            content=http_request.content,
+        )
+        responses.append((response.status_code, response.headers.get("Retry-After")))
+        return httpx.Response(response.status_code, headers=response.headers, content=response.content)
+
+    monkeypatch.setattr(server, "_execute", dispatch)
+    request = JobSubmitRequest(
+        idempotency_key="maintenance",
+        stage=JobStage.transcribe,
+        model="test",
+        options={"language": "en"},
+        inputs=[InputReference(
+            name="audio",
+            media_type="audio/wav",
+            kind="inline_base64",
+            value="UklGRg==",
+            sha256=hashlib.sha256(b"RIFF").hexdigest(),
+        )],
+    )
+    expected_post = ("POST", "/api/worker/v1/jobs", request.model_dump(mode="json"))
+    client = RemoteWorkerClient(
+        "http://worker/", "worker-secret", transport=httpx.MockTransport(handler)
+    )
+    try:
+        with (tmp_path / "worker.db.gpu-maintenance.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with pytest.raises(RemoteWorkerError, match="GPU maintenance") as error:
+                client.submit_and_wait(request)
+        assert error.value.code == "worker_gpu_maintenance"
+        assert is_retryable_fallback_error(error.value)
+        assert requests == [expected_post]
+        assert responses == [(503, "120")]
+        with session_scope() as session:
+            assert session.scalar(select(func.count()).select_from(RemoteJob)) == 0
+
+        first = client.submit(request)
+        with (tmp_path / "worker.db.gpu-maintenance.lock").open("r+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            unauthorized = worker.post("/api/worker/v1/jobs", json=expected_post[2])
+            assert unauthorized.status_code == 401
+            duplicate = client.submit_and_wait(request)
+    finally:
+        client.close()
+
+    assert duplicate.job.job_id == first.job_id
+    assert duplicate.job.status == JobStatus.succeeded
+    assert duplicate.artifacts == {"transcript.json": b'{"model":"test"}'}
+    assert requests == [expected_post] * 3 + [
+        ("GET", f"/api/worker/v1/jobs/{first.job_id}/artifacts/transcript.json", None),
+    ]
+    assert executions == [request]
     with session_scope() as session:
-        assert session.scalar(select(func.count()).select_from(RemoteJob)) == 0
+        assert session.scalar(select(func.count()).select_from(RemoteJob)) == 1
+
+
+@pytest.mark.parametrize("maintenance", [False, True])
+def test_submission_rechecks_key_after_racing_another_admission(monkeypatch, tmp_path, maintenance):
+    import fcntl
+    from contextlib import contextmanager
+
+    from sqlalchemy import select
+
+    from localplaud.db.models import RemoteJob
+    from localplaud.db.session import session_scope
+    from localplaud.remote import server
+
+    worker = _client(monkeypatch, tmp_path)
+    headers = {"authorization": "Bearer worker-secret"}
+    request = _request("racing-submissions")
+    queued = []
+    monkeypatch.setattr(server, "execute_job", queued.append)
+    real_lock = server.gpu_admission_lock
+
+    @contextmanager
+    def racing_admission():
+        monkeypatch.setattr(server, "gpu_admission_lock", real_lock)
+        accepted = worker.post("/api/worker/v1/jobs", headers=headers, json=request)
+        assert accepted.status_code == 200
+        if maintenance:
+            with (tmp_path / "worker.db.gpu-maintenance.lock").open("r+") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with real_lock():
+                    yield
+        else:
+            with real_lock():
+                yield
+
+    monkeypatch.setattr(server, "gpu_admission_lock", racing_admission)
+    replay = worker.post("/api/worker/v1/jobs", headers=headers, json=request)
+    assert replay.status_code == 200
+    assert replay.json()["status"] == "queued"
+    assert queued == [replay.json()["job_id"]]
+    with session_scope() as session:
+        assert list(session.scalars(select(RemoteJob.id))) == queued
+
+
+def test_concurrent_failed_job_retries_enqueue_once(monkeypatch, tmp_path):
+    import fcntl
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from sqlalchemy import event
+
+    from localplaud.db.session import get_engine
+    from localplaud.remote import server
+
+    worker = _client(monkeypatch, tmp_path)
+    headers = {"authorization": "Bearer worker-secret"}
+    request = _request("racing-retries")
+
+    def fail(_request):
+        raise OSError("temporary GPU failure")
+
+    monkeypatch.setattr(server, "_execute", fail)
+    first = worker.post("/api/worker/v1/jobs", headers=headers, json=request)
+    assert first.status_code == 200
+    job_id = first.json()["job_id"]
+    queued = []
+    monkeypatch.setattr(server, "execute_job", queued.append)
+
+    with (tmp_path / "worker.db.gpu-maintenance.lock").open("r+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        blocked = worker.post("/api/worker/v1/jobs", headers=headers, json=request)
+        assert blocked.status_code == 503
+        assert blocked.headers["Retry-After"] == "120"
+        assert worker.get(f"/api/worker/v1/jobs/{job_id}", headers=headers).json()["status"] == "failed"
+        assert queued == []
+
+    before_update = Barrier(2, timeout=10)
+
+    def synchronize_retries(_conn, _cursor, statement, _parameters, _context, _executemany):
+        if statement.startswith("UPDATE remote_jobs"):
+            before_update.wait()
+
+    def retry():
+        return worker.post("/api/worker/v1/jobs", headers=headers, json=request)
+
+    engine = get_engine()
+    event.listen(engine, "before_cursor_execute", synchronize_retries)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            submissions = [executor.submit(retry) for _ in range(2)]
+            responses = [submission.result() for submission in submissions]
+    finally:
+        event.remove(engine, "before_cursor_execute", synchronize_retries)
+    assert all(response.status_code == 200 for response in responses)
+    assert [response.json() for response in responses] == [first.json(), first.json()]
+    assert queued == [job_id]
+
+
+@pytest.mark.parametrize(
+    ("status", "retry_after", "body"),
+    [
+        (503, None, b'{"detail":"worker GPU maintenance in progress"}'),
+        (503, "tomorrow", b'{"detail":"worker GPU maintenance in progress"}'),
+        (503, "120", b'{"detail":"remote worker token is not configured"}'),
+        (503, "120", b"gateway unavailable"),
+        (401, "120", b'{"detail":"worker GPU maintenance in progress"}'),
+        (409, "120", b'{"detail":"worker GPU maintenance in progress"}'),
+    ],
+)
+def test_submission_only_classifies_worker_maintenance_as_retryable(status, retry_after, body):
+    headers = {"Retry-After": retry_after} if retry_after else {}
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(status, headers=headers, content=body)
+    )
+    client = RemoteWorkerClient("http://worker/", "worker-secret", transport=transport)
+    try:
+        with pytest.raises(httpx.HTTPStatusError) as error:
+            client.submit(JobSubmitRequest.model_validate(_request()))
+        assert error.value.response.status_code == status
+    finally:
+        client.close()
 
 
 @pytest.mark.parametrize("artifact_download", [False, True])
@@ -1122,6 +1304,33 @@ def test_remote_invalid_model_output_allows_only_configured_fallback(
     assert not result["artifacts"]
 
 
+@pytest.mark.parametrize("unavailable", [False, True])
+def test_remote_asr_failure_retains_fallback_classification(monkeypatch, tmp_path, unavailable):
+    import localplaud.remote.server as server
+    from localplaud.asr.base import AsrError, AsrUnavailable
+
+    client = _client(monkeypatch, tmp_path)
+
+    def fail(_request):
+        exception = AsrUnavailable if unavailable else AsrError
+        raise exception("synthetic ASR failure")
+
+    monkeypatch.setattr(server, "_execute", fail)
+    request = _request() | {
+        "stage": "transcribe",
+        "inputs": [
+            {"name": "audio", "media_type": "audio/wav", "kind": "inline_base64", "value": "UklGRg=="}
+        ],
+    }
+    headers = {"authorization": "Bearer worker-secret"}
+    submitted = client.post("/api/worker/v1/jobs", headers=headers, json=request)
+    assert submitted.status_code == 200
+    result = client.get("/api/worker/v1/jobs/" + submitted.json()["job_id"], headers=headers).json()
+    assert result["status"] == "failed"
+    assert result["error"]["retryable"] is unavailable
+    assert not result["artifacts"]
+
+
 def test_handshake_runtime_is_optional_for_older_workers():
     from localplaud.remote.protocol import HandshakeResponse
 
@@ -1284,6 +1493,8 @@ def test_outline_dispatch_requires_capability_and_has_stable_job_id(monkeypatch,
 
 
 def test_outline_worker_handler_and_checksums(monkeypatch, tmp_path):
+    import fcntl
+
     from localplaud.worker import outline
 
     client = _client(monkeypatch, tmp_path)
@@ -1318,7 +1529,11 @@ def test_outline_worker_handler_and_checksums(monkeypatch, tmp_path):
         for c in client.get("/api/worker/v1/capabilities", headers=headers).json()["capabilities"]
     )
     request["options"]["prompt_version"] = "future"
-    assert client.post("/api/worker/v1/jobs", json=request, headers=headers).status_code == 409
+    with (tmp_path / "worker.db.gpu-maintenance.lock").open("r+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        conflict = client.post("/api/worker/v1/jobs", json=request, headers=headers)
+    assert conflict.status_code == 409
+    assert conflict.json()["detail"] == "outline prompt version is unsupported"
 
 
 def test_killed_speech_process_is_reported_as_resource_exhaustion(monkeypatch, tmp_path):
