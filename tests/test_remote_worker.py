@@ -59,7 +59,7 @@ def _request(key="same-job"):
     }
 
 
-def test_maintenance_rejects_submission_without_creating_job(monkeypatch, tmp_path):
+def test_maintenance_rejects_new_jobs_and_replays_results(monkeypatch, tmp_path):
     import fcntl
 
     from sqlalchemy import func, select
@@ -80,7 +80,10 @@ def test_maintenance_rejects_submission_without_creating_job(monkeypatch, tmp_pa
 
     def handler(http_request):
         requests.append(
-            (http_request.method, http_request.url.path, json.loads(http_request.content))
+            (
+                http_request.method, http_request.url.path,
+                json.loads(http_request.content) if http_request.content else None,
+            )
         )
         response = worker.request(
             http_request.method, http_request.url.path, headers=http_request.headers,
@@ -120,16 +123,118 @@ def test_maintenance_rejects_submission_without_creating_job(monkeypatch, tmp_pa
             assert session.scalar(select(func.count()).select_from(RemoteJob)) == 0
 
         first = client.submit(request)
-        duplicate = client.submit(request)
+        with (tmp_path / "worker.db.gpu-maintenance.lock").open("r+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            unauthorized = worker.post("/api/worker/v1/jobs", json=expected_post[2])
+            assert unauthorized.status_code == 401
+            duplicate = client.submit_and_wait(request)
     finally:
         client.close()
 
-    assert duplicate.job_id == first.job_id
-    assert duplicate.status == JobStatus.succeeded
-    assert requests == [expected_post] * 3
+    assert duplicate.job.job_id == first.job_id
+    assert duplicate.job.status == JobStatus.succeeded
+    assert duplicate.artifacts == {"transcript.json": b'{"model":"test"}'}
+    assert requests == [expected_post] * 3 + [
+        ("GET", f"/api/worker/v1/jobs/{first.job_id}/artifacts/transcript.json", None),
+    ]
     assert executions == [request]
     with session_scope() as session:
         assert session.scalar(select(func.count()).select_from(RemoteJob)) == 1
+
+
+@pytest.mark.parametrize("maintenance", [False, True])
+def test_submission_rechecks_key_after_racing_another_admission(monkeypatch, tmp_path, maintenance):
+    import fcntl
+    from contextlib import contextmanager
+
+    from sqlalchemy import select
+
+    from localplaud.db.models import RemoteJob
+    from localplaud.db.session import session_scope
+    from localplaud.remote import server
+
+    worker = _client(monkeypatch, tmp_path)
+    headers = {"authorization": "Bearer worker-secret"}
+    request = _request("racing-submissions")
+    queued = []
+    monkeypatch.setattr(server, "execute_job", queued.append)
+    real_lock = server.gpu_admission_lock
+
+    @contextmanager
+    def racing_admission():
+        monkeypatch.setattr(server, "gpu_admission_lock", real_lock)
+        accepted = worker.post("/api/worker/v1/jobs", headers=headers, json=request)
+        assert accepted.status_code == 200
+        if maintenance:
+            with (tmp_path / "worker.db.gpu-maintenance.lock").open("r+") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with real_lock():
+                    yield
+        else:
+            with real_lock():
+                yield
+
+    monkeypatch.setattr(server, "gpu_admission_lock", racing_admission)
+    replay = worker.post("/api/worker/v1/jobs", headers=headers, json=request)
+    assert replay.status_code == 200
+    assert replay.json()["status"] == "queued"
+    assert queued == [replay.json()["job_id"]]
+    with session_scope() as session:
+        assert list(session.scalars(select(RemoteJob.id))) == queued
+
+
+def test_concurrent_failed_job_retries_enqueue_once(monkeypatch, tmp_path):
+    import fcntl
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from sqlalchemy import event
+
+    from localplaud.db.session import get_engine
+    from localplaud.remote import server
+
+    worker = _client(monkeypatch, tmp_path)
+    headers = {"authorization": "Bearer worker-secret"}
+    request = _request("racing-retries")
+
+    def fail(_request):
+        raise OSError("temporary GPU failure")
+
+    monkeypatch.setattr(server, "_execute", fail)
+    first = worker.post("/api/worker/v1/jobs", headers=headers, json=request)
+    assert first.status_code == 200
+    job_id = first.json()["job_id"]
+    queued = []
+    monkeypatch.setattr(server, "execute_job", queued.append)
+
+    with (tmp_path / "worker.db.gpu-maintenance.lock").open("r+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        blocked = worker.post("/api/worker/v1/jobs", headers=headers, json=request)
+        assert blocked.status_code == 503
+        assert blocked.headers["Retry-After"] == "120"
+        assert worker.get(f"/api/worker/v1/jobs/{job_id}", headers=headers).json()["status"] == "failed"
+        assert queued == []
+
+    before_update = Barrier(2, timeout=10)
+
+    def synchronize_retries(_conn, _cursor, statement, _parameters, _context, _executemany):
+        if statement.startswith("UPDATE remote_jobs"):
+            before_update.wait()
+
+    def retry():
+        return worker.post("/api/worker/v1/jobs", headers=headers, json=request)
+
+    engine = get_engine()
+    event.listen(engine, "before_cursor_execute", synchronize_retries)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            submissions = [executor.submit(retry) for _ in range(2)]
+            responses = [submission.result() for submission in submissions]
+    finally:
+        event.remove(engine, "before_cursor_execute", synchronize_retries)
+    assert all(response.status_code == 200 for response in responses)
+    assert [response.json() for response in responses] == [first.json(), first.json()]
+    assert queued == [job_id]
 
 
 @pytest.mark.parametrize(
@@ -1388,6 +1493,8 @@ def test_outline_dispatch_requires_capability_and_has_stable_job_id(monkeypatch,
 
 
 def test_outline_worker_handler_and_checksums(monkeypatch, tmp_path):
+    import fcntl
+
     from localplaud.worker import outline
 
     client = _client(monkeypatch, tmp_path)
@@ -1422,7 +1529,11 @@ def test_outline_worker_handler_and_checksums(monkeypatch, tmp_path):
         for c in client.get("/api/worker/v1/capabilities", headers=headers).json()["capabilities"]
     )
     request["options"]["prompt_version"] = "future"
-    assert client.post("/api/worker/v1/jobs", json=request, headers=headers).status_code == 409
+    with (tmp_path / "worker.db.gpu-maintenance.lock").open("r+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        conflict = client.post("/api/worker/v1/jobs", json=request, headers=headers)
+    assert conflict.status_code == 409
+    assert conflict.json()["detail"] == "outline prompt version is unsupported"
 
 
 def test_killed_speech_process_is_reported_as_resource_exhaustion(monkeypatch, tmp_path):

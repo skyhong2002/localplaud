@@ -126,9 +126,12 @@ after the fast budget is exhausted (default 24 hours). A manual Resume can bring
 an already exhausted recording forward. A blocked/hung active job or host GPU
 failure requires separate diagnosis; this watchdog deliberately does not kill it.
 
-The maintenance lock rejects new submissions before job admission. The controller
-recognizes this specific `503` with `Retry-After` as retryable and can try the next
-eligible profile fallback without sleeping or re-submitting to the same worker.
+During GPU maintenance, an idempotent submission can still return the accepted
+job's receipt or cached result. New jobs and submissions that need to run again,
+including failed jobs and stale note or title results, require admission. The
+controller recognizes the admission `503` with `Retry-After` as retryable and can
+try the next eligible profile fallback without sleeping or re-submitting to the
+same worker.
 For transcription jobs with an explicit model, the controller profile also owns
 fallback when the worker reports that ASR is unavailable.
 
