@@ -179,9 +179,16 @@ def render_transcript_data(
         for index, segment in enumerate(segments, 1):
             start = _stamp(segment.get("start") or 0, milliseconds=True)
             end = _stamp(segment.get("end") or segment.get("start") or 0, milliseconds=True)
+            text = text_for(segment).replace("\r\n", "\n").replace("\r", "\n")
+            # A blank line separates cues. A nonbreaking space keeps the
+            # paragraph break inside the cue, even in readers that trim ASCII spaces.
+            text = "\n".join(line if line.strip(" \t") else "\u00a0" for line in text.split("\n"))
             if fmt == "vtt":
                 start, end = start.replace(",", "."), end.replace(",", ".")
-            blocks.append(f"{index}\n{start} --> {end}\n{text_for(segment)}")
+                # Cue text treats angle brackets and ampersands as markup.
+                # Escaping ">" also protects literal "-->" from the cue parser.
+                text = escape(text)
+            blocks.append(f"{index}\n{start} --> {end}\n{text}")
         prefix = "WEBVTT\n\n" if fmt == "vtt" else ""
         return (prefix + "\n\n".join(blocks) + "\n").encode(), f"text/{fmt}"
 

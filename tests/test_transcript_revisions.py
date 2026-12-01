@@ -379,6 +379,50 @@ def test_segment_speaker_correction_preserves_timed_words_and_raw_asr(
     assert calls == ["r1"]
 
 
+@pytest.mark.parametrize(
+    ("fmt", "separator", "header", "first_line"),
+    [
+        ("srt", ",", "", "首行 <literal> & text &amp; -->"),
+        ("vtt", ".", "WEBVTT\n\n", "首行 &lt;literal&gt; &amp; text &amp;amp; --&gt;"),
+    ],
+    ids=("srt", "vtt"),
+)
+def test_subtitle_export_preserves_edited_paragraph(
+    monkeypatch, tmp_path, fmt, separator, header, first_line
+):
+    c = _client(monkeypatch, tmp_path)
+    _seed()
+    _mute_reindex(monkeypatch)
+    text = "首行 <literal> & text &amp; -->\r\n普通換行\r\n\r\n段落尾端\r \t\r末行"
+    edited = c.post(
+        "/file/r1/transcript/segments/0",
+        data={"base_revision": 0, "text": text},
+        headers={"Accept": "application/json"},
+    )
+    assert edited.status_code == 200 and edited.json()["revision"] == 1
+
+    for enabled in (True, False):
+        export = c.get(
+            f"/file/r1/export/transcript.{fmt}",
+            params={"timestamps": enabled, "speakers": enabled},
+        )
+        assert export.status_code == 200
+        assert export.headers["content-type"].startswith(f"text/{fmt}")
+        assert export.headers["content-disposition"] == (
+            f'attachment; filename="r1-transcript.{fmt}"'
+        )
+        first_speaker = "Speaker 1: " if enabled else ""
+        second_speaker = "Speaker 2: " if enabled else ""
+        assert export.text == (
+            f"{header}1\n"
+            f"00:00:01{separator}000 --> 00:00:02{separator}000\n"
+            f"{first_speaker}{first_line}\n普通換行\n\u00a0\n段落尾端\n\u00a0\n末行\n\n"
+            f"2\n"
+            f"00:00:02{separator}000 --> 00:00:03{separator}000\n"
+            f"{second_speaker}let's start\n"
+        )
+
+
 def test_segment_speaker_correction_validates_key_noop_and_unassignment(
     monkeypatch, tmp_path
 ):
