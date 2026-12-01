@@ -1,4 +1,4 @@
-<div data-retry-body data-file-status="{{ retry.file_status or '' }}" data-active="{{ 'true' if retry.active else 'false' }}" data-has-transcript="{{ 'true' if retry.has_transcript else 'false' }}">
+<div data-retry-body data-file-status="{{ retry.file_status or '' }}" data-file-status-label="{{ t(retry.file_status_label) if retry.file_status_label else '' }}" data-active="{{ 'true' if retry.active else 'false' }}" data-poll="{{ 'true' if retry.poll else 'false' }}" data-has-intent="{{ 'true' if retry.intent_id else 'false' }}" data-has-transcript="{{ 'true' if retry.has_transcript else 'false' }}">
   {% if retry %}
   <div class="transcription-retry-result" data-retry-announcement>
     {% if retry.status == 'completed' %}{{ t('Transcription completed') }}
@@ -12,8 +12,13 @@
     · {% if retry.saved_model %}{{ [retry.saved_provider, retry.saved_model] | select | join(' · ') }}{% else %}{{ t('Result model not reported') }}{% endif %}
     {% elif retry.provider or retry.model %} · {{ [retry.provider, retry.model] | select | join(' · ') }}{% endif %}
     {% if retry.fallback %} · {{ t('fallback') }} {{ retry.fallback }}{% endif %}
+    {% if retry.waiting %}
+      <p class="sub">{{ t('Remaining stages are waiting for a worker.') if retry.published else t('The accepted retry is waiting for a worker.') }}</p>
+    {% elif retry.published and retry.intent_id and not retry.active %}
+      <p class="sub">{{ t('Remaining processing is paused.') }}</p>
+    {% endif %}
   </div>
-  {% if retry.active and retry.status not in ('queued', 'running') %}<p class="sub">{{ t('Recording processing is active.') }}</p>{% endif %}
+  {% if retry.active and retry.status not in ('queued', 'running') %}<p class="sub">{{ t('A worker holds the processing lease.') if retry.unverified_lease else t('Recording processing is active.') }}</p>{% endif %}
   {% if retry.has_transcript %}
   {% if retry.status != 'completed' %}<p class="sub">
     {% if retry.saved_model or retry.saved_provider %}{{ t('Saved raw transcript') }} · {{ [retry.saved_provider, retry.saved_model] | select | join(' · ') }}
@@ -25,8 +30,8 @@
   </div>
   {% endif %}
   {% if retry.status == 'queued' and retry.pipeline_error and not retry.problem %}
-  <p class="sub">{{ t('Preparation failed. Another attempt is scheduled.') }}</p>
-  {% elif retry.status == 'retry_failed' and retry.pipeline_error %}
+  <p class="sub">{% if retry.speech_failed %}{{ t('The accepted retry is saved.') }}{% elif retry.retry_scheduled %}{{ t('Preparation failed. Another attempt is scheduled.') }}{% else %}{{ t('Preparation failed. The accepted retry is saved.') }}{% endif %}</p>
+  {% elif retry.failed and not retry.waiting and retry.pipeline_error %}
   <p class="sub">{{ t('The retry could not finish. Review the details and try again.') }}</p>
   {% endif %}
   {% if retry.pipeline_error and retry.status == 'completed' %}<p class="sub">{{ t('Other processing needs attention.') }}</p>{% endif %}
@@ -38,7 +43,16 @@
   </details>
   {% endif %}
   {% if retry.problem %}<p class="sub">{{ t(retry.problem) }}</p>{% endif %}
-  {% if retry.web_only %}<p class="sub">{{ t('After a Web-only restart, start the managed service to resume saved retries.') }}</p>{% endif %}
+  {% if retry.recovering %}<p class="sub">{{ t('The previous worker stopped. The managed service needs to recover its lease before processing can continue.') }}</p>{% endif %}
+  {% if retry.uncleared_lease %}<p class="sub">{{ t('The previous lease is still recorded. The managed service must clear it before processing can continue.') }}</p>{% endif %}
+  {% if retry.unverified_lease %}<p class="sub">{{ t('If processing has stopped, ask your administrator to check the worker. An unverified lease may need to expire before another worker can continue.') }}</p>{% endif %}
+  {% if retry.managed_help %}
+  <details data-retry-details>
+    <summary id="retry-managed-help">{{ t('How to start the managed service') }}</summary>
+    {% set before, after = t('If you manage this installation, stop the Web-only service and run {command} with the same configuration and database. Otherwise, ask your administrator to do this.').split('{command}') %}
+    <p class="sub">{{ before }}<code>localplaud run</code>{{ after }}</p>
+  </details>
+  {% endif %}
   {% if retry.resume_allowed %}
   <form class="transcription-retry-form" method="post" action="/file/{{ file_id }}/reprocess?retry_id={{ retry.intent_id }}" data-retry-form data-retry-resume>
     <p id="transcription-resume-selection">

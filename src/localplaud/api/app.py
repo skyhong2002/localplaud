@@ -3175,22 +3175,42 @@ def _transcription_retry_token(snapshot: dict, attempt_number: int) -> str:
 def _transcription_retry_state(session, recording, settings, *, snapshot=None, web_only=False) -> dict:
     from ..providers.fallback import candidate_snapshots
     from ..providers.service import resolve_recording_profile
+    from ..worker.claims import standalone_retry_owner_status
     from ..worker.pipeline import processing_claim_active, transcription_retry_stopped
 
     attempt, number = _latest_transcription_attempt(session, recording.id)
-    if attempt is None:
-        return {}
     intent = recording.transcription_retry
+    if attempt is None and intent is None:
+        return {}
     published = bool(intent and intent.get("asr_published"))
     stopped = bool(intent and transcription_retry_stopped(recording, settings))
-    claimed = processing_claim_active(recording)
-    status = attempt.status.value
-    retry_owns_attempt = intent is None or (
-        intent.get("attempt") == number and claimed
-        and intent.get("attempt_claim")
+    leased = processing_claim_active(recording)
+    retry_has_token = bool(intent and recording.processing_token)
+    owner = standalone_retry_owner_status(recording) if retry_has_token else None
+    recovering = owner == "dead"
+    active = leased and not recovering
+    attempt_status = attempt.status.value if attempt else None
+    retry_owns_attempt = bool(intent and intent.get("attempt") == number)
+    speech_failed = retry_owns_attempt and attempt_status in {"failed", "degraded"}
+    attempt_on_lease = retry_owns_attempt and leased and (
+        intent.get("attempt_claim")
         == hashlib.sha256(recording.processing_token.encode()).hexdigest()
     )
-    if status == "running" and (not claimed or not retry_owns_attempt):
+    status = attempt_status
+    if published:
+        status = "completed"
+    elif intent is not None:
+        if active and attempt_on_lease and attempt_status == "running":
+            status = "running"
+        elif stopped:
+            status = attempt_status if speech_failed else "retry_failed"
+        elif attempt_status == "running" and (
+            attempt_on_lease or (not leased and retry_owns_attempt)
+        ):
+            status = "interrupted"
+        else:
+            status = "queued"
+    elif status == "running" and not active:
         status = "interrupted"
     if intent is None and number == 1 and status == "running":
         # Ordinary first-pass ASR uses the recording readiness poller.
@@ -3205,25 +3225,30 @@ def _transcription_retry_state(session, recording, settings, *, snapshot=None, w
     fallbacks = []
     token = None
     requested = intent["snapshot"]["stages"]["transcribe"] if intent is not None else None
-    provider, model = attempt.provider, attempt.model
-    if intent is not None and not published and status != "running":
-        status = "retry_failed" if stopped else "queued"
+    provider, model = (attempt.provider, attempt.model) if attempt else (None, None)
+    if intent is not None and not published and status in {"queued", "retry_failed"}:
         provider = requested.get("provider_type") or requested.get("connection")
         model = requested["model"]
-        if not settings.pipeline.transcribe:
+    if intent is not None and not active:
+        if not published and not settings.pipeline.transcribe:
             problem = "Transcription is disabled in the current configuration."
         elif not recording.audio_path or not Path(recording.audio_path).is_file():
-            problem = "Restore the audio before retrying transcription."
-    if published and not claimed and (
-        not recording.audio_path or not Path(recording.audio_path).is_file()
-    ):
-        problem = "Restore the audio to finish processing the saved transcript."
-    active = claimed or (
-        intent is not None and not stopped and problem is None and not recording.is_trash
+            problem = (
+                "Restore the audio to finish processing the saved transcript." if published
+                else "Restore the audio before retrying transcription."
+            )
+    waiting = bool(
+        intent and not active and not stopped and not problem and not recording.is_trash
     )
-    resume_allowed = bool(intent and not active and not problem and not recording.is_trash)
+    resume_allowed = bool(
+        intent and not retry_has_token and not problem and not recording.is_trash
+        and (stopped or web_only)
+    )
     failed = status in {"failed", "degraded", "interrupted", "retry_failed"}
-    if failed and not active and not recording.is_trash:
+    if (
+        failed and not leased and not retry_has_token
+        and (intent is None or stopped) and not recording.is_trash
+    ):
         if not recording.audio_path or not Path(recording.audio_path).is_file():
             problem = "Restore the audio before retrying transcription."
         elif not settings.pipeline.transcribe:
@@ -3247,22 +3272,30 @@ def _transcription_retry_state(session, recording, settings, *, snapshot=None, w
                 ]
             else:
                 problem = "Check the active profile before retrying transcription."
+    file_status = recording.status.value
+    file_status_label = "Generating…" if file_status == "processing" else file_status
+    if intent is not None and file_status == "processing" and not active:
+        file_status = "partial" if raw is not None else "downloaded"
+        file_status_label = "Waiting for processing" if waiting else "Processing paused"
     return {
         "status": status,
-        "file_status": recording.status.value,
+        "file_status": file_status,
+        "file_status_label": file_status_label,
         "active": active,
+        "poll": active or retry_has_token or waiting,
         "number": number if status not in {"queued", "retry_failed"} else None,
         "failed": failed,
         "provider": provider,
         "model": model,
         "error": (
             sanitize_error(attempt.error, max_length=500)
-            if attempt.error and (intent is None or status == "running") else None
+            if attempt and attempt.error and (intent is None or status in {"running", "interrupted"})
+            else None
         ),
         "pipeline_error": (
             sanitize_error(recording.error, max_length=500)
-            if not claimed and recording.error and (
-                intent is not None or recording.error != attempt.error
+            if not active and recording.error and (
+                intent is not None or (attempt and recording.error != attempt.error)
             )
             else None
         ),
@@ -3273,7 +3306,8 @@ def _transcription_retry_state(session, recording, settings, *, snapshot=None, w
         and recording.corrected_transcript_for_source("local") is not None,
         "fallback": (
             ((attempt.resolved_profile_snapshot or {}).get("fallback") or {}).get("index")
-            if status in {"running", "completed"} or intent is None else None
+            if attempt and (status in {"running", "completed", "interrupted"} or intent is None)
+            else None
         ),
         "selection": selection,
         "fallbacks": fallbacks,
@@ -3282,7 +3316,14 @@ def _transcription_retry_state(session, recording, settings, *, snapshot=None, w
         "intent_id": intent["id"] if intent else None,
         "resume_allowed": resume_allowed,
         "resume_speech": requested if not published else None,
-        "web_only": bool(web_only and intent and status == "queued"),
+        "published": published,
+        "waiting": waiting,
+        "recovering": recovering,
+        "uncleared_lease": retry_has_token and not active and not recovering,
+        "managed_help": bool(web_only and (waiting or (retry_has_token and not active))),
+        "unverified_lease": bool(web_only and leased and owner == "unknown"),
+        "retry_scheduled": bool(recording.pipeline_next_retry_at),
+        "speech_failed": speech_failed,
     }
 
 
@@ -4751,8 +4792,17 @@ def reprocess(file_id: str, force: bool = False, retry_id: str | None = None):
             return HTMLResponse(
                 '<span style="color:var(--err)">recording not found</span>', status_code=404
             )
-        if retry_id is not None and (r.transcription_retry or {}).get("id") != retry_id:
-            raise HTTPException(409, "The accepted retry changed. Review its latest status.")
+        if retry_id is not None:
+            if r.is_trash:
+                raise HTTPException(404, "Recording not found.")
+            if (r.transcription_retry or {}).get("id") != retry_id:
+                raise HTTPException(409, "The accepted retry changed. Review its latest status.")
+        if r.transcription_retry and r.processing_token:
+            # A dead owner changes what the Web App reports. Only managed
+            # recovery can clear a previous owner's lease for this retry.
+            raise HTTPException(
+                409, "This recording still has a processing lease. Check its latest status."
+            )
         previous_status, previous_error = r.status, r.error
         has_audio = bool(r.audio_path and Path(r.audio_path).exists())
     if not has_audio:
@@ -4836,7 +4886,7 @@ def transcription_retry_status(request: Request, file_id: str, return_to: str | 
 def start_transcription_retry(file_id: str, selection: str = Form(..., max_length=64)):
     from ..poller.poll import current_daemon_owner
     from ..providers.service import resolve_recording_profile
-    from ..worker.claims import processing_claim, processing_owner
+    from ..worker.claims import processing_claim, processing_owner, standalone_retry_owner
     from ..worker.pipeline import (
         PipelineAlreadyRunning,
         PipelineCapacityBusy,
@@ -4853,6 +4903,10 @@ def start_transcription_retry(file_id: str, selection: str = Form(..., max_lengt
         recording = session.get(PlaudFile, file_id)
         if recording is None or recording.is_trash:
             raise HTTPException(404, "Recording not found.")
+        if recording.transcription_retry and recording.processing_token:
+            raise HTTPException(
+                409, "This recording still has a processing lease. Check its latest status."
+            )
     if not settings.pipeline.transcribe:
         raise HTTPException(409, "Transcription is disabled in the current configuration.")
     try:
@@ -4897,7 +4951,11 @@ def start_transcription_retry(file_id: str, selection: str = Form(..., max_lengt
                 selection.encode(), expected.encode()
             ):
                 raise HTTPException(409, "The retry selection changed. Refresh to review it.")
-            recording.transcription_retry = {"id": secrets.token_hex(16), "snapshot": snapshot}
+            intent = {"id": secrets.token_hex(16), "snapshot": snapshot}
+            owner = standalone_retry_owner(token)
+            if owner is not None:
+                intent["standalone_owner"] = owner
+            recording.transcription_retry = intent
             reset_pipeline_retry(recording)
     except Exception:
         release_processing_claim(file_id, token)
@@ -4910,8 +4968,8 @@ def start_transcription_retry(file_id: str, selection: str = Form(..., max_lengt
             daemon=True,
         ).start()
     except Exception:
-        # Admission and selection are committed. The daemon can dispatch the
-        # request even if the immediate background thread could not start.
+        # The accepted selection can be dispatched by the managed service or
+        # resumed from the workspace if the immediate thread could not start.
         release_processing_claim(file_id, token)
     return {"status": "accepted"}
 

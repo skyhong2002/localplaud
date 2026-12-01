@@ -12,6 +12,7 @@
 {% set mindmaps = f.summaries | selectattr('template', 'equalto', 'mind_map') | list %}
 {% set notes = f.summaries | rejectattr('template', 'equalto', 'mind_map') | list %}
 {% set retry = f.transcription_retry %}
+{% set file_status = retry.file_status or f.status %}
 {# One shared active target keeps the highlighted tab and the initially
    visible panel in lockstep even if either list's ordering changes. #}
 {% set active_note_target = (('saved-' ~ f.selected_note_id) if f.selected_note_id else (('sum-' ~ notes[0].id) if notes else (('saved-' ~ f.user_notes[0].id) if f.user_notes else none))) %}
@@ -47,7 +48,7 @@
         {% if f.transcript %}<button id="menu-find-transcript" type="button">{{ icon('search') }}{{ t('Find & replace') }}</button>{% endif %}
         {% if f.speakers %}<button id="menu-name-speakers" type="button">{{ icon('waveform') }}{{ t('Name speakers') }}</button>{% endif %}
         <button id="menu-edit-recording-metadata" type="button">{{ icon('folder') }}{{ t('Folder and tags') }}</button>
-        {% if f.has_audio or f.audio_on_demand %}<button hx-post="/file/{{ f.id }}/reprocess" hx-target="#reprocess-msg" hx-swap="innerHTML" hx-confirm="Resume failed or missing processing stages?">{{ icon('rotate-cw') }}{{ t('Resume processing') }}</button><button hx-post="/file/{{ f.id }}/reprocess?force=true" hx-target="#reprocess-msg" hx-swap="innerHTML" hx-confirm="Rebuild every local artifact for this recording?">{{ icon('rotate-ccw') }}{{ t('Rebuild all') }}</button>{% endif %}
+        {% if f.has_audio or f.audio_on_demand %}<button data-general-reprocess {% if retry.intent_id %}hidden{% endif %} hx-post="/file/{{ f.id }}/reprocess" hx-target="#reprocess-msg" hx-swap="innerHTML" hx-confirm="Resume failed or missing processing stages?">{{ icon('rotate-cw') }}{{ t('Resume processing') }}</button><button data-general-reprocess {% if retry.intent_id %}hidden{% endif %} hx-post="/file/{{ f.id }}/reprocess?force=true" hx-target="#reprocess-msg" hx-swap="innerHTML" hx-confirm="Rebuild every local artifact for this recording?">{{ icon('rotate-ccw') }}{{ t('Rebuild all') }}</button>{% endif %}
         {% if f.has_audio or f.audio_on_demand %}<button id="menu-speech-settings" type="button" data-dialog-open="speech-settings-dialog">{{ icon('waveform') }}{{ t('Speech settings') }}{% if f.speech_overrides %} <span class="chip">{{ t('Custom') }}</span>{% endif %}</button>{% endif %}
         <button id="menu-processing-details" type="button">{{ icon('activity') }}{{ t('Processing details') }}</button>
       </div></details>
@@ -68,7 +69,7 @@
           <div class="recording-meta">
             <span>{{ f.start_time_ms | dt }}</span><span aria-hidden="true">·</span><span>{{ f.duration_ms | dur }}</span>
             <span aria-hidden="true">·</span><span class="ws-source">{{ t(f.scene_label) if f.origin == 'plaud' else t('Local upload') }}</span>
-            {% if f.status != 'done' %}<span aria-hidden="true">·</span><span class="st {{ f.status }}" id="recording-state-label" aria-live="polite">{{ t('Generating…') if f.status == 'processing' else t(f.status) }}</span>{% endif %}
+            <span data-recording-state-separator aria-hidden="true"{% if file_status == 'done' %} hidden{% endif %}>·</span><span class="st {{ file_status }}" id="recording-state-label" data-state="{{ file_status }}" aria-live="polite"{% if file_status == 'done' %} hidden{% endif %}>{{ t(retry.file_status_label or ('Generating…' if file_status == 'processing' else file_status)) }}</span>
             {% if auto_skipped_overlong %}<span>·</span><span class="sub" style="font-size:11.5px">{{ t('Skipped automatically: recording reaches the length cap and is likely accidental. Use Import audio / Resume processing to run it anyway.') }}</span>{% endif %}
           </div>
           <div class="recording-org">
@@ -160,7 +161,7 @@
           <div class="sub">{% if f.diarization.status in ('failed', 'degraded') %}{{ t('Speaker diarization failed or was unavailable, so this transcript is not separated by speaker. The text is usable; resume processing to add speakers.') }}{% elif f.diarization.status in ('pending', 'running') %}{{ t('Speaker diarization has not finished yet. Speaker labels will appear when it completes.') }}{% else %}{{ t('Speaker diarization did not run for this transcript. The text is usable, but it is not separated by speaker.') }}{% endif %}</div>
           {% if f.diarization.error %}<details class="technical-error"><summary>{{ t('Technical details') }}</summary><div>{{ f.diarization.error }}</div></details>{% endif %}
         </div>
-        {% if (f.has_audio or f.audio_on_demand) and not retry.failed and not retry.active and f.diarization.status not in ('pending', 'running') %}<div class="recording-alert-actions"><button class="icon-action" hx-post="/file/{{ f.id }}/reprocess" hx-target="#reprocess-msg" hx-swap="innerHTML">{{ t('Resume') }}</button></div>{% endif %}
+        {% if (f.has_audio or f.audio_on_demand) and not retry.intent_id and not retry.failed and not retry.active and f.diarization.status not in ('pending', 'running') %}<div class="recording-alert-actions"><button class="icon-action" hx-post="/file/{{ f.id }}/reprocess" hx-target="#reprocess-msg" hx-swap="innerHTML">{{ t('Resume') }}</button></div>{% endif %}
       </div>
       {% endif %}
       <div class="transcript-toolbar">
@@ -285,7 +286,7 @@
         </div>
         {% if f.has_local_transcript and not f.is_trash %}<div class="recording-alert-actions"><button class="icon-action" type="button" data-open-note-dialog>{{ t('Try again') }}</button></div>{% endif %}
       </div>
-      {% elif f.notes_state.status in ('pending', 'running') and f.status == 'processing' %}
+      {% elif f.notes_state.status in ('pending', 'running') and file_status == 'processing' %}
       <div class="ws-progress-card" data-generation-progress data-static-title role="status">
         {{ icon('rotate-cw', none, cls='generate-progress-icon') }}
         <div><strong id="generation-progress-title">{{ t('Generating notes…') }}</strong><div class="sub" id="generation-progress-note">{{ t('This page updates automatically when results are ready.') }}</div></div>
@@ -353,7 +354,7 @@
     </div>
     {% endfor %}
       {% else %}
-      {% set notes_generating = f.notes_state.status in ('pending', 'running') and f.status == 'processing' %}
+      {% set notes_generating = f.notes_state.status in ('pending', 'running') and file_status == 'processing' %}
       <div class="empty generate-empty ws-notes-empty">
         {{ icon('note', none, cls='empty-icon') }}
         <strong class="empty-title">{{ t('No notes yet.') }}</strong>
@@ -498,10 +499,11 @@
     {% endif %}
 
     {% if f.stages %}
-    <div id="processing-details" class="panel" style="margin-top:10px"{% if f.stages|selectattr('status', 'equalto', 'running')|list %} hx-get="/file/{{ f.id }}" hx-trigger="every 5s" hx-select="#processing-details" hx-target="this" hx-swap="outerHTML"{% endif %}>
+    <div id="processing-details" class="panel" style="margin-top:10px"{% if (not retry.intent_id or retry.active) and f.stages|selectattr('status', 'equalto', 'running')|list %} hx-get="/file/{{ f.id }}" hx-trigger="every 5s" hx-select="#processing-details" hx-target="this" hx-swap="outerHTML"{% endif %}>
       <div style="display:flex;align-items:baseline;justify-content:space-between;gap:12px"><strong>{{ t('Processing details') }}</strong><span class="sub" style="font-size:11px">{{ f.usage.attempts|length }} {{ t('attempts') }} · {{ (f.usage.latency_ms / 1000)|round(1) }}s{% if f.usage.estimated_cost_usd %} · ~$ {{ f.usage.estimated_cost_usd }}{% endif %}</span></div>
       <div style="display:flex;flex-direction:column;gap:8px;margin-top:10px">
         {% for stage in f.stages %}
+        {% set stage_status = 'interrupted' if retry.intent_id and not retry.active and stage.status == 'running' else stage.status %}
         <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px">
           <div>
             <strong>{{ t(stage.name) }}</strong>
@@ -509,12 +511,12 @@
             {% if stage.detail.transcript %}<div class="sub" style="font-size:11.5px;margin-top:2px">{{ t('Input') }}: {% if stage.detail.transcript.input_transcript_revision %}{{ t('transcript rev') }} {{ stage.detail.transcript.input_transcript_revision }}{% else %}{{ t('raw ASR') }}{% endif %} · {{ stage.detail.transcript.input_transcript_source }}</div>{% endif %}
             {% if stage.name == 'align' and (stage.detail.strategy == 'provider-word-timestamps' or stage.detail.method == 'asr-word-timestamps') %}<div class="sub" style="font-size:11.5px;margin-top:2px">{{ t('Provider word timestamps validated') }}{% if stage.detail.word_count or stage.detail.words %} · {{ stage.detail.word_count or stage.detail.words }} {{ t('timed words') }}{% endif %}{% if not (stage.detail.forced_alignment or stage.detail.forced) %} · {{ t('Forced alignment was not used') }}{% endif %}</div>{% endif %}
             {% if stage.name == 'correct' and stage.detail.strategy == 'contextual-segment-map' %}<div class="sub" style="font-size:11.5px;margin-top:2px">{{ t('AI-polished transcript') }}{% if stage.detail.revision is not none %} · {{ t('revision') }} {{ stage.detail.revision }}{% endif %}{% if stage.detail.segments %} · {{ stage.detail.segments }} {{ t('segments') }}{% endif %}{% if stage.detail.chunks %} / {{ stage.detail.chunks }} {{ t('chunks') }}{% endif %}{% if stage.detail.prompt_version %} · {{ t('prompt') }} {{ stage.detail.prompt_version }}{% endif %}</div>{% endif %}
-            {% if stage.name == 'correct' and stage.status == 'running' and stage.detail.progress %}<div class="sub" style="font-size:11.5px;margin-top:2px" aria-live="polite">{{ stage.detail.progress.chunks_completed }} / {{ stage.detail.progress.chunks_total }} {{ t('chunks') }} · {{ stage.detail.progress.target_segments_completed }} / {{ stage.detail.progress.target_segments_total }} {{ t('segments') }}</div>{% endif %}
+            {% if stage.name == 'correct' and stage_status == 'running' and stage.detail.progress %}<div class="sub" style="font-size:11.5px;margin-top:2px" aria-live="polite">{{ stage.detail.progress.chunks_completed }} / {{ stage.detail.progress.chunks_total }} {{ t('chunks') }} · {{ stage.detail.progress.target_segments_completed }} / {{ stage.detail.progress.target_segments_total }} {{ t('segments') }}</div>{% endif %}
             {% if stage.detail.auto_template %}<div class="sub" style="font-size:11.5px;margin-top:2px">{{ t('Auto selected') }} {{ stage.detail.auto_template.key }} · {{ stage.detail.auto_template.confidence }} {{ t('confidence') }}</div>{% endif %}
             {% if stage.detail.fallback and not stage.detail.fallback.primary %}<div class="sub" style="font-size:11.5px;margin-top:2px">{{ t('Used fallback') }} #{{ stage.detail.fallback.index }} · {{ t('after') }} {{ stage.detail.fallback_failures|length }} {{ t('retryable failures') }}</div>{% endif %}
             {% if stage.error %}<div style="color:var(--red);font-size:12px;margin-top:2px">{{ stage.error }}</div>{% endif %}
           </div>
-          <span class="st {{ stage.status }}">{{ t(stage.status) }}</span>
+          <span class="st {{ stage_status }}">{{ t(stage_status) }}</span>
         </div>
         {% endfor %}
       </div>
@@ -598,7 +600,7 @@
 {# ?generate=notes (row menu / phone swipe) may open this form only when the
    recording has a canonical local transcript, is not in Trash, and notes are
    not already generating. Opening it never queues work; the user confirms. #}
-{% set note_generate_eligible = f.has_local_transcript and not f.is_trash and not (f.notes_state and f.notes_state.status in ('pending', 'running') and f.status == 'processing') %}
+{% set note_generate_eligible = f.has_local_transcript and not f.is_trash and not (f.notes_state and f.notes_state.status in ('pending', 'running') and file_status == 'processing') %}
 <dialog class="dialog sheet-on-phone ws-note-dialog" id="note-generate-backdrop" aria-labelledby="note-generate-title" data-note-generate-eligible="{{ '1' if note_generate_eligible else '0' }}">
   <div class="sheet-grabber" aria-hidden="true"></div>
   <div class="dialog-head"><h2 class="dialog-title" id="note-generate-title">{{ t('Generate notes') }}</h2><button class="icon-btn" id="note-generate-close" type="button" data-dialog-close aria-label="{{ t('Close') }}">{{ icon('x') }}</button></div>
@@ -910,9 +912,12 @@
   const retryPanel = recordingShell.querySelector('[data-transcription-retry]');
   if (retryPanel) {
     const feedback = retryPanel.querySelector('[data-retry-feedback]');
+    const badge = recordingShell.querySelector('#recording-state-label');
+    const badgeSeparator = recordingShell.querySelector('[data-recording-state-separator]');
     const signal = cleanupController.signal;
     let body = retryPanel.querySelector('[data-retry-body]');
     let pending = false;
+    let statusRequest = 0;
     let timer;
     let transcriptRefresh;
     let navigation;
@@ -920,11 +925,12 @@
       feedback.classList.toggle('visually-hidden', !visual);
       if (feedback.textContent !== message) feedback.textContent = message;
     };
-    const schedule = (delay = 1200) => {
+    const schedule = (delay = body.dataset.active === 'true' ? 1200 : 5000) => {
       clearTimeout(timer);
-      if (!signal.aborted) timer = setTimeout(() => refreshRetry(), delay);
+      if (!signal.aborted && !pending) timer = setTimeout(() => refreshRetry(), delay);
     };
     const canRefreshTranscript = () => !signal.aborted && !navigation && !activeDialog
+      && !document.fullscreenElement && !document.body.classList.contains('ws-transcript-full')
       && recordingShell.dataset.activePanel === 'transcript'
       && !document.activeElement.closest('input, textarea, select, [contenteditable]')
       && !!recordingShell.querySelector('[data-retry-empty]')
@@ -969,17 +975,20 @@
     };
     retryPanel.addEventListener('localplaud:transcript-open', revealTranscript, {signal});
     const refreshRetry = async (message = '') => {
+      const request = ++statusRequest;
       try {
         const response = await fetch(retryPanel.dataset.statusUrl, {signal});
         if (!response.ok) throw new Error();
         const page = new DOMParser().parseFromString(await response.text(), 'text/html');
         const updated = page.querySelector('[data-retry-body]');
         if (!updated) throw new Error();
-        if (signal.aborted) return;
+        if (signal.aborted || request !== statusRequest) return;
         const announcement = updated.querySelector('[data-retry-announcement]')?.textContent.replace(/\s+/g, ' ').trim();
         const previous = body.querySelector('[data-retry-announcement]')?.textContent.replace(/\s+/g, ' ').trim();
-        const details = updated.querySelector('[data-retry-details]');
-        if (details) details.open = !!body.querySelector('[data-retry-details][open]');
+        for (const details of updated.querySelectorAll('[data-retry-details]')) {
+          const id = CSS.escape(details.querySelector('summary').id);
+          details.open = !!body.querySelector('#' + id)?.parentElement.open;
+        }
         if (!body.isEqualNode(updated)) {
           const focused = body.contains(document.activeElement) ? document.activeElement : null;
           const replacement = focused?.id && updated.querySelector('#' + CSS.escape(focused.id));
@@ -987,21 +996,36 @@
           body = updated;
           if (focused) (replacement || retryPanel.querySelector('h2')).focus({preventScroll:true});
         }
-        const badge = document.getElementById('recording-state-label');
-        if (badge && body.dataset.fileStatus) {
-          badge.classList.remove(badge.dataset.retryStatus || {{ f.status|tojson }});
-          badge.dataset.retryStatus = body.dataset.fileStatus;
-          badge.classList.add(body.dataset.fileStatus);
-          badge.textContent = tr(body.dataset.fileStatus);
+        if (body.dataset.fileStatus) {
+          badge.classList.replace(badge.dataset.state, body.dataset.fileStatus);
+          badge.dataset.state = body.dataset.fileStatus;
+          badge.hidden = badgeSeparator.hidden = body.dataset.fileStatus === 'done';
+          if (badge.textContent !== body.dataset.fileStatusLabel) {
+            badge.textContent = body.dataset.fileStatusLabel;
+          }
+          const hasIntent = body.dataset.hasIntent === 'true';
+          recordingShell.querySelectorAll('[data-general-reprocess]').forEach(button => {
+            if (hasIntent && button === document.activeElement) {
+              button.closest('details').querySelector('summary').focus({preventScroll:true});
+            }
+            button.hidden = hasIntent;
+          });
+          if (hasIntent) {
+            const showProgress = body.dataset.fileStatus === 'processing';
+            recordingShell.querySelectorAll('[data-generation-progress]').forEach(card => {
+              card.hidden = !showProgress;
+            });
+          }
         }
         pending = false;
         if (message) notice(message);
         else if (announcement !== previous || feedback.dataset.unavailable) notice(announcement || '', false);
         delete feedback.dataset.unavailable;
         void revealTranscript();
-        if (body.dataset.active === 'true') schedule();
+        if (body.dataset.poll === 'true') schedule();
       } catch {
-        if (signal.aborted) return;
+        if (signal.aborted || request !== statusRequest) return;
+        pending = false;
         feedback.dataset.unavailable = 'true';
         notice(tr('Could not check transcription status. Checking again shortly.'));
         schedule(5000);
@@ -1014,6 +1038,8 @@
       event.preventDefault();
       if (pending || body.dataset.active === 'true') return;
       pending = true;
+      statusRequest++;
+      clearTimeout(timer);
       const button = form.querySelector('button');
       const resume = form.hasAttribute('data-retry-resume');
       button.setAttribute('aria-disabled', 'true');
@@ -1027,7 +1053,8 @@
           await refreshRetry(tr(typeof data.detail === 'string' ? data.detail : 'Could not start the transcription retry.'));
           return;
         }
-        notice(tr(resume ? 'Resuming processing…' : 'Transcription retry accepted.'));
+        button.removeAttribute('aria-disabled');
+        notice(tr(resume ? 'Resume request accepted.' : 'Transcription retry accepted.'));
         await refreshRetry();
       } catch {
         if (signal.aborted) return;
@@ -1035,7 +1062,7 @@
         await refreshRetry(tr('Could not confirm the request. Check the latest status before trying again.'));
       }
     }, {signal});
-    if (body.dataset.active === 'true') schedule();
+    if (body.dataset.poll === 'true') schedule();
   }
   // Friendly generation progress: reuse the read-only per-recording status
   // endpoint. The empty state reloads once work reaches a terminal state;
@@ -1047,12 +1074,13 @@
     const terminalStates=['done','partial','error'];
     const initiallyProcessing={{ (f.status == 'processing') | tojson }};
     const initiallyHasLocalTranscript={{ f.has_local_transcript | tojson }};
-    if(retryPanel?.querySelector('[data-active="true"]')||(!progressEmpty&&!initiallyProcessing))return;
+    const retryOwnsProgress = () => retryPanel?.querySelector('[data-has-intent="true"], [data-active="true"]');
+    if(retryOwnsProgress()||(!progressEmpty&&!initiallyProcessing))return;
     let statusTimer=null;
     cleanupController.signal.addEventListener('abort',()=>{if(statusTimer)clearTimeout(statusTimer);},{once:true});
     const friendly=status=>status==='processing'?tr('Generating…'):tr('Queued for generation');
     const tick=async()=>{
-      if(cleanupController.signal.aborted)return;
+      if(cleanupController.signal.aborted||retryOwnsProgress())return;
       let data=null;
       try{
         const response=await fetch('/api/imports/plaud/files/{{ f.id }}/audio/status',{signal:cleanupController.signal});
@@ -1060,7 +1088,7 @@
       }catch(error){if(error.name==='AbortError')return;}
       // An HTMX navigation may have torn this workspace down while the fetch
       // or JSON body was resolving: never touch the DOM or refresh after that.
-      if(cleanupController.signal.aborted)return;
+      if(cleanupController.signal.aborted||retryOwnsProgress())return;
       const status=typeof data?.status==='string'?data.status:null;
       if(!initiallyHasLocalTranscript&&data?.has_local_transcript&&recordingShell.dataset.activePanel==='transcript'){
         location.reload();
