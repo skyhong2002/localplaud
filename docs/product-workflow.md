@@ -547,6 +547,20 @@ layout; PDF embeds Noto Sans TC so mixed Taiwan Mandarin/English remains portabl
 Generated and Saved notes use Markdown-aware DOCX/PDF rendering rather than exposing
 raw Markdown syntax. Audio, archive, and mind-map exports remain complementary formats.
 
+Subtitle exports preserve cue timing and paragraph breaks. SRT and WebVTT reserve
+empty lines for cue boundaries, so paragraph separators within cues use a
+nonbreaking space on the otherwise blank line.
+[Matroska SRT format notes](https://www.matroska.org/technical/subtitles.html#srt-subtitles) ·
+[W3C WebVTT file structure](https://www.w3.org/TR/webvtt1/#file-structure)
+
+WebVTT escapes literal angle brackets and ampersands in cue text. Chromium 158 and
+FFmpeg 6.0 and 8.1.2 decoded those characters and retained both cues in a synthetic
+export. SRT keeps the original UTF-8 characters in the file. In the same fixture,
+FFmpeg's SRT decoder retained both cues and the paragraph spacing but stripped
+angle-bracketed words. It displayed HTML entities verbatim in a separate SRT control.
+[W3C WebVTT cue text](https://www.w3.org/TR/webvtt1/#caption-text) ·
+[FFmpeg SRT text processing](https://github.com/FFmpeg/FFmpeg/blob/n8.1.2/libavcodec/htmlsubtitles.c)
+
 The recording export dialog can also copy the canonical transcript with the same
 timestamp/speaker controls or copy all current generated and Saved notes as Markdown.
 The Library exports up to 50 selected recordings as one bounded ZIP. It reuses these
