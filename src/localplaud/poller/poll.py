@@ -356,16 +356,16 @@ def _processing_reset_statement(
 
 def reset_inflight(*, force: bool = False, previous_owner: str | None = None) -> int:
     """Recover files stranded mid-flight by a crash/kill: ``downloading`` →
-    ``discovered`` and expired ``processing`` → ``downloaded``. A daemon startup
-    may force recovery of all in-flight rows from its previous process. Periodic
-    polls preserve live leases owned by CLI or other workers. Any affected running
-    stage and append-only attempt are closed as interrupted. Returns the number of
-    file rows reset."""
+    ``discovered`` and reclaimable ``processing`` → ``downloaded``. Besides expired
+    leases, recover claims from the previous daemon owner on startup and standalone
+    transcription retry claims whose local process is proven dead. Any affected
+    running stage and append-only attempt are closed as interrupted. Returns the
+    number of file rows reset."""
     reset = 0
     now = datetime.now(UTC)
     interruption = "Interrupted by application restart; queued for retry."
     with session_scope() as session:
-        from ..worker.claims import daemon_token_pattern
+        from ..worker.claims import daemon_token_pattern, standalone_retry_owner_status
 
         download_reclaimable = or_(
             # New claims use an explicit lease. A missing lease is malformed and
@@ -419,10 +419,8 @@ def reset_inflight(*, force: bool = False, previous_owner: str | None = None) ->
                 )
             )
         )
-        reset += len(processing_ids)
-        # Reindex-only workers deliberately retain the recording's visible status,
-        # so a non-processing row can still carry a live claim. Only clear claims
-        # whose lease is absent or expired.
+        # Apply the same expiration and daemon-owner rules to claims that
+        # retain the recording's visible status (such as reindex-only work).
         non_processing_reclaimable = or_(
             PlaudFile.processing_lease_until.is_(None),
             PlaudFile.processing_lease_until <= now,
@@ -444,8 +442,30 @@ def reset_inflight(*, force: bool = False, previous_owner: str | None = None) ->
                 .returning(PlaudFile.id)
             )
         )
-        reset += len(non_processing_ids)
+        # Read and check the exact token, intent owner and live lease under a
+        # row lock. SQLite already holds the write lock from the updates above.
+        standalone_retries = select(PlaudFile).where(
+            PlaudFile.processing_token.is_not(None),
+            PlaudFile.processing_lease_until > now,
+            PlaudFile.transcription_retry["standalone_owner"].as_string().is_not(None),
+        ).order_by(PlaudFile.id).with_for_update()
+        for row in session.scalars(standalone_retries):
+            if standalone_retry_owner_status(row) != "dead":
+                continue
+            if row.status == FileStatus.processing:
+                row.status = FileStatus.downloaded
+                processing_ids.append(row.id)
+            else:
+                non_processing_ids.append(row.id)
+            row.processing_token = None
+            row.processing_lease_until = None
+            row.transcription_retry = {
+                key: value for key, value in row.transcription_retry.items()
+                if key != "standalone_owner"
+            }
+        session.flush()
         interrupted_ids = [*processing_ids, *non_processing_ids]
+        reset += len(interrupted_ids)
         for run in session.scalars(
             select(StageRun).where(
                 StageRun.file_id.in_(interrupted_ids),

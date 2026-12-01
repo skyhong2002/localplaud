@@ -79,6 +79,7 @@ from .claims import (
     new_processing_token,
     processing_claim,
     processing_owner,
+    standalone_retry_owner,
 )
 from .diarize import DiarizationUnavailable, diarize, group_speaker_segments
 
@@ -269,6 +270,13 @@ def _claim_processing(
             "processing_token": token,
             "processing_lease_until": now + _PROCESSING_LEASE,
         }
+        if row.transcription_retry is not None:
+            retry = {**row.transcription_retry}
+            retry.pop("standalone_owner", None)
+            owner = standalone_retry_owner(token)
+            if owner is not None:
+                retry["standalone_owner"] = owner
+            claim_values["transcription_retry"] = retry
         if mark_processing:
             claim_values |= {"status": FileStatus.processing, "error": None}
         claimed = session.execute(
