@@ -470,6 +470,11 @@
     if (event.type === 'htmx:beforeSwap' && event.detail.shouldSwap === false) return;
     if (xhr && discardedRequests.has(xhr)) return;
     if (![...editors.values()].some(editor => editor.busy || editor.blocked)) return;
+    if (event.detail.elt?.hasAttribute('data-transcription-retry')
+        || event.detail.requestConfig?.elt?.hasAttribute('data-transcription-retry')) {
+      event.preventDefault();
+      return;
+    }
     if (confirm(tr('Leave this page and discard the unsaved draft? Copy or download it first.'))) {
       if (xhr) discardedRequests.add(xhr);
     } else {

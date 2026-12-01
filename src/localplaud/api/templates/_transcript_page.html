@@ -1,3 +1,4 @@
+{% if local_raw_version %}<span data-local-raw-version="{{ local_raw_version }}" hidden></span>{% endif %}
 {% if not segments and offset == 0 %}
 <div class="empty" role="status"><strong>{{ t('No recognizable speech') }}</strong><p>{{ t('No transcript text is available. The original audio is unchanged and can still be played.') }}</p></div>
 {% endif %}

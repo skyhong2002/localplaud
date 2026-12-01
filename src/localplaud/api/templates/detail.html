@@ -69,7 +69,7 @@
           <div class="recording-meta">
             <span>{{ f.start_time_ms | dt }}</span><span aria-hidden="true">·</span><span>{{ f.duration_ms | dur }}</span>
             <span aria-hidden="true">·</span><span class="ws-source">{{ t(f.scene_label) if f.origin == 'plaud' else t('Local upload') }}</span>
-            <span data-recording-state-separator aria-hidden="true"{% if file_status == 'done' %} hidden{% endif %}>·</span><span class="st {{ file_status }}" id="recording-state-label" data-state="{{ file_status }}" aria-live="polite"{% if file_status == 'done' %} hidden{% endif %}>{{ t(retry.file_status_label or ('Generating…' if file_status == 'processing' else file_status)) }}</span>
+            <span data-recording-state-separator aria-hidden="true"{% if file_status == 'done' %} hidden{% endif %}>·</span><span class="st {{ file_status }}" id="recording-state-label" data-state="{{ file_status }}" data-needs-attention="{{ 'true' if (retry.file_needs_attention if retry else f.status in ('error', 'partial')) else 'false' }}" data-retry-scheduled="{{ 'true' if f.retry.next_at else 'false' }}" aria-live="polite"{% if file_status == 'done' %} hidden{% endif %}>{{ t(retry.file_status_label or ('Generating…' if file_status == 'processing' else file_status)) }}</span>
             {% if auto_skipped_overlong %}<span>·</span><span class="sub" style="font-size:11.5px">{{ t('Skipped automatically: recording reaches the length cap and is likely accidental. Use Import audio / Resume processing to run it anyway.') }}</span>{% endif %}
           </div>
           <div class="recording-org">
@@ -98,7 +98,7 @@
     </div>
     <div id="reprocess-msg" class="sub" aria-live="polite" style="margin:6px 0; font-size:13px">{% if f.audio_on_demand %}{{ t('Processing is complete. Audio is stored in Plaud and downloads automatically when played, exported, or reprocessed.') }}{% elif not f.has_audio and f.origin == 'plaud' %}{{ t('Metadata and available Plaud artifacts are local. Import audio only when you are ready to process or play this recording.') }}{% endif %}</div>
     {% if retry %}
-    <section class="transcription-retry" data-transcription-retry data-status-url="/file/{{ f.id }}/transcription-retry?return_to={{ return_to_param }}" aria-labelledby="transcription-retry-title">
+    <section class="transcription-retry" data-transcription-retry data-status-url="/file/{{ f.id }}/transcription-retry?include_details=true&amp;return_to={{ return_to_param }}" aria-labelledby="transcription-retry-title">
       <h2 id="transcription-retry-title" tabindex="-1">{{ t('Speech recognition') }}</h2>
       {% with file_id = f.id %}{% include "_transcription_retry.html" %}{% endwith %}
       <p class="transcription-retry-feedback" role="status" aria-atomic="true" data-retry-feedback></p>
@@ -185,7 +185,7 @@
         {% set suggestion_count = f.speakers | selectattr('suggestion') | rejectattr('name') | list | length %}{% if suggestion_count %}<button type="button" class="ws-suggestion-hint" id="speaker-suggestion-hint" aria-haspopup="dialog" aria-controls="name-speakers-backdrop" data-count="{{ suggestion_count }}">{{ icon('users', 'sm') }}<span data-suggestion-count>{{ t('1 suggested name') if suggestion_count == 1 else t('{count} suggested names').replace('{count}', suggestion_count | string) }}</span></button>{% endif %}
       </div>
       {% endif %}
-      <div id="transcript" tabindex="-1" hx-get="/file/{{ f.id }}/transcript-page?source={{ f.transcript_source }}&amp;view={{ 'raw' if f.transcript.kind == 'raw ASR' else 'corrected' }}{% if f.preview_revision %}&amp;revision={{ f.preview_revision }}{% endif %}&amp;return_to={{ return_to_param }}&amp;tab={{ active_tab }}{% if playback_second %}&amp;t={{ playback_second }}{% endif %}"
+      <div id="transcript" tabindex="-1"{% if f.follow_local_raw %} data-follow-local-raw{% endif %} hx-get="/file/{{ f.id }}/transcript-page?source={{ f.transcript_source }}&amp;view={{ 'raw' if f.transcript.kind == 'raw ASR' else 'corrected' }}{% if f.preview_revision %}&amp;revision={{ f.preview_revision }}{% endif %}&amp;return_to={{ return_to_param }}&amp;tab={{ active_tab }}{% if playback_second %}&amp;t={{ playback_second }}{% endif %}"
         hx-trigger="load" hx-target="this" hx-swap="innerHTML">
         <div class="skeleton-transcript" aria-label="{{ t('Loading transcript…') }}">
           {% for width in [85,68,92,74,88] %}<div><span class="skeleton-avatar"></span><span class="skeleton-line" style="width:{{ width }}%"></span></div>{% endfor %}
@@ -456,7 +456,7 @@
     <details class="recording-advanced" id="recording-advanced">
       <summary>{{ t('Processing details') }}</summary>
       <div class="recording-advanced-body">
-    <details class="panel" style="margin-top:10px;padding:10px 12px">
+    <details class="panel" id="recording-local-data" style="margin-top:10px;padding:10px 12px">
       <summary style="cursor:pointer;font-weight:650">{{ t('Local data') }}</summary>
       <div class="sub" style="font-size:12px;margin-top:9px">{{ t('Audio') }} {{ (f.local_data.audio_bytes / 1048576) | round(1) }} MB · {{ f.local_data.transcripts }} {{ t('local transcript') }} · {{ f.local_data.revisions }} {{ t('corrections') }} · {{ f.local_data.notes }} {{ t('generated notes') }} · {{ f.local_data.chunks }} {{ t('search chunks') }}</div>
       <div style="display:flex;gap:7px;flex-wrap:wrap;margin-top:10px">
@@ -498,31 +498,7 @@
     </form>
     {% endif %}
 
-    {% if f.stages %}
-    <div id="processing-details" class="panel" style="margin-top:10px"{% if (not retry.intent_id or retry.active) and f.stages|selectattr('status', 'equalto', 'running')|list %} hx-get="/file/{{ f.id }}" hx-trigger="every 5s" hx-select="#processing-details" hx-target="this" hx-swap="outerHTML"{% endif %}>
-      <div style="display:flex;align-items:baseline;justify-content:space-between;gap:12px"><strong>{{ t('Processing details') }}</strong><span class="sub" style="font-size:11px">{{ f.usage.attempts|length }} {{ t('attempts') }} · {{ (f.usage.latency_ms / 1000)|round(1) }}s{% if f.usage.estimated_cost_usd %} · ~$ {{ f.usage.estimated_cost_usd }}{% endif %}</span></div>
-      <div style="display:flex;flex-direction:column;gap:8px;margin-top:10px">
-        {% for stage in f.stages %}
-        {% set stage_status = 'interrupted' if retry.intent_id and not retry.active and stage.status == 'running' else stage.status %}
-        <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px">
-          <div>
-            <strong>{{ t(stage.name) }}</strong>
-            {% if stage.provider %}<span class="sub"> · {{ stage.provider }}{% if stage.model %}:{{ stage.model }}{% endif %}</span>{% endif %}
-            {% if stage.detail.transcript %}<div class="sub" style="font-size:11.5px;margin-top:2px">{{ t('Input') }}: {% if stage.detail.transcript.input_transcript_revision %}{{ t('transcript rev') }} {{ stage.detail.transcript.input_transcript_revision }}{% else %}{{ t('raw ASR') }}{% endif %} · {{ stage.detail.transcript.input_transcript_source }}</div>{% endif %}
-            {% if stage.name == 'align' and (stage.detail.strategy == 'provider-word-timestamps' or stage.detail.method == 'asr-word-timestamps') %}<div class="sub" style="font-size:11.5px;margin-top:2px">{{ t('Provider word timestamps validated') }}{% if stage.detail.word_count or stage.detail.words %} · {{ stage.detail.word_count or stage.detail.words }} {{ t('timed words') }}{% endif %}{% if not (stage.detail.forced_alignment or stage.detail.forced) %} · {{ t('Forced alignment was not used') }}{% endif %}</div>{% endif %}
-            {% if stage.name == 'correct' and stage.detail.strategy == 'contextual-segment-map' %}<div class="sub" style="font-size:11.5px;margin-top:2px">{{ t('AI-polished transcript') }}{% if stage.detail.revision is not none %} · {{ t('revision') }} {{ stage.detail.revision }}{% endif %}{% if stage.detail.segments %} · {{ stage.detail.segments }} {{ t('segments') }}{% endif %}{% if stage.detail.chunks %} / {{ stage.detail.chunks }} {{ t('chunks') }}{% endif %}{% if stage.detail.prompt_version %} · {{ t('prompt') }} {{ stage.detail.prompt_version }}{% endif %}</div>{% endif %}
-            {% if stage.name == 'correct' and stage_status == 'running' and stage.detail.progress %}<div class="sub" style="font-size:11.5px;margin-top:2px" aria-live="polite">{{ stage.detail.progress.chunks_completed }} / {{ stage.detail.progress.chunks_total }} {{ t('chunks') }} · {{ stage.detail.progress.target_segments_completed }} / {{ stage.detail.progress.target_segments_total }} {{ t('segments') }}</div>{% endif %}
-            {% if stage.detail.auto_template %}<div class="sub" style="font-size:11.5px;margin-top:2px">{{ t('Auto selected') }} {{ stage.detail.auto_template.key }} · {{ stage.detail.auto_template.confidence }} {{ t('confidence') }}</div>{% endif %}
-            {% if stage.detail.fallback and not stage.detail.fallback.primary %}<div class="sub" style="font-size:11.5px;margin-top:2px">{{ t('Used fallback') }} #{{ stage.detail.fallback.index }} · {{ t('after') }} {{ stage.detail.fallback_failures|length }} {{ t('retryable failures') }}</div>{% endif %}
-            {% if stage.error %}<div style="color:var(--red);font-size:12px;margin-top:2px">{{ stage.error }}</div>{% endif %}
-          </div>
-          <span class="st {{ stage_status }}">{{ t(stage_status) }}</span>
-        </div>
-        {% endfor %}
-      </div>
-      {% if f.usage.attempts %}<details style="margin-top:12px;border-top:1px solid var(--border);padding-top:9px"><summary class="sub" style="cursor:pointer">{{ t('Attempt usage ledger') }}</summary><div style="display:grid;gap:7px;margin-top:8px">{% for attempt in f.usage.attempts[:12] %}<div style="display:flex;justify-content:space-between;gap:10px;font-size:12px"><span>{{ t(attempt.stage) }} #{{ attempt.attempt }} · {{ attempt.provider or 'local' }}{% if attempt.model %}:{{ attempt.model }}{% endif %}{% if attempt.fallback and not attempt.fallback.primary %} · {{ t('fallback') }} {{ attempt.fallback.index }}{% endif %}</span><span class="sub">{{ ((attempt.latency_ms or 0) / 1000)|round(2) }}s{% if attempt.usage.audio_seconds %} · {{ attempt.usage.audio_seconds|round(1) }} {{ t('audio seconds') }}{% endif %}{% if attempt.usage.input_tokens %} · {{ attempt.usage.input_tokens }} {{ t('input tokens') }}{% endif %}{% if attempt.usage.output_tokens %} / {{ attempt.usage.output_tokens }} {{ t('output tokens') }}{% endif %}{% if attempt.estimated_cost_usd %} · ~$ {{ attempt.estimated_cost_usd }}{% endif %}</span></div>{% endfor %}</div></details>{% endif %}
-    </div>
-    {% endif %}
+    {% include "_processing_details.html" %}
       </div>
     </details>
 
@@ -779,7 +755,7 @@
     let matches=[],position=-1,lastQuery='',focusPending=false,drainController=null,drainPromise=null;
     const transcriptShown=()=>!document.getElementById('recording-panel-transcript')?.hidden;
     const focusMatch=(next,{reveal=true}={})=>{if(!matches.length)return;if(!transcriptShown()){if(!reveal)return;document.querySelector('.tabs>button[data-panel="transcript"]')?.click();}position=(position+next+matches.length)%matches.length;matches.forEach((segment,index)=>segment.style.outline=index===position?'2px solid #FFA64D':'');matches[position].scrollIntoView({behavior:'smooth',block:'center'});count.textContent=`${position+1} / ${matches.length}`;};
-    const updateMatches=()=>{const segments=transcriptSegments(),query=findInput.value.trim(),queryKey=`${matchCase()}:${query}`,previous=matches[position];segments.forEach(segment=>segment.style.outline='');if(queryKey!==lastQuery){position=-1;lastQuery=queryKey;}matches=query?segments.filter(segment=>occurrences(segmentText(segment),query)>0):[];if(previous&&matches.includes(previous))position=matches.indexOf(previous);count.textContent=`${matches.length} ${tr('results')}`;if(position>=0){matches[position].style.outline='2px solid #FFA64D';count.textContent=`${position+1} / ${matches.length}`;}else if(focusPending&&matches.length&&transcriptShown()){focusPending=false;focusMatch(1,{reveal:false});}renderScopes();};
+    const updateMatches=()=>{const segments=transcriptSegments(),query=findInput.value.trim(),queryKey=`${matchCase()}:${query}`,previous=matches[position];segments.forEach(segment=>segment.style.outline='');if(queryKey!==lastQuery){position=-1;lastQuery=queryKey;}matches=query?segments.filter(segment=>occurrences(segmentText(segment),query)>0):[];if(previous&&matches.includes(previous))position=matches.indexOf(previous);else if(position>=matches.length)position=matches.length-1;count.textContent=`${matches.length} ${tr('results')}`;if(position>=0){matches[position].style.outline='2px solid #FFA64D';count.textContent=`${position+1} / ${matches.length}`;}else if(focusPending&&matches.length&&transcriptShown()){focusPending=false;focusMatch(1,{reveal:false});}renderScopes();};
     const restoreLazyLoader=loader=>{if(loader?.isConnected&&loader.hasAttribute('hx-get')&&!loader.classList.contains('htmx-request'))window.htmx.process(loader);};
     const drainTranscript=()=>{
       if(drainPromise||!findInput.value.trim())return drainPromise;
@@ -910,17 +886,45 @@
     });
   }
   const retryPanel = recordingShell.querySelector('[data-transcription-retry]');
+  const badge = recordingShell.querySelector('#recording-state-label');
+  const badgeSeparator = recordingShell.querySelector('[data-recording-state-separator]');
+  const activeCard = recordingShell.querySelector(
+    `[data-recording-id="${CSS.escape({{ f.id | tojson }})}"]`
+  );
+  const syncRecordingStatus = (status, label, needsAttention, retryScheduled) => {
+    const done = status === 'done';
+    const setBadge = node => {
+      if (!node) return;
+      if (node.dataset.state !== status) {
+        node.classList.replace(node.dataset.state, status);
+        node.dataset.state = status;
+      }
+      node.hidden = done;
+      if (node.textContent !== label) node.textContent = label;
+    };
+    setBadge(badge);
+    badgeSeparator.hidden = done;
+    setBadge(activeCard?.querySelector('[data-card-status]'));
+    activeCard?.querySelector('[data-card-alert]')?.toggleAttribute('hidden', !needsAttention);
+    activeCard?.querySelector('[data-card-attention]')?.toggleAttribute('hidden', !needsAttention);
+    activeCard?.querySelector('[data-card-retry]')?.toggleAttribute('hidden', needsAttention || !retryScheduled);
+    activeCard?.querySelector('[data-card-notes]')?.toggleAttribute('hidden', !done);
+  };
+  syncRecordingStatus(badge.dataset.state, badge.textContent,
+    badge.dataset.needsAttention === 'true', badge.dataset.retryScheduled === 'true');
   if (retryPanel) {
     const feedback = retryPanel.querySelector('[data-retry-feedback]');
-    const badge = recordingShell.querySelector('#recording-state-label');
-    const badgeSeparator = recordingShell.querySelector('[data-recording-state-separator]');
     const signal = cleanupController.signal;
+    const rawTranscript = recordingShell.querySelector('[data-follow-local-raw]');
     let body = retryPanel.querySelector('[data-retry-body]');
     let pending = false;
     let statusRequest = 0;
     let timer;
     let transcriptRefresh;
     let navigation;
+    let firstDetailsOpen;
+    let firstFocusId;
+    let rawFocus;
     const notice = (message, visual = true) => {
       feedback.classList.toggle('visually-hidden', !visual);
       if (feedback.textContent !== message) feedback.textContent = message;
@@ -929,48 +933,119 @@
       clearTimeout(timer);
       if (!signal.aborted && !pending) timer = setTimeout(() => refreshRetry(), delay);
     };
-    const canRefreshTranscript = () => !signal.aborted && !navigation && !activeDialog
+    const transcriptActive = () => !signal.aborted && !navigation
+      && recordingShell.dataset.activePanel === 'transcript';
+    const shownRawVersion = () => rawTranscript?.querySelector('[data-local-raw-version]')?.dataset.localRawVersion;
+    const needsRawRefresh = () => rawTranscript && body.dataset.rawVersion
+      && body.dataset.rawVersion !== shownRawVersion()
+      && new URLSearchParams(location.search).get('view') !== 'corrected';
+    const canRefreshRaw = () => transcriptActive() && !activeDialog
+      && !rawTranscript.querySelector('.seg.editing, .seg.saving')
+      && !recordingShell.querySelector('.ws-speaker-sheet:not([hidden])');
+    const canRevealFirst = () => transcriptActive() && !activeDialog
       && !document.fullscreenElement && !document.body.classList.contains('ws-transcript-full')
-      && recordingShell.dataset.activePanel === 'transcript'
       && !document.activeElement.closest('input, textarea, select, [contenteditable]')
-      && !!recordingShell.querySelector('[data-retry-empty]')
-      && body.dataset.hasTranscript === 'true';
+      && !recordingShell.querySelector('[data-workspace-note-form]:not([hidden])');
     document.addEventListener('htmx:beforeRequest', event => {
-      if (event.detail.target !== appView) return;
-      if (event.detail.elt === retryPanel) {
-        transcriptRefresh = event.detail.xhr;
-      } else {
-        const request = navigation = event.detail.xhr;
+      const {elt, target, xhr} = event.detail;
+      if (elt === retryPanel && (target === appView || target === rawTranscript)) {
+        transcriptRefresh = xhr;
+      } else if (target === appView) {
+        navigation = xhr;
         transcriptRefresh?.abort();
-        request.addEventListener('loadend', () => {
-          if (navigation === request) navigation = null;
+        xhr.addEventListener('loadend', () => {
+          if (navigation === xhr) navigation = null;
         }, {once:true});
       }
     }, {signal});
-    retryPanel.addEventListener('htmx:beforeOnLoad', event => {
-      if (event.detail.xhr === transcriptRefresh && !canRefreshTranscript()) event.preventDefault();
+    const firstDetailsSelectors = ['.recording-more', '#recording-advanced', '#recording-local-data',
+      '#subscription-independence', '#note-generation-settings', '[data-attempt-ledger]',
+      'details:has(> #retry-technical-details)', 'details:has(> #retry-managed-help)'];
+    const restoreFirstDetails = event => {
+      if (event.detail.xhr !== transcriptRefresh || event.detail.target?.id !== 'app-view') return;
+      document.removeEventListener('htmx:afterSwap', restoreFirstDetails);
+      firstDetailsOpen.forEach(selector => {
+        const details = document.querySelector(selector);
+        if (details) details.open = true;
+      });
+      if (firstFocusId !== null && document.activeElement === document.body) {
+        const target = document.getElementById(firstFocusId) || document.getElementById('transcript');
+        target?.focus({preventScroll:true});
+      }
+    };
+    document.addEventListener('htmx:beforeSwap', event => {
+      if (event.detail.xhr !== transcriptRefresh) return;
+      if (event.detail.target === appView) {
+        if (!canRevealFirst()) {
+          event.preventDefault();
+          return;
+        }
+        firstDetailsOpen = firstDetailsSelectors.filter(selector => recordingShell.querySelector(selector)?.open);
+        firstFocusId = appView.contains(document.activeElement) ? document.activeElement.id : null;
+        // The old workspace cleans up its listeners during the swap.
+        document.addEventListener('htmx:afterSwap', restoreFirstDetails);
+        transcriptRefresh.addEventListener('loadend', () => {
+          document.removeEventListener('htmx:afterSwap', restoreFirstDetails);
+        }, {once:true});
+        return;
+      }
+      const version = event.detail.xhr.getResponseHeader('X-Localplaud-Raw-Version');
+      if (!event.detail.shouldSwap || !needsRawRefresh() || !canRefreshRaw()
+          || version !== body.dataset.rawVersion) {
+        event.preventDefault();
+        return;
+      }
+      const focused = document.activeElement;
+      const segment = focused.closest('.seg');
+      rawFocus = rawTranscript.contains(segment) ? {
+        start: segment.dataset.start, end: segment.dataset.end,
+        control: ['.ts', '.who', '.seg-copy', '.editbtn'].find(selector => focused.matches(selector))
+      } : null;
+    }, {signal});
+    rawTranscript?.addEventListener('htmx:afterSwap', event => {
+      if (event.detail.xhr !== transcriptRefresh || !rawFocus) return;
+      const {start, end, control} = rawFocus;
+      const match = [...rawTranscript.querySelectorAll('.seg')].find(
+        segment => segment.dataset.start === start && segment.dataset.end === end
+      );
+      ((control && match?.querySelector(control)) || rawTranscript).focus({preventScroll:true});
+      rawFocus = null;
     }, {signal});
     const revealTranscript = async () => {
-      if (transcriptRefresh || recordingShell.dataset.activePanel !== 'transcript'
-          || !recordingShell.querySelector('[data-retry-empty]') || body.dataset.hasTranscript !== 'true') return;
-      if (!canRefreshTranscript()) {
+      if (transcriptRefresh || !transcriptActive()) return;
+      const replaceRaw = needsRawRefresh();
+      const revealFirst = {{ f.reveal_first_transcript | tojson }}
+        && !!recordingShell.querySelector('[data-retry-empty]') && !!body.dataset.rawVersion;
+      if (!replaceRaw && !revealFirst) return;
+      if (replaceRaw ? (!canRefreshRaw() || rawTranscript.classList.contains('htmx-request'))
+                     : !canRevealFirst()) {
         schedule(2500);
         return;
       }
-      // Use the complete workspace directly so HTMX can restore focus by ID
-      // in one swap, without first replacing the controls with a loading shell.
-      const url = new URL(location.href);
-      url.searchParams.set('workspace', 'true');
       try {
-        await window.htmx.ajax('GET', url.pathname + url.search, {
-          source: retryPanel, target: appView, select: '#app-view',
-          swap: 'outerHTML transition:false focus-scroll:false'
-        });
+        if (replaceRaw) {
+          const url = new URL(rawTranscript.getAttribute('hx-get'), location.href);
+          url.searchParams.set('source', 'local');
+          url.searchParams.set('tab', 'transcript');
+          await window.htmx.ajax('GET', url.pathname + url.search, {
+            source: retryPanel, target: rawTranscript, swap: 'innerHTML focus-scroll:false'
+          });
+        } else {
+          // First publication needs the workspace controls that did not exist
+          // in the empty view, including the player tools and transcript editor.
+          const url = new URL(location.href);
+          url.searchParams.set('workspace', 'true');
+          url.searchParams.set('preserve_filelist', 'true');
+          await window.htmx.ajax('GET', url.pathname + url.search, {
+            source: retryPanel, target: appView, select: '#app-view',
+            swap: 'outerHTML transition:false focus-scroll:false'
+          });
+        }
       } catch {
         // Recheck only while this workspace is still mounted.
       } finally {
         transcriptRefresh = null;
-        if (!signal.aborted && appView.isConnected) schedule(2500);
+        if (!signal.aborted && (revealFirst || needsRawRefresh())) schedule(2500);
       }
     };
     retryPanel.addEventListener('localplaud:transcript-open', revealTranscript, {signal});
@@ -996,13 +1071,27 @@
           body = updated;
           if (focused) (replacement || retryPanel.querySelector('h2')).focus({preventScroll:true});
         }
-        if (body.dataset.fileStatus) {
-          badge.classList.replace(badge.dataset.state, body.dataset.fileStatus);
-          badge.dataset.state = body.dataset.fileStatus;
-          badge.hidden = badgeSeparator.hidden = body.dataset.fileStatus === 'done';
-          if (badge.textContent !== body.dataset.fileStatusLabel) {
-            badge.textContent = body.dataset.fileStatusLabel;
+        const details = recordingShell.querySelector('#processing-details');
+        const updatedDetails = page.querySelector('#processing-details');
+        if (updatedDetails) {
+          const ledger = details?.querySelector('[data-attempt-ledger]');
+          const updatedLedger = updatedDetails.querySelector('[data-attempt-ledger]');
+          if (updatedLedger && ledger) updatedLedger.open = ledger.open;
+          if (!details) {
+            recordingShell.querySelector('#recording-advanced .recording-advanced-body').append(updatedDetails);
+          } else if (!details.isEqualNode(updatedDetails)) {
+            const ledgerFocused = ledger?.contains(document.activeElement);
+            details.before(updatedDetails);
+            window.htmx.remove(details);
+            if (ledgerFocused) {
+              (updatedLedger?.querySelector('summary') ||
+                recordingShell.querySelector('#recording-advanced > summary')).focus({preventScroll:true});
+            }
           }
+        }
+        if (body.dataset.fileStatus) {
+          syncRecordingStatus(body.dataset.fileStatus, body.dataset.fileStatusLabel,
+            body.dataset.needsAttention === 'true', body.dataset.retryScheduled === 'true');
           const hasIntent = body.dataset.hasIntent === 'true';
           recordingShell.querySelectorAll('[data-general-reprocess]').forEach(button => {
             if (hasIntent && button === document.activeElement) {
@@ -1021,8 +1110,8 @@
         if (message) notice(message);
         else if (announcement !== previous || feedback.dataset.unavailable) notice(announcement || '', false);
         delete feedback.dataset.unavailable;
-        void revealTranscript();
         if (body.dataset.poll === 'true') schedule();
+        void revealTranscript();
       } catch {
         if (signal.aborted || request !== statusRequest) return;
         pending = false;
@@ -1063,6 +1152,7 @@
       }
     }, {signal});
     if (body.dataset.poll === 'true') schedule();
+    void revealTranscript();
   }
   // Friendly generation progress: reuse the read-only per-recording status
   // endpoint. The empty state reloads once work reaches a terminal state;

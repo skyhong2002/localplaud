@@ -678,6 +678,7 @@ _ZH_HANT_TW = {
     "index": "建立索引",
     "completed": "已完成",
     "running": "執行中",
+    "unverified": "無法確認工作程序狀態",
     "interrupted": "已中斷",
     "queued": "等待中",
     "Input": "輸入",

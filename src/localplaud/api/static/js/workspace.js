@@ -240,6 +240,12 @@
     }
     updateFollowPill();
   }
+  on(transcript, 'htmx:afterSwap', event => {
+    if (event.target.hasAttribute('data-local-raw-version') && player?.paused) {
+      index.dirty = true;
+      updateActive(player.currentTime);
+    }
+  });
 
   // --- deep-link helpers (exercised in Node by tests/test_playback_deeplink.py)
   // ?t= accepts only finite, non-negative seconds; anything else is ignored.

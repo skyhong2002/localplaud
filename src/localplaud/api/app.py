@@ -2723,6 +2723,10 @@ def _transcript_page_token(row: Transcript) -> str:
     return hashlib.sha256(payload.encode()).hexdigest()[:24]
 
 
+def _raw_transcript_version(row: Transcript) -> str:
+    return f"{row.id}:{_transcript_page_token(row)}"
+
+
 def _recording_edit_blocked(row: PlaudFile) -> bool:
     """Derived generation owns a stable input snapshot while its lease is active."""
     from ..worker.pipeline import processing_claim_active
@@ -2984,6 +2988,12 @@ def recording_transcript_page(
     return_to = _validated_library_return_url(return_to)
     tab = tab if tab in {"transcript", "notes", "mindmap", "ask"} else "transcript"
     playback_second = _safe_playback_second(t)
+    local_raw_version = (
+        f"{pinned_transcript_id}:{pinned_transcript_token}"
+        if offset == 0 and pinned_transcript_id is not None
+        and source != "imported" and raw_row.source == "local"
+        else None
+    )
     return templates.TemplateResponse(
         request=request,
         name="_transcript_page.html",
@@ -3000,6 +3010,7 @@ def recording_transcript_page(
             ),
             "page_transcript_id": pinned_transcript_id,
             "page_transcript_token": pinned_transcript_token,
+            "local_raw_version": local_raw_version,
             "offset": offset,
             "limit": limit,
             "segments": page_segments,
@@ -3012,6 +3023,8 @@ def recording_transcript_page(
             "tab": tab,
             "playback_second": playback_second,
         },
+        headers={"X-Localplaud-Raw-Version": local_raw_version, "Cache-Control": "no-store"}
+        if local_raw_version else None,
     )
 
 
@@ -3172,7 +3185,9 @@ def _transcription_retry_token(snapshot: dict, attempt_number: int) -> str:
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
-def _transcription_retry_state(session, recording, settings, *, snapshot=None, web_only=False) -> dict:
+def _transcription_retry_state(
+    session, recording, settings, *, snapshot=None, web_only=False, include_first_completion=False
+) -> dict:
     from ..providers.fallback import candidate_snapshots
     from ..providers.service import resolve_recording_profile
     from ..worker.claims import standalone_retry_owner_status
@@ -3200,6 +3215,10 @@ def _transcription_retry_state(session, recording, settings, *, snapshot=None, w
         intent.get("attempt_claim")
         == hashlib.sha256(recording.processing_token.encode()).hexdigest()
     )
+    running_status = "unverified" if unverified_lease else "running" if active else "interrupted"
+    attempt_running_status = running_status
+    if intent is not None and not attempt_on_lease and not unverified_lease:
+        attempt_running_status = "interrupted"
     status = attempt_status
     if published:
         status = "completed"
@@ -3222,7 +3241,7 @@ def _transcription_retry_state(session, recording, settings, *, snapshot=None, w
         # Ordinary first-pass ASR uses the recording readiness poller.
         return {}
     if intent is None and status not in {"failed", "degraded", "interrupted", "running"} and (
-        status != "completed" or number < 2
+        status != "completed" or (number < 2 and not include_first_completion)
     ):
         return {}
     raw = recording.local_transcript
@@ -3281,16 +3300,24 @@ def _transcription_retry_state(session, recording, settings, *, snapshot=None, w
                 problem = "Check the active profile before retrying transcription."
     file_status = recording.status.value
     file_status_label = "Generating…" if file_status == "processing" else file_status
-    if intent is not None and file_status == "processing" and not active:
+    needs_attention = file_status in _ATTENTION_STATES
+    if intent is not None and active:
+        file_status, file_status_label, needs_attention = "processing", "Generating…", False
+    elif unverified_lease or waiting or (intent is not None and file_status == "processing"):
         file_status = "partial" if raw is not None else "downloaded"
         if unverified_lease:
             file_status_label = "Worker status unverified"
         else:
             file_status_label = "Waiting for processing" if waiting else "Processing paused"
+        needs_attention = not waiting and not unverified_lease
     return {
         "status": status,
         "file_status": file_status,
         "file_status_label": file_status_label,
+        "file_needs_attention": needs_attention,
+        "running_status": running_status,
+        "attempt_running_status": attempt_running_status,
+        "latest_attempt_number": number,
         "active": active,
         "poll": active or retry_has_token or waiting,
         "number": number if status not in {"queued", "retry_failed"} else None,
@@ -3310,6 +3337,10 @@ def _transcription_retry_state(session, recording, settings, *, snapshot=None, w
             else None
         ),
         "has_transcript": raw is not None,
+        "published_raw_version": (
+            _raw_transcript_version(raw)
+            if raw is not None and status == "completed" else None
+        ),
         "saved_model": raw.model if raw else None,
         "saved_provider": raw.provider if raw else None,
         "has_corrections": raw is not None
@@ -3335,6 +3366,74 @@ def _transcription_retry_state(session, recording, settings, *, snapshot=None, w
         "retry_scheduled": bool(recording.pipeline_next_retry_at),
         "speech_failed": speech_failed,
     }
+
+
+def _processing_details(recording, attempt_rows, retry: dict) -> dict:
+    stage_numbers = {run.stage: run.attempts for run in recording.stage_runs}
+
+    def display_status(stage, status, number):
+        if status != StageStatus.running:
+            return status.value
+        # Keep the ledger immutable. A newer attempt is evidence that an
+        # unfinished historical attempt is no longer executing.
+        if number < stage_numbers.get(stage, 0):
+            return "interrupted"
+        if stage == StageName.transcribe and number == retry.get("latest_attempt_number"):
+            return retry["attempt_running_status"]
+        return retry.get("running_status", "running")
+
+    return {
+        "stages": [
+            {
+                "name": stage.stage.value,
+                "status": display_status(stage.stage, stage.status, stage.attempts),
+                "attempts": stage.attempts,
+                "provider": stage.provider,
+                "model": stage.model,
+                "source": stage.artifact_source,
+                "detail": stage.detail or {},
+                "error": sanitize_error(stage.error) if stage.error else None,
+            }
+            for stage in recording.stage_runs
+        ],
+        "usage": {
+            "estimated_cost_usd": round(
+                sum(item.estimated_cost_usd or 0 for item in attempt_rows), 6
+            ),
+            "latency_ms": sum(item.latency_ms or 0 for item in attempt_rows),
+            "audio_seconds": round(
+                sum(
+                    float((item.usage or {}).get("audio_seconds") or 0) for item in attempt_rows
+                ),
+                2,
+            ),
+            "attempts": [
+                {
+                    "stage": item.stage.value,
+                    "attempt": item.attempt,
+                    "status": display_status(item.stage, item.status, item.attempt),
+                    "provider": item.provider,
+                    "model": item.model,
+                    "latency_ms": item.latency_ms,
+                    "usage": item.usage or {},
+                    "fallback": (item.resolved_profile_snapshot or {}).get("fallback"),
+                    "estimated_cost_usd": item.estimated_cost_usd or 0,
+                }
+                for item in attempt_rows
+            ],
+        },
+    }
+
+
+def _processing_attempt_rows(session, file_id: str):
+    return list(
+        session.scalars(
+            select(StageAttempt)
+            .where(StageAttempt.file_id == file_id)
+            .order_by(StageAttempt.id.desc())
+            .limit(50)
+        )
+    )
 
 
 @app.get("/file/{file_id}", response_class=HTMLResponse)
@@ -3524,14 +3623,6 @@ def file_detail(
             for row in r.transcript_revisions
             if raw_row is not None and row.source == raw_row.source
         ]
-        attempt_rows = list(
-            session.scalars(
-                select(StageAttempt)
-                .where(StageAttempt.file_id == file_id)
-                .order_by(StageAttempt.id.desc())
-                .limit(50)
-            )
-        )
         preview_revision = next((row for row in revision_rows if row.revision == revision), None)
         # Canonical segments (latest correction wins) drive the speaker legend.
         canonical_segments = (
@@ -3701,45 +3792,6 @@ def file_detail(
             ),
             "note_template_key": r.note_template_key or settings.pipeline.summary_template,
             "speech_overrides": dict(r.speech_overrides or {}),
-            "stages": [
-                {
-                    "name": stage.stage.value,
-                    "status": stage.status.value,
-                    "attempts": stage.attempts,
-                    "provider": stage.provider,
-                    "model": stage.model,
-                    "source": stage.artifact_source,
-                    "detail": stage.detail or {},
-                    "error": stage.error,
-                }
-                for stage in r.stage_runs
-            ],
-            "usage": {
-                "estimated_cost_usd": round(
-                    sum(item.estimated_cost_usd or 0 for item in attempt_rows), 6
-                ),
-                "latency_ms": sum(item.latency_ms or 0 for item in attempt_rows),
-                "audio_seconds": round(
-                    sum(
-                        float((item.usage or {}).get("audio_seconds") or 0) for item in attempt_rows
-                    ),
-                    2,
-                ),
-                "attempts": [
-                    {
-                        "stage": item.stage.value,
-                        "attempt": item.attempt,
-                        "status": item.status.value,
-                        "provider": item.provider,
-                        "model": item.model,
-                        "latency_ms": item.latency_ms,
-                        "usage": item.usage or {},
-                        "fallback": (item.resolved_profile_snapshot or {}).get("fallback"),
-                        "estimated_cost_usd": item.estimated_cost_usd or 0,
-                    }
-                    for item in attempt_rows
-                ],
-            },
             "local_data": {
                 "audio_bytes": (
                     Path(r.audio_path).stat().st_size
@@ -3788,6 +3840,16 @@ def file_detail(
             session, r, settings,
             snapshot=profile_resolution if not f["profile_resolution_error"] else {},
             web_only=not getattr(request.app.state, "managed_daemon", False),
+        )
+        f.update(_processing_details(
+            r, _processing_attempt_rows(session, file_id), f["transcription_retry"]
+        ))
+        f["follow_local_raw"] = bool(
+            transcript and transcript["kind"] == "raw ASR" and transcript["source"] == "local"
+            and view != "corrected" and revision is None and source in (None, "canonical", "local")
+        )
+        f["reveal_first_transcript"] = bool(
+            not transcript and not imported_transcript and revision is None
         )
         # Notes-stage privacy boundary (principle 7): shown before generation so
         # sending a transcript to a cloud or remote provider is never implicit.
@@ -3882,8 +3944,17 @@ def file_detail(
         if active_pinned:
             file_rows.insert(0, r)
         files = _file_summaries(session, file_rows)
-        if active_pinned and files:
-            files[0]["pinned"] = True
+        active_file = next(item for item in files if item["id"] == file_id)
+        active_file["pinned"] = active_pinned
+        if active_file["status"] == "processing":
+            active_file["status_label"] = "Generating…"
+        retry = f["transcription_retry"]
+        if retry:
+            active_file.update(
+                status=retry["file_status"],
+                status_label=retry["file_status_label"],
+                needs_attention=retry["file_needs_attention"],
+            )
         previous_return_to = (
             _library_return_url_for_page(return_to, filelist_page - 1)
             if filelist_page > 1
@@ -4869,7 +4940,9 @@ def reprocess(file_id: str, force: bool = False, retry_id: str | None = None):
 
 
 @app.get("/file/{file_id}/transcription-retry", response_class=HTMLResponse)
-def transcription_retry_status(request: Request, file_id: str, return_to: str | None = None):
+def transcription_retry_status(
+    request: Request, file_id: str, return_to: str | None = None, include_details: bool = False
+):
     with session_scope() as session:
         recording = session.get(PlaudFile, file_id)
         if recording is None:
@@ -4877,12 +4950,18 @@ def transcription_retry_status(request: Request, file_id: str, return_to: str | 
         retry = _transcription_retry_state(
             session, recording, get_settings(),
             web_only=not getattr(request.app.state, "managed_daemon", False),
+            include_first_completion=include_details,
+        )
+        details = (
+            _processing_details(recording, _processing_attempt_rows(session, file_id), retry)
+            if include_details else None
         )
         t = translator(get_workspace_preferences(session)["locale"])
     return templates.TemplateResponse(
         request=request,
-        name="_transcription_retry.html",
+        name="_transcription_retry_status.html" if include_details else "_transcription_retry.html",
         context={
+            "f": details,
             "retry": retry,
             "file_id": file_id,
             "return_to_param": quote(_validated_library_return_url(return_to), safe=""),
