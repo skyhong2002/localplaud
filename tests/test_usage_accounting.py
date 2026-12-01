@@ -995,7 +995,10 @@ def test_summary_cost_projection_accounts_for_bounded_ollama_sections(monkeypatc
     assert specialist['output_tokens'] >= 2 * 1200 + 3000
 
 
-def test_workspace_retries_actual_asr_without_discarding_saved_transcript(monkeypatch, tmp_path):
+@pytest.mark.parametrize("restart_before_dispatch", [False, True])
+def test_workspace_retries_actual_asr_without_discarding_saved_transcript(
+    monkeypatch, tmp_path, restart_before_dispatch
+):
     import importlib
     import re
 
@@ -1010,6 +1013,7 @@ def test_workspace_retries_actual_asr_without_discarding_saved_transcript(monkey
         TranscriptRevision,
     )
     from localplaud.db.session import session_scope
+    from localplaud.poller.poll import reset_inflight
     from localplaud.worker import pipeline
 
     api = importlib.import_module("localplaud.api.app")
@@ -1027,11 +1031,22 @@ def test_workspace_retries_actual_asr_without_discarding_saved_transcript(monkey
     def fake_asr(_wav, settings):
         model = settings.asr.mlx_whisper.model
         calls.append(model)
+        if len(calls) == 1:
+            page = client.get(f"{path}?tab=transcript").text
+            assert "data-generation-progress" in page
+            assert "data-transcription-retry " not in page
+            assert not client.get(f"/api/imports/plaud/files/{file_id}/audio/status").json()[
+                "has_local_transcript"
+            ]
         if len(calls) >= 2:
             body = client.get(retry_path).text
             assert "Transcription in progress" in body and model_b in body
+            assert "Open saved raw transcript" in body
             assert "Open corrected transcript" in body
             assert "Retry transcription" not in body
+            assert f"raw from {model_a}" in client.get(
+                f"{path}/transcript-page?source=local&view=raw"
+            ).text
         if len(calls) == 2:
             raise RuntimeError("synthetic worker disconnected")
         return Transcript(
@@ -1046,6 +1061,9 @@ def test_workspace_retries_actual_asr_without_discarding_saved_transcript(monkey
             id=file_id, filename="Synthetic", generated_title="Synthetic", audio_path=str(audio)
         ))
     pipeline.process_file(file_id, settings)
+    assert client.get(f"/api/imports/plaud/files/{file_id}/audio/status").json()[
+        "has_local_transcript"
+    ]
     with session_scope() as session:
         raw = session.get(PlaudFile, file_id).local_transcript
         session.add(TranscriptRevision(
@@ -1078,6 +1096,7 @@ def test_workspace_retries_actual_asr_without_discarding_saved_transcript(monkey
 
     started = []
     monkeypatch.setattr(api, "tracked_thread", DeferredWorker)
+    monkeypatch.setattr("localplaud.poller.poll.current_daemon_owner", lambda: "retry-owner")
     assert client.post(retry_path, data={"selection": "stale"}).status_code == 409
     assert not started
     assert client.post(retry_path, data={"selection": selection}).status_code == 202
@@ -1086,8 +1105,19 @@ def test_workspace_retries_actual_asr_without_discarding_saved_transcript(monkey
     during = client.get(retry_path).text
     assert 'data-active="true"' in during and "Retry transcription" not in during
     assert "Transcription completed" not in during
-    target, args, kwargs = started[0]
-    target(*args, **kwargs)
+    if restart_before_dispatch:
+        assert reset_inflight(force=True, previous_owner="retry-owner") == 1
+        assert "Transcription retry queued" in client.get(retry_path).text
+        with session_scope() as session:
+            profile = session.scalar(select(ExecutionProfile).where(ExecutionProfile.is_system_default))
+            stage = next(item for item in profile.stage_selections if item.stage == "transcribe")
+            stage.model_entry.model_key = "different-active-model"
+        settings.pipeline.auto_process_untranscribed_only = True
+        settings.pipeline.untranscribed_only_retry_hours = 0
+        assert pipeline.process_pending(settings, explicit_transcription_only=True) == 1
+    else:
+        target, args, kwargs = started[0]
+        target(*args, **kwargs)
 
     attempts = select(StageAttempt).where(
         StageAttempt.file_id == file_id, StageAttempt.stage == StageName.transcribe
@@ -1096,7 +1126,9 @@ def test_workspace_retries_actual_asr_without_discarding_saved_transcript(monkey
         assert [(row.model, row.status.value) for row in session.scalars(attempts)] == [
             (model_a, "completed"), (model_b, "failed"), (model_b, "completed")
         ]
-        assert session.get(PlaudFile, file_id).local_transcript.model == model_b
+        recording = session.get(PlaudFile, file_id)
+        assert recording.local_transcript.model == model_b
+        assert recording.transcription_retry is None
         assert audio.read_bytes() == b"RIFF"
     final = client.get(retry_path).text
     assert "Transcription completed" in final and model_b in final

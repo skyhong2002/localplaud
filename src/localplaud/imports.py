@@ -505,5 +505,10 @@ def audio_import_status(file_id: str) -> dict:
             "file_id": file_id,
             "status": "downloading" if row.download_token else row.status.value,
             "has_audio": bool(row.audio_path and Path(row.audio_path).is_file()),
+            "has_local_transcript": session.scalar(
+                select(select(Transcript.id).where(
+                    Transcript.file_id == file_id, Transcript.source == "local"
+                ).exists())
+            ),
             "error": row.error,
         }

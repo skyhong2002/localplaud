@@ -846,7 +846,7 @@ def migrate_pipeline_retry_schema(engine: Engine) -> list[str]:
 
 
 def migrate_processing_claim_schema(engine: Engine) -> list[str]:
-    """Add durable processing and raw-audio download claims to legacy libraries."""
+    """Add durable claims and the transcription retry request to legacy libraries."""
     inspector = inspect(engine)
     if "plaud_files" not in inspector.get_table_names():
         return []
@@ -857,6 +857,7 @@ def migrate_processing_claim_schema(engine: Engine) -> list[str]:
         for column, type_ in (
             ("processing_token", String(64)),
             ("processing_lease_until", DateTime(timezone=True)),
+            ("transcription_retry", JSON()),
             ("download_token", String(64)),
             ("download_lease_until", DateTime(timezone=True)),
         ):

@@ -3,6 +3,7 @@
   <div class="transcription-retry-result" data-retry-announcement>
     {% if retry.status == 'completed' %}{{ t('Transcription completed') }}
     {% elif retry.status == 'running' %}{{ t('Transcription in progress') }}
+    {% elif retry.status == 'queued' %}{{ t('Transcription retry queued') }}
     {% elif retry.status == 'interrupted' %}{{ t('Transcription interrupted') }}
     {% else %}{{ t('Transcription failed') }}{% endif %}
     {% if retry.number %} · {{ t('Attempt') }} {{ retry.number }}{% endif %}
@@ -11,7 +12,7 @@
     {% elif retry.provider or retry.model %} · {{ [retry.provider, retry.model] | select | join(' · ') }}{% endif %}
     {% if retry.fallback %} · {{ t('fallback') }} {{ retry.fallback }}{% endif %}
   </div>
-  {% if retry.active and retry.status != 'running' %}<p class="sub">{{ t('Recording processing is active.') }}</p>{% endif %}
+  {% if retry.active and retry.status not in ('queued', 'running') %}<p class="sub">{{ t('Recording processing is active.') }}</p>{% endif %}
   {% if retry.has_transcript %}
   {% if retry.status != 'completed' %}<p class="sub">
     {% if retry.saved_model or retry.saved_provider %}{{ t('Saved raw transcript') }} · {{ [retry.saved_provider, retry.saved_model] | select | join(' · ') }}

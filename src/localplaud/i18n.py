@@ -317,6 +317,8 @@ _ZH_HANT_TW = {
     "Processing needs attention": "處理需要注意",
     "Speech recognition": "語音辨識",
     "Transcription completed": "轉錄已完成",
+    "Transcription retry queued": "轉錄重試已排程",
+    "A transcription retry is already queued.": "此錄音已排程重試轉錄。",
     "Result model not reported": "未回報產生結果的模型",
     "Other processing needs attention.": "其他處理步驟需要查看。",
     "Transcription in progress": "正在轉錄",

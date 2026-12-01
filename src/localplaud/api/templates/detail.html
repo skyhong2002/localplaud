@@ -997,6 +997,7 @@
     const pendingStates=['processing','downloaded','downloading'];
     const terminalStates=['done','partial','error'];
     const initiallyProcessing={{ (f.status == 'processing') | tojson }};
+    const initiallyHasLocalTranscript={{ f.has_local_transcript | tojson }};
     if(retryPanel?.querySelector('[data-active="true"]')||(!progressEmpty&&!initiallyProcessing))return;
     let statusTimer=null;
     cleanupController.signal.addEventListener('abort',()=>{if(statusTimer)clearTimeout(statusTimer);},{once:true});
@@ -1012,6 +1013,10 @@
       // or JSON body was resolving: never touch the DOM or refresh after that.
       if(cleanupController.signal.aborted)return;
       const status=typeof data?.status==='string'?data.status:null;
+      if(!initiallyHasLocalTranscript&&data?.has_local_transcript&&recordingShell.dataset.activePanel==='transcript'){
+        location.reload();
+        return;
+      }
       if(status&&pendingStates.includes(status)){
         if(progressEmpty&&!progressEmpty.hasAttribute('data-static-title'))document.getElementById('generation-progress-title').textContent=friendly(status);
         if(stateLabel)stateLabel.textContent=friendly(status);

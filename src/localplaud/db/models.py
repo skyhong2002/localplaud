@@ -358,6 +358,9 @@ class PlaudFile(WorkspaceOwned, Base):
     pipeline_last_failure_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), default=None
     )
+    transcription_retry: Mapped[dict | None] = mapped_column(
+        JSON(none_as_null=True), default=None
+    )
     processing_token: Mapped[str | None] = mapped_column(String(64), default=None, index=True)
     processing_lease_until: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), default=None, index=True

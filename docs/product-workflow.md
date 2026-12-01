@@ -448,6 +448,10 @@ configured fallbacks, checks that the selection still matches at submission,
 and reruns speech recognition before resuming dependent stages. A failed attempt
 leaves the saved transcript readable. Successful retries link to the latest raw
 output, and saved corrections remain available in the corrected view.
+An accepted transcription retry stores its resolved selection in the local queue.
+The daemon retries interrupted work with that selection even if automatic
+processing of new recordings is disabled. A successful attempt commits the new
+raw result, attempt outcome, and queue removal together.
 
 Runtime admission (2026-10-18): recording processing claims share the host's
 `pipeline.concurrency` limit across workspaces, daemon slots, CLI work, and manual
@@ -458,7 +462,7 @@ force/profile options and stage scope. Daemon-owner recovery and expired-lease
 recovery release abandoned slots; standalone claims retain the existing 24-hour
 lease. A crashed standalone claimant can occupy shared capacity until that lease
 expires. Rejected requests must be retried by the user.
-Admission persists the claim, not a durable request payload: a crash before stage
+Other manual processing actions persist their claim. A crash before their stage
 setup may require resubmitting the original force/profile choice.
 
 Operator maintenance (opt-in): a private durable local request pauses new managed

@@ -3180,11 +3180,15 @@ def _transcription_retry_state(session, recording, settings, *, snapshot=None) -
     attempt, number = _latest_transcription_attempt(session, recording.id)
     if attempt is None:
         return {}
-    active = processing_claim_active(recording)
+    intent = recording.transcription_retry
+    claimed = processing_claim_active(recording)
     status = attempt.status.value
-    if status == "running" and not active:
+    if status == "running" and not claimed:
         status = "interrupted"
-    if status not in {"failed", "degraded", "interrupted", "running"} and (
+    if intent is None and number == 1 and status == "running":
+        # Ordinary first-pass ASR uses the recording readiness poller.
+        return {}
+    if intent is None and status not in {"failed", "degraded", "interrupted", "running"} and (
         status != "completed" or number < 2
     ):
         return {}
@@ -3193,6 +3197,17 @@ def _transcription_retry_state(session, recording, settings, *, snapshot=None) -
     problem = None
     fallbacks = []
     token = None
+    provider, model = attempt.provider, attempt.model
+    if intent is not None and status != "running":
+        status = "queued"
+        requested = intent["snapshot"]["stages"]["transcribe"]
+        provider = requested.get("provider_type") or requested.get("connection")
+        model = requested["model"]
+        if not settings.pipeline.transcribe:
+            problem = "Transcription is disabled in the current configuration."
+        elif not recording.audio_path or not Path(recording.audio_path).is_file():
+            problem = "Restore the audio before retrying transcription."
+    active = claimed or (intent is not None and problem is None and not recording.is_trash)
     failed = status in {"failed", "degraded", "interrupted"}
     if failed and not active and not recording.is_trash:
         if not recording.audio_path or not Path(recording.audio_path).is_file():
@@ -3222,10 +3237,10 @@ def _transcription_retry_state(session, recording, settings, *, snapshot=None) -
         "status": status,
         "file_status": recording.status.value,
         "active": active,
-        "number": number,
+        "number": number if status != "queued" else None,
         "failed": failed,
-        "provider": attempt.provider,
-        "model": attempt.model,
+        "provider": provider,
+        "model": model,
         "error": sanitize_error(attempt.error, max_length=500) if attempt.error else None,
         "pipeline_error": (
             sanitize_error(recording.error, max_length=500)
@@ -3237,7 +3252,10 @@ def _transcription_retry_state(session, recording, settings, *, snapshot=None) -
         "saved_provider": raw.provider if raw else None,
         "has_corrections": raw is not None
         and recording.corrected_transcript_for_source("local") is not None,
-        "fallback": ((attempt.resolved_profile_snapshot or {}).get("fallback") or {}).get("index"),
+        "fallback": (
+            ((attempt.resolved_profile_snapshot or {}).get("fallback") or {}).get("index")
+            if status != "queued" else None
+        ),
         "selection": selection,
         "fallbacks": fallbacks,
         "token": token,
@@ -4788,6 +4806,7 @@ def start_transcription_retry(file_id: str, selection: str = Form(..., max_lengt
         claim_processing_work,
         process_file,
         release_processing_claim,
+        reset_pipeline_retry,
     )
 
     settings = get_settings()
@@ -4814,6 +4833,8 @@ def start_transcription_retry(file_id: str, selection: str = Form(..., max_lengt
             recording = _assert_processing_claim_in_session(session, file_id)
             if recording.is_trash:
                 raise HTTPException(404, "Recording not found.")
+            if recording.transcription_retry is not None:
+                raise HTTPException(409, "A transcription retry is already queued.")
             attempt, number = _latest_transcription_attempt(session, file_id)
             if attempt is None or attempt.status not in {
                 StageStatus.failed, StageStatus.degraded, StageStatus.running
@@ -4834,17 +4855,22 @@ def start_transcription_retry(file_id: str, selection: str = Form(..., max_lengt
                 selection.encode(), expected.encode()
             ):
                 raise HTTPException(409, "The retry selection changed. Refresh to review it.")
+            recording.transcription_retry = {"id": secrets.token_hex(16), "snapshot": snapshot}
+            reset_pipeline_retry(recording)
+    except Exception:
+        release_processing_claim(file_id, token)
+        raise
+    try:
         tracked_thread(
             target=process_file,
             args=(file_id,),
-            kwargs={"claim_token": token, "transcription_retry_snapshot": snapshot},
+            kwargs={"claim_token": token},
             daemon=True,
         ).start()
-    except Exception as exc:
+    except Exception:
+        # Admission and selection are committed. The daemon can dispatch the
+        # request even if the immediate background thread could not start.
         release_processing_claim(file_id, token)
-        if isinstance(exc, HTTPException):
-            raise
-        raise HTTPException(503, "Could not start the transcription retry.") from exc
     return {"status": "accepted"}
 
 

@@ -543,6 +543,7 @@ def _run_remote_stage(
     inputs: list[InputReference],
     *,
     options: dict | None = None,
+    transcription_retry_id: str | None = None,
 ) -> dict:
     selection = _remote_selection(snapshot, stage)
     if selection is None:
@@ -562,6 +563,7 @@ def _run_remote_stage(
                 "selection": selection,
                 "inputs": [i.sha256 for i in inputs],
                 "options": effective_options,
+                **({"transcription_retry": transcription_retry_id} if transcription_retry_id else {}),
             },
             ensure_ascii=False,
             separators=(",", ":"),
@@ -830,8 +832,20 @@ def _finish_stage(
     stage: StageName,
     *,
     expected_stale_generation: object = _STALE_GENERATION_UNSET,
+    publish_transcript: Transcript | None = None,
     **metadata,
 ) -> None:
+    if publish_transcript is not None:
+        # Publish the artifact and close its attempt and accepted request together.
+        with session_scope() as session:
+            row = _assert_processing_claim_in_session(session, file_id)
+            _persist_transcript_in_session(session, file_id, publish_transcript)
+            _set_stage_in_session(
+                session, file_id, stage, StageStatus.completed,
+                expected_stale_generation=expected_stale_generation, **metadata,
+            )
+            row.transcription_retry = None
+        return
     _set_stage(
         file_id,
         stage,
@@ -1117,6 +1131,7 @@ def _run_fallback_stage(
                 detail=detail,
                 usage=usage,
                 expected_stale_generation=stale_generation,
+                publish_transcript=outcome.get("value") if durable_stage == StageName.transcribe else None,
             )
             return outcome.get("value"), candidate
         except Exception as exc:  # noqa: BLE001 - classified by provider contract
@@ -1393,7 +1408,6 @@ def process_file(
     force: bool = False,
     *,
     claim_token: str | None = None,
-    transcription_retry_snapshot: dict | None = None,
 ) -> None:
     """Process one recording under an exclusive durable lease."""
     settings = settings or get_settings()
@@ -1408,7 +1422,6 @@ def process_file(
                     settings=settings,
                     force=force,
                     claim_token=token,
-                    transcription_retry_snapshot=transcription_retry_snapshot,
                 )
             except Exception as exc:
                 # This guard covers setup errors before the main pipeline's try block.
@@ -1638,7 +1651,6 @@ def _process_file_claimed(
     settings: Settings | None = None,
     force: bool = False,
     claim_token: str | None = None,
-    transcription_retry_snapshot: dict | None = None,
 ) -> None:
     settings = settings or get_settings()
     pcfg = settings.pipeline
@@ -1652,13 +1664,16 @@ def _process_file_claimed(
         audio = Path(row.audio_path)
         existing_wav = row.wav_path
         requested_template_key = row.note_template_key or pcfg.summary_template
-        snapshot = transcription_retry_snapshot
-        if snapshot is None:
+        retry = row.transcription_retry
+        if retry is None:
             snapshot = resolve_recording_profile(
                 session, file_id, template_key=requested_template_key
             ).to_dict()
         else:
-            reset_pipeline_retry(row)
+            if not pcfg.transcribe:
+                raise ValueError("Transcription is disabled in the current configuration.")
+            snapshot = retry["snapshot"]
+            force = False
         align_run = next((run for run in row.stage_runs if run.stage == StageName.align), None)
         align_selection = (snapshot.get("stages") or {}).get("align") or {}
         previous_align_selection = (
@@ -1668,7 +1683,7 @@ def _process_file_claimed(
         )
         reusable_alignment = bool(
             not force
-            and transcription_retry_snapshot is None
+            and retry is None
             and align_run is not None
             and align_run.status in {StageStatus.completed, StageStatus.degraded}
             and previous_align_selection == align_selection
@@ -1682,6 +1697,7 @@ def _process_file_claimed(
     diarize_settings = _settings_for_stage(settings, snapshot, "diarize")
 
     partial_errors: list[str] = []
+    asr_failed = False
     try:
         # --- convert (skip if the wav already exists) ----------------- #
         wav = Path(existing_wav) if existing_wav else wav_path(file_id)
@@ -1740,7 +1756,7 @@ def _process_file_claimed(
         if pcfg.transcribe:
             existing = (
                 _load_transcript(file_id, settings)
-                if not force and transcription_retry_snapshot is None
+                if not force and retry is None
                 else None
             )
             if existing is not None:
@@ -1770,7 +1786,8 @@ def _process_file_claimed(
                     speech_ack = None
                     if _remote_selection(candidate, "transcribe"):
                         payload = _run_remote_stage(
-                            file_id, candidate, "transcribe", [_remote_audio_input(wav)]
+                            file_id, candidate, "transcribe", [_remote_audio_input(wav)],
+                            transcription_retry_id=retry["id"] if retry else None,
                         )
                         speech_ack = _remote_speech_ack(candidate, "transcribe", payload)
                         result = Transcript(
@@ -1787,7 +1804,6 @@ def _process_file_claimed(
                     speaker_grouping = None
                     if result.has_speakers:
                         result, speaker_grouping = group_speaker_segments(result)
-                    _persist_transcript(file_id, result)
                     detail = {"cost_budget": cost_budget, **result.processing_metadata}
                     detail |= _speech_override_detail(candidate, "transcribe", speech_ack)
                     if speaker_grouping is not None:
@@ -1803,13 +1819,13 @@ def _process_file_claimed(
                         },
                     }
 
-                transcript, _selected_snapshot = _run_fallback_stage(
-                    file_id,
-                    "transcribe",
-                    StageName.transcribe,
-                    snapshot,
-                    run_transcribe,
-                )
+                try:
+                    transcript, _selected_snapshot = _run_fallback_stage(
+                        file_id, "transcribe", StageName.transcribe, snapshot, run_transcribe
+                    )
+                except Exception:
+                    asr_failed = True
+                    raise
         else:
             _skip_stage(file_id, StageName.transcribe, "disabled")
 
@@ -2200,6 +2216,8 @@ def _process_file_claimed(
             r = _assert_processing_claim_in_session(session, file_id)
             r.status = FileStatus.error
             r.error = str(exc)[:2000]
+            if asr_failed:
+                r.transcription_retry = None
             _schedule_pipeline_retry(r, settings)
         raise
     finally:
@@ -3819,59 +3837,63 @@ def _has_chunks(file_id: str, snapshot: dict) -> bool:
 
 
 def _persist_transcript(file_id: str, transcript: Transcript) -> dict[str, str]:
-    speaker_mapping: dict[str, str] = {}
     with session_scope() as session:
         _assert_processing_claim_in_session(session, file_id)
-        from .knowledge_index import reject_active_ask_evidence_mutation
+        return _persist_transcript_in_session(session, file_id, transcript)
 
-        reject_active_ask_evidence_mutation(session, file_id)
-        # Preserve imported Plaud transcripts for comparison/migration. Only the
-        # canonical local ASR result is replaced. User corrections
-        # (TranscriptRevision rows) are never deleted here — edits survive
-        # re-ASR; their base pointer is detached instead (SET NULL semantics,
-        # applied explicitly because SQLite FK enforcement is off by default).
-        replaced_ids = list(
-            session.scalars(
-                select(TranscriptRow.id).where(
-                    TranscriptRow.file_id == file_id, TranscriptRow.source == "local"
-                )
+
+def _persist_transcript_in_session(session, file_id: str, transcript: Transcript) -> dict[str, str]:
+    speaker_mapping: dict[str, str] = {}
+    from .knowledge_index import reject_active_ask_evidence_mutation
+
+    reject_active_ask_evidence_mutation(session, file_id)
+    # Preserve imported Plaud transcripts for comparison/migration. Only the
+    # canonical local ASR result is replaced. User corrections
+    # (TranscriptRevision rows) are never deleted here — edits survive
+    # re-ASR; their base pointer is detached instead (SET NULL semantics,
+    # applied explicitly because SQLite FK enforcement is off by default).
+    replaced_ids = list(
+        session.scalars(
+            select(TranscriptRow.id).where(
+                TranscriptRow.file_id == file_id, TranscriptRow.source == "local"
             )
         )
-        previous_rows = list(
-            session.scalars(
-                select(TranscriptRow).where(
-                    TranscriptRow.file_id == file_id, TranscriptRow.source == "local"
-                )
+    )
+    previous_rows = list(
+        session.scalars(
+            select(TranscriptRow).where(
+                TranscriptRow.file_id == file_id, TranscriptRow.source == "local"
             )
         )
-        for previous in previous_rows:
-            if speaker_keys_from_segments(previous.segments or []):
-                capture_speaker_evidence(session, file_id, previous.segments or [])
-        if replaced_ids:
-            session.execute(
-                update(TranscriptRevision)
-                .where(TranscriptRevision.base_transcript_id.in_(replaced_ids))
-                .values(base_transcript_id=None)
-            )
-            session.execute(delete(TranscriptRow).where(TranscriptRow.id.in_(replaced_ids)))
-        segments = [asdict(s) for s in transcript.segments]
-        if speaker_keys_from_segments(segments):
-            speaker_mapping = reconcile_speaker_labels(session, file_id, segments)
-        session.add(
-            TranscriptRow(
-                file_id=file_id,
-                provider=transcript.provider,
-                model=transcript.model,
-                language=transcript.language,
-                has_speakers=transcript.has_speakers,
-                source="local",
-                text=transcript.text,
-                segments=segments,
-                resolved_profile_snapshot=_PROFILE_SNAPSHOT.get(),
-            )
+    )
+    for previous in previous_rows:
+        if speaker_keys_from_segments(previous.segments or []):
+            capture_speaker_evidence(session, file_id, previous.segments or [])
+    if replaced_ids:
+        session.execute(
+            update(TranscriptRevision)
+            .where(TranscriptRevision.base_transcript_id.in_(replaced_ids))
+            .values(base_transcript_id=None)
         )
-        # Register stable speaker identities; existing display names are kept.
-        sync_speakers(session, file_id, speaker_keys_from_segments(segments))
+        session.execute(delete(TranscriptRow).where(TranscriptRow.id.in_(replaced_ids)))
+    segments = [asdict(s) for s in transcript.segments]
+    if speaker_keys_from_segments(segments):
+        speaker_mapping = reconcile_speaker_labels(session, file_id, segments)
+    session.add(
+        TranscriptRow(
+            file_id=file_id,
+            provider=transcript.provider,
+            model=transcript.model,
+            language=transcript.language,
+            has_speakers=transcript.has_speakers,
+            source="local",
+            text=transcript.text,
+            segments=segments,
+            resolved_profile_snapshot=_PROFILE_SNAPSHOT.get(),
+        )
+    )
+    # Register stable speaker identities; existing display names are kept.
+    sync_speakers(session, file_id, speaker_keys_from_segments(segments))
     return speaker_mapping
 
 
@@ -4536,6 +4558,14 @@ def _pending_scope(row: PlaudFile, settings: Settings, now: datetime) -> str | N
     """
     if processing_claim_active(row, now=now):
         return None
+    if row.transcription_retry is not None:
+        if row.is_trash or not settings.pipeline.transcribe:
+            return None
+        if not row.audio_path or not Path(row.audio_path).is_file():
+            return None
+        if _retry_not_due(row.pipeline_retry_count or 0, row.pipeline_next_retry_at, settings, now):
+            return None
+        return "transcription_retry"
     outline_run = next((run for run in row.stage_runs if run.stage == StageName.outline), None)
     if (
         outline_run is not None
@@ -4660,7 +4690,7 @@ def _retry_not_due(count: int, due: datetime | None, settings: Settings, now: da
     cadence is disabled; a missing deadline past the budget means it stopped.
     """
     if due is not None:
-        return due > now
+        return (due if due.tzinfo is not None else due.replace(tzinfo=UTC)) > now
     # No deadline past the budget means the recording stopped (the slow cadence
     # is disabled, or it failed before this policy existed). It stays stopped
     # until a manual Resume or an explicit recovery queue schedules it.
@@ -4679,7 +4709,11 @@ def new_recordings_waiting(session, settings: Settings, now: datetime) -> bool:
 
 
 def process_pending(
-    settings: Settings | None = None, limit: int | None = None, force: bool = False
+    settings: Settings | None = None,
+    limit: int | None = None,
+    force: bool = False,
+    *,
+    explicit_transcription_only: bool = False,
 ) -> int:
     """Process fresh downloads first, then due failed/partial retries.
 
@@ -4690,25 +4724,20 @@ def process_pending(
     settings = settings or get_settings()
     now = datetime.now(UTC)
     with session_scope() as session:
-        candidate_rows = list(
-            session.scalars(
-                select(PlaudFile).where(
-                    or_(
-                        PlaudFile.status.in_(
-                            [FileStatus.downloaded, FileStatus.error, FileStatus.partial]
-                        ),
-                        PlaudFile.stage_runs.any(
-                            (StageRun.stage == StageName.outline)
-                            & StageRun.status.in_(
-                                [StageStatus.pending, StageStatus.failed, StageStatus.running]
-                            )
-                        ),
+        queued = PlaudFile.transcription_retry.is_not(None)
+        if not explicit_transcription_only:
+            queued = or_(
+                queued,
+                PlaudFile.status.in_([FileStatus.downloaded, FileStatus.error, FileStatus.partial]),
+                PlaudFile.stage_runs.any(
+                    (StageRun.stage == StageName.outline)
+                    & StageRun.status.in_(
+                        [StageStatus.pending, StageStatus.failed, StageStatus.running]
                     )
-                )
+                ),
             )
-        )
         rows = []
-        for row in candidate_rows:
+        for row in session.scalars(select(PlaudFile).where(queued)):
             scope = _pending_scope(row, settings, now)
             if scope is None:
                 continue
@@ -4795,8 +4824,10 @@ def process_pending(
                     row = session.get(PlaudFile, fid)
                     if row is None or _pending_scope(row, settings, datetime.now(UTC)) != scope:
                         return False
-                    if row.status != FileStatus.downloaded and new_recordings_waiting(
-                        session, settings, datetime.now(UTC)
+                    if (
+                        not explicit_transcription_only
+                        and row.status != FileStatus.downloaded
+                        and new_recordings_waiting(session, settings, datetime.now(UTC))
                     ):
                         return False
                 if scope == "derived":
@@ -4806,7 +4837,7 @@ def process_pending(
                 elif scope == "outline":
                     process_outline_only(fid, settings)
                 else:
-                    process_file(fid, settings, force=force)
+                    process_file(fid, settings, force=force and scope != "transcription_retry")
                 return True
             except Exception:  # noqa: BLE001
                 return False  # error already recorded on the row
