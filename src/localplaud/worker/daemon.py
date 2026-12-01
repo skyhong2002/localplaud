@@ -11,6 +11,7 @@ from ..maintenance import MaintenancePaused, get_gate
 from .claims import processing_owner
 
 log = logging.getLogger(__name__)
+_WORK_INTERVAL_SECONDS = 30
 
 
 class DaemonJobs:
@@ -23,6 +24,7 @@ class DaemonJobs:
         self.stopped = threading.Event()
         self.sync_lock = threading.Lock()
         self.work_lock = threading.Lock()
+        self.recovery_cursor: str | None = None
         self.reconcile_lock = threading.Lock()
         self.workers = max(1, settings.pipeline.concurrency)
         self.pool = ThreadPoolExecutor(max_workers=self.workers) if self.workers > 1 else None
@@ -45,7 +47,7 @@ class DaemonJobs:
         self.scheduler.add_job(
             self.work,
             "interval",
-            seconds=min(30, self.settings.poller.interval_seconds),
+            seconds=_WORK_INTERVAL_SECONDS,
             id="worker",
             max_instances=1,
             coalesce=True,
@@ -131,16 +133,20 @@ class DaemonJobs:
 
     def work(self):
         from ..cli import process_automatic_pending
+        from ..db.tenancy import system_scope
+        from ..poller.poll import recover_standalone_retries
 
         def process():
-            return process_automatic_pending(self.settings, daemon_owner=self.owner)
-
-        if self.pool is None:
-            return self._run(self.work_lock, process)
-        if (self.stopped.is_set() or get_gate().request() is not None
-                or not self.work_lock.acquire(blocking=False)):
-            return None
-        try:
+            # Recover before counting capacity, once per tick for all slots.
+            try:
+                with system_scope():
+                    self.recovery_cursor = recover_standalone_retries(self.recovery_cursor)
+            except Exception:
+                log.exception("Standalone retry recovery failed; the next tick will retry")
+            if self.stopped.is_set():
+                return None
+            if self.pool is None:
+                return process_automatic_pending(self.settings, daemon_owner=self.owner)
             self.inflight = {future for future in self.inflight if not future.done()}
             # Include Web/maintenance claims in the capacity calculation. Futures
             # without a claim yet also occupy a slot, preventing over-dispatch.
@@ -148,8 +154,8 @@ class DaemonJobs:
             for _ in range(max(0, available)):
                 self.inflight.add(self.pool.submit(self._parallel_cycle))
             return max(0, available)
-        finally:
-            self.work_lock.release()
+
+        return self._run(self.work_lock, process)
 
     def active_recordings(self):
         from sqlalchemy import func, select
