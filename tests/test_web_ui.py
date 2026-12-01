@@ -136,6 +136,8 @@ def test_library_bulk_export_modal_has_accessible_dialog_contract(monkeypatch, t
     assert 'role="dialog" aria-modal="true" aria-labelledby="bulk-export-title"' in page.text
     assert 'id="bulk-export-transcript" type="checkbox" checked' in page.text
     assert 'id="bulk-export-notes" type="checkbox" checked' in page.text
+    assert page.text.count('aria-describedby="bulk-export-transcript-help"') == 2
+    assert 'id="bulk-export-transcript-help">Timestamps apply to TXT, DOCX, and PDF.' in page.text
     assert "setExportBackgroundInert(true)" in page.text
     assert "if (event.key === 'Escape')" in page.text
     assert "if (event.shiftKey && document.activeElement === first)" in page.text
@@ -1222,8 +1224,11 @@ def test_detail_workspace_uses_traditional_chinese_locale(monkeypatch, tmp_path)
         ).status_code == 200
         page = c.get("/file/r1")
         acceptance_panel = c.get("/file/r1/acceptance-panel")
+        library = c.get("/")
     assert page.status_code == 200
     assert '<html lang="zh-Hant-TW"' in page.text
+    subtitle_help = "SRT 和 VTT 一律保留字幕時間碼。所有格式都可關閉語者標籤。"
+    assert subtitle_help in page.text and subtitle_help in library.text
     assert "const tr=window.localplaudT" in page.text
     assert "output.textContent=tr('Removing local data…')" in page.text
     assert "output.textContent=tr('Replacing…')" in page.text
@@ -1533,6 +1538,8 @@ def test_export_menu_and_format_endpoints(monkeypatch, tmp_path):
     assert 'data-share-panel="menu"' in page.text
     assert 'id="export-backdrop"' not in page.text
     assert "Speaker labels" in page.text and "Original audio" in page.text
+    assert page.text.count('aria-describedby="export-transcript-help"') == 2
+    assert 'id="export-transcript-help">Timestamps apply to TXT, DOCX, and PDF.' in page.text
     assert 'id="copy-transcript"' in page.text and 'id="copy-notes"' in page.text
     assert "navigator.clipboard.writeText(text)" in page.text
     assert "document.execCommand('copy')" in page.text
