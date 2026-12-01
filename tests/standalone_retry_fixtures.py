@@ -436,8 +436,8 @@ def owner_guards(root):
             assert row.transcription_retry.get("standalone_owner") == identity, name
             session.delete(row)
 
-    # Resuming a saved intent replaces its expired claim and owner together.
-    # Defer dispatch to inspect the binding immediately after the HTTP response.
+    # Web never competes for a recorded retry lease. Once managed recovery
+    # clears it, the next admission must bind the intent to its new claim.
     audio = root / "fixture.wav"
     write_wav(audio)
     with session_scope() as session:
@@ -448,7 +448,10 @@ def owner_guards(root):
             transcription_retry={"id": "saved-retry", "standalone_owner": owner},
         ))
     with patch.object(api, "tracked_thread", DeferredThread):
-        response = TestClient(api.app).post(f"{FILE_PATH}/reprocess?retry_id=saved-retry")
+        client = TestClient(api.app)
+        assert client.post(f"{FILE_PATH}/reprocess?retry_id=saved-retry").status_code == 409
+        assert poll.reset_inflight(force=True) == 1
+        response = client.post(f"{FILE_PATH}/reprocess?retry_id=saved-retry")
     assert response.is_success, response.text
     with session_scope() as session:
         row = session.get(PlaudFile, FILE_ID)
