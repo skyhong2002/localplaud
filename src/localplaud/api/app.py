@@ -2880,13 +2880,14 @@ def recording_transcript_page(
     settings = get_settings()
     offset = max(0, offset)
     limit = min(max(20, limit), 200)
-    if source not in {"canonical", "imported"}:
+    if source not in {"canonical", "imported", "local"}:
         return HTMLResponse("Unknown transcript source", status_code=422)
     with session_scope() as session:
         row = session.get(PlaudFile, file_id)
         if row is None:
             return HTMLResponse("Not found", status_code=404)
-        raw_row = _canonical_raw_row(row, settings)
+        canonical_raw = _canonical_raw_row(row, settings)
+        raw_row = row.local_transcript if source == "local" else canonical_raw
         corrected = _canonical_revision(row, raw_row)
         selected_revision = None
         pinned_transcript_id = None
@@ -3005,7 +3006,7 @@ def recording_transcript_page(
             "next_offset": next_offset,
             "speaker_names": speaker_names,
             "speaker_options": speaker_options,
-            "can_edit": can_edit and source != "imported",
+            "can_edit": can_edit and source != "imported" and raw_row is canonical_raw,
             "transcript_revision": transcript_revision,
             "return_to": return_to,
             "tab": tab,
@@ -3149,11 +3150,107 @@ def _notes_stage_state(stage_runs) -> dict:
     }
 
 
+def _latest_transcription_attempt(session, file_id: str):
+    attempt = session.scalar(
+        select(StageAttempt)
+        .where(StageAttempt.file_id == file_id, StageAttempt.stage == StageName.transcribe)
+        .order_by(StageAttempt.attempt.desc())
+        .limit(1)
+    )
+    if attempt is not None:
+        # Resume can reuse a saved transcript and mark the StageRun completed
+        # without executing ASR. The attempt describes what actually happened.
+        return attempt, attempt.attempt
+    run = session.scalar(
+        select(StageRun).where(StageRun.file_id == file_id, StageRun.stage == StageName.transcribe)
+    )
+    return run, run.attempts if run else 0
+
+
+def _transcription_retry_token(snapshot: dict, attempt_number: int) -> str:
+    payload = json.dumps([snapshot, attempt_number], sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def _transcription_retry_state(session, recording, settings, *, snapshot=None) -> dict:
+    from ..providers.fallback import candidate_snapshots
+    from ..providers.service import resolve_recording_profile
+    from ..worker.pipeline import processing_claim_active
+
+    attempt, number = _latest_transcription_attempt(session, recording.id)
+    if attempt is None:
+        return {}
+    active = processing_claim_active(recording)
+    status = attempt.status.value
+    if status == "running" and not active:
+        status = "interrupted"
+    if status not in {"failed", "degraded", "interrupted", "running"} and (
+        status != "completed" or number < 2
+    ):
+        return {}
+    raw = recording.local_transcript
+    selection = None
+    problem = None
+    fallbacks = []
+    token = None
+    failed = status in {"failed", "degraded", "interrupted"}
+    if failed and not active and not recording.is_trash:
+        if not recording.audio_path or not Path(recording.audio_path).is_file():
+            problem = "Restore the audio before retrying transcription."
+        elif not settings.pipeline.transcribe:
+            problem = "Transcription is disabled in the current configuration."
+        else:
+            try:
+                if snapshot is None:
+                    snapshot = resolve_recording_profile(
+                        session,
+                        recording.id,
+                        template_key=recording.note_template_key or settings.pipeline.summary_template,
+                    ).to_dict()
+            except ValueError:
+                snapshot = {}
+            selection = (snapshot.get("stages") or {}).get("transcribe")
+            if selection:
+                token = _transcription_retry_token(snapshot, number)
+                fallbacks = [
+                    candidate["stages"]["transcribe"]
+                    for candidate in candidate_snapshots(snapshot, "transcribe")[1:]
+                ]
+            else:
+                problem = "Check the active profile before retrying transcription."
+    return {
+        "status": status,
+        "file_status": recording.status.value,
+        "active": active,
+        "number": number,
+        "failed": failed,
+        "provider": attempt.provider,
+        "model": attempt.model,
+        "error": sanitize_error(attempt.error, max_length=500) if attempt.error else None,
+        "pipeline_error": (
+            sanitize_error(recording.error, max_length=500)
+            if not active and recording.error and recording.error != attempt.error
+            else None
+        ),
+        "has_transcript": raw is not None,
+        "saved_model": raw.model if raw else None,
+        "saved_provider": raw.provider if raw else None,
+        "has_corrections": raw is not None
+        and recording.corrected_transcript_for_source("local") is not None,
+        "fallback": ((attempt.resolved_profile_snapshot or {}).get("fallback") or {}).get("index"),
+        "selection": selection,
+        "fallbacks": fallbacks,
+        "token": token,
+        "problem": problem,
+    }
+
+
 @app.get("/file/{file_id}", response_class=HTMLResponse)
 def file_detail(
     request: Request,
     file_id: str,
     view: str | None = None,
+    source: str | None = None,
     tab: str | None = None,
     ask_thread: str | None = None,
     revision: int | None = None,
@@ -3327,7 +3424,8 @@ def file_detail(
         )
         transcript = None
         imported_transcript = None
-        raw_row = _canonical_raw_row(r, settings)
+        canonical_raw = _canonical_raw_row(r, settings)
+        raw_row = r.local_transcript if source == "local" else canonical_raw
         corrected = _canonical_revision(r, raw_row)
         revision_rows = [
             row
@@ -3420,6 +3518,7 @@ def file_detail(
             "has_local_transcript": r.local_transcript is not None,
             "origin": r.origin or "plaud",
             "transcript": transcript,
+            "transcript_source": "local" if source == "local" else "canonical",
             "imported_transcript": imported_transcript,
             "speakers": speakers,
             "speaker_names": speaker_names,
@@ -3459,7 +3558,8 @@ def file_detail(
             # Edits always build on the latest canonical; hide the edit UI when
             # viewing the raw artifact behind an existing correction chain.
             "can_edit": (
-                transcript is not None
+                raw_row is canonical_raw
+                and                 transcript is not None
                 and preview_revision is None
                 and (corrected is None or show_corrected)
             ),
@@ -3592,6 +3692,10 @@ def file_detail(
             f["profile_resolution_error"] = sanitize_error(exc)
             profile_resolution = preview_resolution(session).to_dict()
         f["profile_resolution"] = profile_resolution
+        f["transcription_retry"] = _transcription_retry_state(
+            session, r, settings,
+            snapshot=profile_resolution if not f["profile_resolution_error"] else {},
+        )
         # Notes-stage privacy boundary (principle 7): shown before generation so
         # sending a transcript to a cloud or remote provider is never implicit.
         from ..db.models import ProviderConnection
@@ -4649,6 +4753,99 @@ def reprocess(file_id: str, force: bool = False):
             status_code=503,
         )
     return HTMLResponse('<span style="color:var(--warn)">re-running… refresh in a moment</span>')
+
+
+@app.get("/file/{file_id}/transcription-retry", response_class=HTMLResponse)
+def transcription_retry_status(request: Request, file_id: str, return_to: str | None = None):
+    with session_scope() as session:
+        recording = session.get(PlaudFile, file_id)
+        if recording is None:
+            raise HTTPException(404, "Recording not found.")
+        retry = _transcription_retry_state(session, recording, get_settings())
+        t = translator(get_workspace_preferences(session)["locale"])
+    return templates.TemplateResponse(
+        request=request,
+        name="_transcription_retry.html",
+        context={
+            "retry": retry,
+            "file_id": file_id,
+            "return_to_param": quote(_validated_library_return_url(return_to), safe=""),
+            "t": t,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.post("/file/{file_id}/transcription-retry", status_code=202)
+def start_transcription_retry(file_id: str, selection: str = Form(..., max_length=64)):
+    from ..poller.poll import current_daemon_owner
+    from ..providers.service import resolve_recording_profile
+    from ..worker.claims import processing_claim, processing_owner
+    from ..worker.pipeline import (
+        PipelineAlreadyRunning,
+        PipelineCapacityBusy,
+        _assert_processing_claim_in_session,
+        claim_processing_work,
+        process_file,
+        release_processing_claim,
+    )
+
+    settings = get_settings()
+    with session_scope() as session:
+        recording = session.get(PlaudFile, file_id)
+        if recording is None or recording.is_trash:
+            raise HTTPException(404, "Recording not found.")
+    if not settings.pipeline.transcribe:
+        raise HTTPException(409, "Transcription is disabled in the current configuration.")
+    try:
+        with processing_owner(current_daemon_owner()):
+            token = claim_processing_work(file_id, require_audio=True, mark_processing=False)
+    except PipelineCapacityBusy as exc:
+        raise HTTPException(409, "Processing is busy. Retry in a moment.") from exc
+    except PipelineAlreadyRunning as exc:
+        raise HTTPException(409, "This recording is already processing.") from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(409, "Restore the audio before retrying transcription.") from exc
+    except ValueError as exc:
+        raise HTTPException(404, "Recording not found.") from exc
+
+    try:
+        with processing_claim(file_id, token), session_scope() as session:
+            recording = _assert_processing_claim_in_session(session, file_id)
+            if recording.is_trash:
+                raise HTTPException(404, "Recording not found.")
+            attempt, number = _latest_transcription_attempt(session, file_id)
+            if attempt is None or attempt.status not in {
+                StageStatus.failed, StageStatus.degraded, StageStatus.running
+            }:
+                raise HTTPException(409, "The attempt changed. Refresh to see the latest result.")
+            try:
+                snapshot = resolve_recording_profile(
+                    session,
+                    file_id,
+                    template_key=recording.note_template_key or settings.pipeline.summary_template,
+                ).to_dict()
+            except ValueError as exc:
+                raise HTTPException(
+                    409, "Check the active profile before retrying transcription."
+                ) from exc
+            expected = _transcription_retry_token(snapshot, number)
+            if not snapshot.get("stages", {}).get("transcribe") or not hmac.compare_digest(
+                selection.encode(), expected.encode()
+            ):
+                raise HTTPException(409, "The retry selection changed. Refresh to review it.")
+        tracked_thread(
+            target=process_file,
+            args=(file_id,),
+            kwargs={"claim_token": token, "transcription_retry_snapshot": snapshot},
+            daemon=True,
+        ).start()
+    except Exception as exc:
+        release_processing_claim(file_id, token)
+        if isinstance(exc, HTTPException):
+            raise
+        raise HTTPException(503, "Could not start the transcription retry.") from exc
+    return {"status": "accepted"}
 
 
 @app.post("/file/{file_id}/generate-notes", response_class=HTMLResponse)

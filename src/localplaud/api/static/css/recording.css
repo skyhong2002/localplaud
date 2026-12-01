@@ -847,3 +847,62 @@ fieldset.ws-speech-field > label { display: flex; align-items: center; flex-wrap
 .note-find-case { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; }
 ::highlight(note-find) { background-color: rgba(255, 196, 0, .32); color: inherit; }
 ::highlight(note-find-current) { background-color: #FFA64D; color: #1a1a1a; }
+
+.recording-shell .transcription-retry {
+  max-width: 760px;
+  min-width: 0;
+  margin: 10px auto 14px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel);
+  overflow-wrap: anywhere;
+}
+.transcription-retry h2 {
+  margin: 0 0 5px;
+  font-size: 1rem;
+}
+.transcription-retry :is(h2, a, button):focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 3px;
+}
+.transcription-retry-result {
+  font-weight: 650;
+}
+.transcription-retry p {
+  margin: 5px 0 0;
+}
+.transcription-retry-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 16px;
+}
+.transcription-retry-links a {
+  display: inline-flex;
+  min-height: 32px;
+  align-items: center;
+  color: var(--fg);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.transcription-retry-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+.transcription-retry-form > div {
+  flex: 1 1 285px;
+  min-width: 0;
+}
+.transcription-retry-form .btn {
+  min-height: 44px;
+}
+.transcription-retry-feedback:empty {
+  margin: 0;
+}
+
+#transcript { scroll-margin-top: 56px; }

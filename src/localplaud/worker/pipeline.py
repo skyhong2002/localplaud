@@ -1393,6 +1393,7 @@ def process_file(
     force: bool = False,
     *,
     claim_token: str | None = None,
+    transcription_retry_snapshot: dict | None = None,
 ) -> None:
     """Process one recording under an exclusive durable lease."""
     settings = settings or get_settings()
@@ -1407,6 +1408,7 @@ def process_file(
                     settings=settings,
                     force=force,
                     claim_token=token,
+                    transcription_retry_snapshot=transcription_retry_snapshot,
                 )
             except Exception as exc:
                 # This guard covers setup errors before the main pipeline's try block.
@@ -1537,9 +1539,11 @@ def claim_mind_map_rebuild(file_id: str) -> str:
     )
 
 
-def claim_processing_work(file_id: str, *, require_audio: bool) -> str:
+def claim_processing_work(
+    file_id: str, *, require_audio: bool, mark_processing: bool = True
+) -> str:
     """Synchronously reserve an API-triggered worker before queue mutation."""
-    return _claim_processing(file_id, require_audio=require_audio)
+    return _claim_processing(file_id, require_audio=require_audio, mark_processing=mark_processing)
 
 
 def release_processing_claim(
@@ -1634,6 +1638,7 @@ def _process_file_claimed(
     settings: Settings | None = None,
     force: bool = False,
     claim_token: str | None = None,
+    transcription_retry_snapshot: dict | None = None,
 ) -> None:
     settings = settings or get_settings()
     pcfg = settings.pipeline
@@ -1647,9 +1652,13 @@ def _process_file_claimed(
         audio = Path(row.audio_path)
         existing_wav = row.wav_path
         requested_template_key = row.note_template_key or pcfg.summary_template
-        snapshot = resolve_recording_profile(
-            session, file_id, template_key=requested_template_key
-        ).to_dict()
+        snapshot = transcription_retry_snapshot
+        if snapshot is None:
+            snapshot = resolve_recording_profile(
+                session, file_id, template_key=requested_template_key
+            ).to_dict()
+        else:
+            reset_pipeline_retry(row)
         align_run = next((run for run in row.stage_runs if run.stage == StageName.align), None)
         align_selection = (snapshot.get("stages") or {}).get("align") or {}
         previous_align_selection = (
@@ -1659,6 +1668,7 @@ def _process_file_claimed(
         )
         reusable_alignment = bool(
             not force
+            and transcription_retry_snapshot is None
             and align_run is not None
             and align_run.status in {StageStatus.completed, StageStatus.degraded}
             and previous_align_selection == align_selection
@@ -1728,7 +1738,11 @@ def _process_file_claimed(
         transcript_source = "local"
         reused_asr = False
         if pcfg.transcribe:
-            existing = _load_transcript(file_id, settings) if not force else None
+            existing = (
+                _load_transcript(file_id, settings)
+                if not force and transcription_retry_snapshot is None
+                else None
+            )
             if existing is not None:
                 reused_asr = True
                 transcript, transcript_source = existing

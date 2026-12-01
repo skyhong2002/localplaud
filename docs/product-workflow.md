@@ -442,6 +442,13 @@ default daily) rather than stopping. Newly downloaded recordings remain ahead of
 retries in each bounded daemon batch; the recording UI shows the next retry, and an
 explicit Resume bypasses the delay and resets the consecutive-failure budget.
 
+The recording workspace shows the latest transcription attempt alongside any
+saved transcript. **Retry transcription** previews the resolved model and
+configured fallbacks, checks that the selection still matches at submission,
+and reruns speech recognition before resuming dependent stages. A failed attempt
+leaves the saved transcript readable. Successful retries link to the latest raw
+output, and saved corrections remain available in the corrected view.
+
 Runtime admission (2026-10-18): recording processing claims share the host's
 `pipeline.concurrency` limit across workspaces, daemon slots, CLI work, and manual
 Reprocess/Generate notes. Admission is atomic in the database. A manual request

@@ -993,3 +993,113 @@ def test_summary_cost_projection_accounts_for_bounded_ollama_sections(monkeypatc
     assert autopilot['requests'] == 4  # Two 3k chunks, one reduction, one overview.
     assert autopilot['output_tokens'] >= 2 * 2400 + 800
     assert specialist['output_tokens'] >= 2 * 1200 + 3000
+
+
+def test_workspace_retries_actual_asr_without_discarding_saved_transcript(monkeypatch, tmp_path):
+    import importlib
+    import re
+
+    from fastapi.testclient import TestClient
+
+    from localplaud.asr.base import Segment, Transcript
+    from localplaud.db.models import (
+        ExecutionProfile,
+        PlaudFile,
+        StageAttempt,
+        StageName,
+        TranscriptRevision,
+    )
+    from localplaud.db.session import session_scope
+    from localplaud.worker import pipeline
+
+    api = importlib.import_module("localplaud.api.app")
+    model_a, model_b = "old-model", "retry-model"
+    monkeypatch.setenv("LOCALPLAUD_ASR__MLX_WHISPER__MODEL", model_a)
+    settings = _reset(monkeypatch, tmp_path, asr_provider="mlx-whisper")
+    audio = tmp_path / "synthetic.wav"
+    audio.write_bytes(b"RIFF")
+    file_id = "workspace-retry"
+    path = f"/file/{file_id}"
+    retry_path = f"{path}/transcription-retry"
+    client = TestClient(api.app)
+    calls = []
+
+    def fake_asr(_wav, settings):
+        model = settings.asr.mlx_whisper.model
+        calls.append(model)
+        if len(calls) >= 2:
+            body = client.get(retry_path).text
+            assert "Transcription in progress" in body and model_b in body
+            assert "Open corrected transcript" in body
+            assert "Retry transcription" not in body
+        if len(calls) == 2:
+            raise RuntimeError("synthetic worker disconnected")
+        return Transcript(
+            segments=[Segment(start=0, end=1, text=f"raw from {model}")],
+            provider="mlx-whisper",
+            model=model,
+        )
+
+    monkeypatch.setattr(pipeline.transcribe, "run_asr", fake_asr)
+    with session_scope() as session:
+        session.add(PlaudFile(
+            id=file_id, filename="Synthetic", generated_title="Synthetic", audio_path=str(audio)
+        ))
+    pipeline.process_file(file_id, settings)
+    with session_scope() as session:
+        raw = session.get(PlaudFile, file_id).local_transcript
+        session.add(TranscriptRevision(
+            file_id=file_id, base_transcript_id=raw.id, revision=1, kind="user_edit",
+            text="Saved human correction",
+            segments=[{"start": 0, "end": 1, "text": "Saved human correction"}],
+        ))
+    with pytest.raises(RuntimeError, match="synthetic worker disconnected"):
+        # The second invocation fails under a different resolved model.
+        with session_scope() as session:
+            profile = session.scalar(select(ExecutionProfile).where(ExecutionProfile.is_system_default))
+            stage = next(item for item in profile.stage_selections if item.stage == "transcribe")
+            stage.model_entry.model_key = model_b
+        pipeline.process_file(file_id, settings, force=True)
+    pipeline.process_file(file_id, settings)  # A general Resume reuses the saved result.
+
+    page = client.get(f"{path}?tab=transcript").text
+    assert "Transcription failed" in page
+    assert "Saved human correction" in client.get(f"{path}/transcript-page").text
+    assert model_a in page and model_b in page
+    assert f"raw from {model_a}" in client.get(f"{path}/transcript-page?source=local&view=raw").text
+    selection = re.search(r'name="selection" value="([a-f0-9]+)"', page)[1]
+
+    class DeferredWorker:
+        def __init__(self, *, target, args, kwargs, daemon):
+            self.work = (target, args, kwargs)
+
+        def start(self):
+            started.append(self.work)
+
+    started = []
+    monkeypatch.setattr(api, "tracked_thread", DeferredWorker)
+    assert client.post(retry_path, data={"selection": "stale"}).status_code == 409
+    assert not started
+    assert client.post(retry_path, data={"selection": selection}).status_code == 202
+    assert client.post(retry_path, data={"selection": selection}).status_code == 409
+    assert len(started) == 1
+    during = client.get(retry_path).text
+    assert 'data-active="true"' in during and "Retry transcription" not in during
+    assert "Transcription completed" not in during
+    target, args, kwargs = started[0]
+    target(*args, **kwargs)
+
+    attempts = select(StageAttempt).where(
+        StageAttempt.file_id == file_id, StageAttempt.stage == StageName.transcribe
+    ).order_by(StageAttempt.attempt)
+    with session_scope() as session:
+        assert [(row.model, row.status.value) for row in session.scalars(attempts)] == [
+            (model_a, "completed"), (model_b, "failed"), (model_b, "completed")
+        ]
+        assert session.get(PlaudFile, file_id).local_transcript.model == model_b
+        assert audio.read_bytes() == b"RIFF"
+    final = client.get(retry_path).text
+    assert "Transcription completed" in final and model_b in final
+    assert "Open latest raw transcript" in final
+    assert "Saved human correction" in client.get(f"{path}/transcript-page?source=local&view=corrected").text
+    assert f"raw from {model_b}" in client.get(f"{path}/transcript-page?source=local&view=raw").text
