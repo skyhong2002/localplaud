@@ -126,6 +126,12 @@ after the fast budget is exhausted (default 24 hours). A manual Resume can bring
 an already exhausted recording forward. A blocked/hung active job or host GPU
 failure requires separate diagnosis; this watchdog deliberately does not kill it.
 
+The maintenance lock rejects new submissions before job admission. The controller
+recognizes this specific `503` with `Retry-After` as retryable and can try the next
+eligible profile fallback without sleeping or re-submitting to the same worker.
+For transcription jobs with an explicit model, the controller profile also owns
+fallback when the worker reports that ASR is unavailable.
+
 Deployment verification (2026-10-08): the WSL speech worker has the user timer
 enabled with lingering. The host and container CUDA compute probes passed, and
 an actual authenticated submission under the maintenance lock returned 503 with

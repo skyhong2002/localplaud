@@ -307,6 +307,82 @@ def test_hard_asr_error_does_not_fallback(monkeypatch, tmp_path):
         assert len(attempts) == 1 and attempts[0].status == "failed"
 
 
+def test_remote_maintenance_advances_to_configured_profile_fallback(monkeypatch, tmp_path):
+    import json
+
+    import httpx
+
+    from localplaud.db.models import StageAttempt, StageName
+    from localplaud.db.session import session_scope
+    from localplaud.providers.contracts import ProviderStage
+    from localplaud.providers.resolver import resolve_profile
+    from localplaud.remote.client import RemoteWorkerClient
+    from localplaud.worker import pipeline
+
+    _reset(monkeypatch, tmp_path, summarize=False, mind_map=False, index=False)
+    with session_scope() as session:
+        _seed_file(session, tmp_path, "maintenance")
+
+    posts = []
+
+    def reject(request):
+        posts.append((request.method, json.loads(request.content)))
+        return httpx.Response(
+            503, headers={"Retry-After": "120"}, json={"detail": "worker GPU maintenance in progress"}
+        )
+
+    monkeypatch.setattr(
+        RemoteWorkerClient,
+        "from_config",
+        lambda _config: RemoteWorkerClient(
+            "http://worker.invalid/", "fixture", transport=httpx.MockTransport(reject)
+        ),
+    )
+    primary = {"connection": "worker:gpu", "model": "gpu-model"}
+    fallback = {"connection": "local", "model": "cpu-model", "options": {"device": "cpu"}}
+    snapshot = resolve_profile(
+        [{
+            "key": "maintenance",
+            "stages": {"transcribe": primary},
+            "policy": {
+                "no_egress": False,
+                "fallback_policy": {"stages": {"transcribe": [fallback]}},
+            },
+        }],
+        {
+            ("worker:gpu", "gpu-model"): _capability(
+                ProviderStage.transcribe, target="remote_worker"
+            ),
+            ("local", "cpu-model"): _capability(ProviderStage.transcribe, target="local", egress=False),
+        },
+    ).to_dict()
+
+    def run(candidate):
+        selection = candidate["stages"]["transcribe"]
+        if selection["execution_target"] == "remote_worker":
+            inputs = [pipeline._remote_audio_input(tmp_path / "maintenance.wav")]
+            pipeline._run_remote_stage("maintenance", candidate, "transcribe", inputs)
+            raise AssertionError("the maintenance worker accepted a job")
+        assert selection["options"] == {"device": "cpu"}
+        return {"provider": "faster-whisper", "model": selection["model"]}
+
+    _, selected = pipeline._run_fallback_stage(
+        "maintenance", "transcribe", StageName.transcribe, snapshot, run
+    )
+    assert selected["stages"]["transcribe"]["model"] == "cpu-model"
+    assert [(method, payload["model"]) for method, payload in posts] == [("POST", "gpu-model")]
+    with session_scope() as session:
+        attempts = list(
+            session.scalars(
+                select(StageAttempt).where(StageAttempt.file_id == "maintenance")
+                .order_by(StageAttempt.attempt)
+            )
+        )
+        assert [attempt.status.value for attempt in attempts] == ["failed", "completed"]
+        assert attempts[1].resolved_profile_snapshot["fallback"]["index"] == 1
+        assert attempts[1].model == "cpu-model"
+
+
 def test_diarization_can_fallback_to_remote_worker(monkeypatch, tmp_path):
     settings = _reset(
         monkeypatch,

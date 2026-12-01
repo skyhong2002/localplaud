@@ -11,6 +11,19 @@ from .registry import register
 
 log = logging.getLogger(__name__)
 
+# CTranslate2 exposes native runtime failures as RuntimeError, including when
+# CUDA libraries are first used during decoding. Keep other errors hard.
+_CUDA_UNAVAILABLE_PREFIXES = (
+    "cuda failed with error no cuda-capable device is detected",
+    "cuda failed with error cuda driver version is insufficient for cuda runtime version",
+    "cuda failed with error initialization error",
+    "cuda failed with error system not yet initialized",
+    "cuda failed with error no kernel image is available for execution on the device",
+    "library libcublas.so",
+    "library libcudnn.so",
+    "unable to load any of {libcudnn",
+)
+
 
 class FasterWhisperProvider:
     name = "faster-whisper"
@@ -31,10 +44,10 @@ class FasterWhisperProvider:
         device = self.cfg.device
         if device == "auto":
             try:
-                import torch
+                import ctranslate2
 
-                device = "cuda" if torch.cuda.is_available() else "cpu"
-            except ImportError:
+                device = "cuda" if ctranslate2.get_cuda_device_count() > 0 else "cpu"
+            except (ImportError, OSError, RuntimeError):
                 device = "cpu"
         compute_type = self.cfg.compute_type
         if compute_type == "auto":
@@ -139,6 +152,12 @@ class FasterWhisperProvider:
         except AsrError:
             raise
         except Exception as exc:
+            if (
+                device == "cuda"
+                and isinstance(exc, RuntimeError)
+                and str(exc).lower().startswith(_CUDA_UNAVAILABLE_PREFIXES)
+            ):
+                raise AsrUnavailable(f"faster-whisper CUDA unavailable: {exc}") from exc
             raise AsrError(f"faster-whisper transcription failed: {exc}") from exc
 
         return Transcript(

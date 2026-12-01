@@ -8,7 +8,8 @@ from types import SimpleNamespace
 import pytest
 
 from localplaud.asr import registry
-from localplaud.asr.base import AsrUnavailable, Segment, Transcript
+from localplaud.asr.base import AsrError, AsrUnavailable, Segment, Transcript
+from localplaud.asr.faster_whisper_provider import FasterWhisperProvider
 from localplaud.config import AsrConfig
 
 AUDIO = Path("/nonexistent/audio.opus")  # dummies never touch the file
@@ -116,6 +117,77 @@ def test_no_provider_available_raises(dummy_providers):
     cfg = _cfg("brokenprimary", fallback=["brokenprimary"])
     with pytest.raises(AsrUnavailable):
         registry.transcribe_with_fallback(AUDIO, cfg)
+
+
+@pytest.mark.parametrize("devices", [0, 1])
+def test_faster_whisper_auto_uses_ctranslate2_device_count(monkeypatch, devices):
+    monkeypatch.setitem(sys.modules, "torch", None)
+    monkeypatch.setitem(
+        sys.modules, "ctranslate2", SimpleNamespace(get_cuda_device_count=lambda: devices)
+    )
+
+    expected = ("cuda", "float16") if devices else ("cpu", "int8")
+    assert FasterWhisperProvider(AsrConfig())._resolve_device() == expected
+
+
+@pytest.mark.parametrize(
+    ("device", "phase", "message", "retryable"),
+    [
+        ("cuda", "load", "CUDA failed with error no CUDA-capable device is detected", True),
+        (
+            "cuda",
+            "load",
+            "CUDA failed with error CUDA driver version is insufficient for CUDA runtime version",
+            True,
+        ),
+        ("cuda", "decode", "Library libcublas.so.12 is not found or cannot be loaded", True),
+        ("cuda", "load", "Unable to open file 'model.bin'", False),
+        ("cuda", "decode", "corrupt audio", False),
+        ("cuda", "decode", "CUDA failed with error illegal memory access", False),
+        ("cpu", "load", "CUDA failed with error initialization error", False),
+    ],
+)
+def test_faster_whisper_runtime_failure_classification(
+    monkeypatch, dummy_providers, canned, device, phase, message, retryable
+):
+    from localplaud.providers.fallback import is_retryable_fallback_error
+
+    requested_device = device
+
+    class FakeWhisperModel:
+        def __init__(self, model, *, device, compute_type):
+            assert model == "synthetic-model"
+            assert device == requested_device
+            assert compute_type == "float32"
+            if phase == "load":
+                raise RuntimeError(message)
+
+        def transcribe(self, *_args, **_kwargs):
+            def segments():
+                raise RuntimeError(message)
+                yield  # Defer the error until the provider consumes the segments.
+
+            return segments(), SimpleNamespace()
+
+    monkeypatch.setitem(
+        sys.modules, "faster_whisper", SimpleNamespace(WhisperModel=FakeWhisperModel)
+    )
+    cfg = _cfg("faster-whisper", fallback=["dummy"])
+    cfg.vad.enabled = False
+    cfg.faster_whisper.model = "synthetic-model"
+    cfg.faster_whisper.device = device
+    cfg.faster_whisper.compute_type = "float32"
+
+    with pytest.raises(AsrError) as error:
+        FasterWhisperProvider(cfg).transcribe(AUDIO)
+    assert message in str(error.value)
+    assert is_retryable_fallback_error(error.value) is retryable
+    if retryable:
+        assert registry.transcribe_with_fallback(AUDIO, cfg) is canned
+    else:
+        with pytest.raises(AsrError) as error:
+            registry.transcribe_with_fallback(AUDIO, cfg)
+        assert type(error.value) is AsrError
 
 
 def test_mlx_health_explains_dependency_import_failure(monkeypatch):

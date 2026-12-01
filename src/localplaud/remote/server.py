@@ -23,13 +23,14 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import defer
 
-from ..asr.base import AsrResourceError, Segment, Transcript, Word
+from ..asr.base import AsrResourceError, AsrUnavailable, Segment, Transcript, Word
 from ..config import get_settings
 from ..db.models import RemoteJob
 from ..db.session import session_scope
 from ..llm.base import LLMOutputInvalid, LLMTransientError
 from ..plaud.common import _assert_safe_fetch_url
 from .protocol import (
+    GPU_MAINTENANCE_DETAIL,
     ArtifactDescriptor,
     CancelResponse,
     HandshakeResponse,
@@ -70,7 +71,7 @@ def gpu_admission_lock():
             fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
         except BlockingIOError:
             raise HTTPException(
-                status_code=503, detail="worker GPU maintenance in progress",
+                status_code=503, detail=GPU_MAINTENANCE_DETAIL,
                 headers={"Retry-After": "120"},
             ) from None
         try:
@@ -167,6 +168,8 @@ def _execute(request: JobSubmitRequest) -> list[dict]:
     if request.model:
         if request.stage == JobStage.transcribe:
             # Existing queued jobs retain their explicitly selected model.
+            # The controller owns fallback for these model-bound jobs.
+            settings.asr.fallback = []
             if request.model == settings.asr.qwen.model:
                 settings.asr.provider = "qwen"
             elif request.model == settings.asr.faster_whisper.model:
@@ -400,7 +403,14 @@ def _execute_admitted_job(job_id: str) -> None:
                 message=str(exc),
                 retryable=resource
                 or isinstance(
-                    exc, (httpx.TimeoutException, LLMTransientError, LLMOutputInvalid, OSError)
+                    exc,
+                    (
+                        AsrUnavailable,
+                        httpx.TimeoutException,
+                        LLMTransientError,
+                        LLMOutputInvalid,
+                        OSError,
+                    )
                 ),
             ).model_dump(mode="json")
             row.completed_at = datetime.now(UTC)
