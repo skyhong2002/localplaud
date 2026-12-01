@@ -446,8 +446,9 @@ The recording workspace shows the latest transcription attempt alongside any
 saved transcript. **Retry transcription** previews the resolved model and
 configured fallbacks, checks that the selection still matches at submission,
 and reruns speech recognition before resuming dependent stages. A failed attempt
-leaves the saved transcript readable. Successful retries link to the latest raw
-output, and saved corrections remain available in the corrected view.
+leaves the saved transcript readable. When a retry publishes new raw output,
+the open local raw view updates in place. A user viewing the corrected
+transcript or a historical revision keeps that view.
 An accepted transcription retry stores its resolved selection in the local queue.
 The daemon retries interrupted work with that selection even if automatic
 processing of new recordings is disabled or the automatic retry budget is zero.
@@ -467,7 +468,8 @@ it is not accepted into a waiting queue. Accepted requests retain their existing
 force/profile options and stage scope. Daemon-owner recovery and expired-lease
 recovery release abandoned slots. For accepted standalone transcription retries,
 a managed worker can reclaim the current claim before the 24-hour lease expires
-when it can verify that the owning process was local and has exited. Other
+when it can verify that the owning process was local and has exited. Recovery
+also runs while the managed worker is already active with Plaud sync disabled. Other
 standalone claims, or claims whose owner cannot be verified, retain their
 existing lease. Rejected requests must be retried by the user.
 After a restart, the Web-only `serve` command leaves saved recording retries for
