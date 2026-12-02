@@ -62,7 +62,7 @@ const dialogModal = () => ({open: () => {dialog.open = true;}});
 
 def test_canonical_mutations_refresh_outline_only_after_success(workspace_functions):
     functions = "\n".join(workspace_functions(name) for name in (
-        "postSegment", "renameSpeaker", "mergeSpeakers",
+        "segmentEditBase", "postSegment", "renameSpeaker", "mergeSpeakers",
     ))
     run_node(functions, r"""
 const signal = new AbortController().signal;
@@ -81,21 +81,24 @@ const revisions = [];
 const setRevision = value => {state.revision = value; revisions.push(value);};
 const refreshedAt = [];
 const loadOutline = () => refreshedAt.push(state.revision);
-class FormData extends Map { constructor(_form) { super(); } }
+const form = {action:'/segment', elements:{base_revision:{value:'3'}}};
+class FormData extends Map {
+  constructor(form) { super(Object.entries(form.elements).map(([key, field]) => [key, field.value])); }
+}
 let reply;
 const requests = [];
 const fetch = async (url, options) => {requests.push({url, options}); return reply;};
 const response = (value, ok=true) => ({ok, json: async () => value});
 (async () => {
   reply = response({changed:true, revision:4});
-  await postSegment({action:'/segment'}, {text:'Canonical edit'});
+  await postSegment(form, {text:'Canonical edit'});
   assert.deepEqual(refreshedAt, [4]); // revision advances before checking stale state
   assert.equal(requests[0].options.body.get('t'), '65');
   assert.equal(requests[0].options.body.get('base_revision'), '3');
   reply = response({changed:false, revision:4});
-  await postSegment({action:'/segment'}, {text:'Canonical edit'});
+  await postSegment(form, {text:'Canonical edit'});
   reply = response({code:'stale_revision'}, false);
-  await assert.rejects(postSegment({action:'/segment'}, {text:'rejected'}), /Reload/);
+  await assert.rejects(postSegment(form, {text:'rejected'}), /Reload/);
   assert.deepEqual(refreshedAt, [4]);
   assert.deepEqual(revisions, [4]);
 
@@ -110,12 +113,12 @@ const response = (value, ok=true) => ({ok, json: async () => value});
   assert.equal(refreshedAt.length, 2);
 
   reply = response({changed:true, revision:5});
-  await mergeSpeakers('s1', 's2');
+  await mergeSpeakers('s1', 's2', segmentEditBase(form));
   assert.deepEqual(refreshedAt, [4, 4, 5]);
   reply = response({changed:false});
-  await mergeSpeakers('s1', 's2');
+  await mergeSpeakers('s1', 's2', segmentEditBase(form));
   reply = response({error:'merge rejected'}, false);
-  await assert.rejects(mergeSpeakers('s1', 's2'), /merge rejected/);
+  await assert.rejects(mergeSpeakers('s1', 's2', segmentEditBase(form)), /merge rejected/);
   assert.deepEqual(refreshedAt, [4, 4, 5]);
   assert.deepEqual(revisions, [4, 5]);
 })().catch(error => {console.error(error); process.exitCode=1;});

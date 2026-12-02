@@ -36,6 +36,7 @@ from localplaud.providers.service import resolve_recording_profile
 from localplaud.worker import claims, pipeline
 from localplaud.worker.daemon import DaemonJobs
 from tests.test_standalone_retry_recovery import await_checkpoint, child
+from tests.workspace import raw_edit_base
 
 api = importlib.import_module("localplaud.api.app")
 FILE_ID = "synthetic-retry"
@@ -168,7 +169,7 @@ def web_process(root, checkpoint):
         ):
             pipeline.process_file(FILE_ID)
             response = client.post(f"{FILE_PATH}/transcript/segments/0", data={
-                "text": CORRECTION, "base_revision": 0,
+                "text": CORRECTION, **raw_edit_base(client, FILE_ID),
             })
             assert response.status_code == 200, response.text
             select_default_model(MODEL_B)

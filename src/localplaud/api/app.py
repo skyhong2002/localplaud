@@ -32,7 +32,7 @@ from fastapi.templating import Jinja2Templates
 from jinja2 import pass_context
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import delete, func, or_, select, update
-from sqlalchemy.orm import aliased
+from sqlalchemy.orm import aliased, lazyload
 from starlette.background import BackgroundTask
 
 from ..ask_skills import get_ask_skill, list_ask_skills
@@ -2735,6 +2735,17 @@ def _raw_transcript_version(row: Transcript) -> str:
     return f"{row.id}:{_transcript_page_token(row)}"
 
 
+def _stale_raw_edit(raw: Transcript | None, revision: int, base_raw_version: str | None) -> bool:
+    """Revision zero must identify the raw snapshot the editor actually saw."""
+    return revision == 0 and raw is not None and base_raw_version != _raw_transcript_version(raw)
+
+
+_STALE_RAW_EDIT = (
+    "The original transcript changed. Open this recording in a new tab "
+    "to review it and reapply your changes."
+)
+
+
 def _recording_edit_blocked(row: PlaudFile) -> bool:
     """Derived generation owns a stable input snapshot while its lease is active."""
     from ..worker.pipeline import processing_claim_active
@@ -3001,6 +3012,10 @@ def recording_transcript_page(
             else None
         )
         can_edit = can_edit and source != "imported" and raw_row is canonical_raw
+        edit_raw_version = (
+            f"{pinned_transcript_id}:{pinned_transcript_token}"
+            if can_edit and pinned_transcript_id is not None else None
+        )
         speaker_controls = (
             _recording_speaker_controls(session, row, raw_row, corrected)
             | {"id": file_id, "can_edit": can_edit}
@@ -3028,6 +3043,7 @@ def recording_transcript_page(
             "page_transcript_id": pinned_transcript_id,
             "page_transcript_token": pinned_transcript_token,
             "local_raw_version": local_raw_version,
+            "edit_raw_version": edit_raw_version,
             "offset": offset,
             "limit": limit,
             "segments": page_segments,
@@ -3746,6 +3762,10 @@ def file_detail(
                 and shown_revision.kind in {"speech_cleanup", "speech_retranscribe"}
             ),
             "corrected_revision": corrected.revision if corrected is not None else None,
+            "edit_raw_version": (
+                _raw_transcript_version(raw_row)
+                if raw_row is not None and raw_row is canonical_raw and corrected is None else None
+            ),
             "preview_revision": preview_revision.revision if preview_revision else None,
             "revisions": [
                 {
@@ -4972,7 +4992,15 @@ def transcription_retry_status(
     request: Request, file_id: str, return_to: str | None = None, include_details: bool = False
 ):
     with session_scope() as session:
-        recording = session.get(PlaudFile, file_id)
+        # Status polling needs raw segment timestamps for its version token, but
+        # never the imported transcript or the bodies of historical corrections.
+        recording = session.get(PlaudFile, file_id, options=[
+            lazyload(PlaudFile.transcripts.and_(Transcript.source == "local")).load_only(
+                Transcript.source, Transcript.model, Transcript.provider,
+                Transcript.created_at, Transcript.segments,
+            ),
+            lazyload(PlaudFile.transcript_revisions).load_only(TranscriptRevision.source),
+        ])
         if recording is None:
             raise HTTPException(404, "Recording not found.")
         retry = _transcription_retry_state(
@@ -4984,7 +5012,17 @@ def transcription_retry_status(
             _processing_details(recording, _processing_attempt_rows(session, file_id), retry)
             if include_details else None
         )
-        t = translator(get_workspace_preferences(session)["locale"])
+        locale = get_workspace_preferences(session)["locale"]
+    return_to_param = quote(_validated_library_return_url(return_to), safe="")
+    headers = {"Cache-Control": "no-store"}
+    if include_details:
+        # Pollers can reuse the fragment when its retry state and ledger are
+        # unchanged, including their effective status after a lease expires.
+        state = json.dumps([file_id, return_to_param, locale, retry, details], sort_keys=True)
+        etag = f'"{hashlib.sha256(state.encode()).hexdigest()}"'
+        headers["ETag"] = etag
+        if request.headers.get("If-None-Match") == etag:
+            return Response(status_code=304, headers=headers)
     return templates.TemplateResponse(
         request=request,
         name="_transcription_retry_status.html" if include_details else "_transcription_retry.html",
@@ -4992,10 +5030,10 @@ def transcription_retry_status(
             "f": details,
             "retry": retry,
             "file_id": file_id,
-            "return_to_param": quote(_validated_library_return_url(return_to), safe=""),
-            "t": t,
+            "return_to_param": return_to_param,
+            "t": translator(locale),
         },
-        headers={"Cache-Control": "no-store"},
+        headers=headers,
     )
 
 
@@ -5497,6 +5535,7 @@ def merge_speakers(
     source: str = Form(...),
     target: str = Form(...),
     base_revision: int = Form(...),
+    base_raw_version: str | None = Form(None),
 ):
     """Reassign every segment (and timed word) of one speaker to another.
 
@@ -5543,6 +5582,8 @@ def merge_speakers(
                 {"error": "transcript changed; reload before saving", "code": "stale_revision"},
                 status_code=409,
             )
+        if _stale_raw_edit(raw_row, current_revision, base_raw_version):
+            return JSONResponse({"error": _STALE_RAW_EDIT, "code": "stale_raw"}, status_code=409)
         valid_speakers = set(_speaker_keys_for_editing(session, r, base_segments))
         if source not in valid_speakers or target not in valid_speakers:
             return JSONResponse(
@@ -5606,6 +5647,7 @@ def edit_transcript_segment(
     idx: int,
     text: str = Form(...),
     base_revision: int = Form(...),
+    base_raw_version: str | None = Form(None),
     speaker: str = Form("__unchanged__"),
     return_to: str = Form("/"),
     tab: str = Form("transcript"),
@@ -5683,6 +5725,21 @@ def edit_transcript_segment(
         current_revision = corrected.revision if corrected is not None else 0
         if base_revision != current_revision:
             return error_response("stale_revision", "transcript changed; reload before saving", 409)
+        if _stale_raw_edit(raw_row, current_revision, base_raw_version):
+            if wants_html:
+                locale = get_workspace_preferences(session)["locale"]
+                return templates.TemplateResponse(
+                    request=request, name="segment_conflict.html", status_code=409,
+                    headers={"Cache-Control": "no-store"},
+                    context={
+                        "locale": locale, "t": translator(locale), "message": _STALE_RAW_EDIT,
+                        "draft": text, "speaker": speaker,
+                        "latest": _file_workspace_url(
+                            file_id, return_to, tab="transcript", view="corrected", t=playback_second,
+                        ),
+                    },
+                )
+            return JSONResponse({"error": _STALE_RAW_EDIT, "code": "stale_raw"}, status_code=409)
         next_revision = max((rev.revision for rev in r.transcript_revisions), default=0) + 1
         if not 0 <= idx < len(base_segments):
             return error_response("segment_not_found", "segment index out of range", 400)
@@ -5772,6 +5829,7 @@ def replace_transcript_text(
     find: str = Form(...),
     replace: str = Form(""),
     base_revision: int = Form(...),
+    base_raw_version: str | None = Form(None),
     case_sensitive: bool = Form(False),
 ):
     """Replace text across canonical segments in one immutable revision."""
@@ -5810,8 +5868,11 @@ def replace_transcript_text(
         current_revision = corrected.revision if corrected else 0
         if base_revision != current_revision:
             return JSONResponse(
-                {"error": "transcript changed; reload before replacing"}, status_code=409
+                {"error": "transcript changed; reload before replacing", "code": "stale_revision"},
+                status_code=409,
             )
+        if _stale_raw_edit(raw, current_revision, base_raw_version):
+            return JSONResponse({"error": _STALE_RAW_EDIT, "code": "stale_raw"}, status_code=409)
         pattern = re.compile(re.escape(needle), 0 if case_sensitive else re.IGNORECASE)
         segments = copy.deepcopy(base_segments)
         replacements = 0

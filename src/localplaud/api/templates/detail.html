@@ -719,8 +719,14 @@
     const close = event.target.closest('[data-close-popover]');
     if (close) closeWorkspacePopover(close.closest(popoverSelector));
   }, {signal:cleanupController.signal});
-  document.addEventListener('pointerdown',event=>{workspacePopovers().forEach(details=>{if(details.open&&!details.contains(event.target))closeWorkspacePopover(details,{restoreFocus:false});});},{signal:cleanupController.signal});
-  document.addEventListener('keydown',event=>{if(activeDialog||event.key!=='Escape')return;const open=workspacePopovers().find(details=>details.open);if(open){event.preventDefault();closeWorkspacePopover(open);}},{signal:cleanupController.signal});
+  document.addEventListener('pointerdown', event => {
+    // The merge dialog belongs to the speaker editor that opened it.
+    if (event.target.closest('#ws-merge-confirm')) return;
+    workspacePopovers().forEach(details => {
+      if (details.open && !details.contains(event.target)) closeWorkspacePopover(details, {restoreFocus:false});
+    });
+  }, {signal:cleanupController.signal});
+  document.addEventListener('keydown',event=>{if(activeDialog||document.querySelector('#ws-merge-confirm[open]')||event.key!=='Escape')return;const open=workspacePopovers().find(details=>details.open);if(open){event.preventDefault();closeWorkspacePopover(open);}},{signal:cleanupController.signal});
   const metadataBackdrop=document.getElementById('metadata-backdrop'),currentTagIds={{ f.tags|map(attribute='id')|list|tojson }};
   document.getElementById('edit-recording-metadata').onclick=event=>openDialog(metadataBackdrop,event.currentTarget);
   document.getElementById('menu-edit-recording-metadata')?.addEventListener('click',event=>{event.currentTarget.closest('details')?.removeAttribute('open');openDialog(metadataBackdrop,event.currentTarget);});
@@ -809,6 +815,8 @@
       if(!query){output.textContent=tr('Enter text to find');return;}
       const replacement=document.getElementById('transcript-replace').value,caseSensitive=document.getElementById('replace-case').checked;
       const transcriptEditable=document.getElementById('replace-row').dataset.transcriptEditable==='true';
+      const base=window.localplaudWorkspaceState?.transcriptEditBase();
+      if(transcriptEditable&&!base){output.textContent=tr('Wait for the transcript to load before replacing.');return;}
       const editing=window.localplaudNoteSearch?.editing()||[];
       if(editing.length){output.textContent=`${tr('Finish editing the Markdown first')}: ${editing.join(', ')}`;return;}
       const noteHits=noteMatches(query).filter(item=>item.editable);
@@ -821,9 +829,9 @@
         if(result.failed.length){output.textContent=`${tr('Could not save')}: ${result.failed.join(', ')}`;button.disabled=false;return;}
       }
       if(transcriptEditable){
-        const body=new FormData();body.set('find',query);body.set('replace',replacement);body.set('base_revision',String(window.localplaudWorkspaceState?.revision??'{{ f.transcript.revision if f.transcript else 0 }}'));body.set('case_sensitive',caseSensitive?'true':'false');
+        const body=new FormData();body.set('find',query);body.set('replace',replacement);body.set('base_revision',String(base.revision));body.set('base_raw_version',base.rawVersion);body.set('case_sensitive',caseSensitive?'true':'false');
         const response=await fetch('/file/{{ f.id }}/transcript/replace',{method:'POST',body}),data=await response.json().catch(()=>({}));
-        if(!response.ok){const error=data.error?tr(data.error):tr('Replace failed');output.textContent=replaced?`${tr('Replaced')} ${replaced} · ${error}`:error;button.disabled=false;return;}
+        if(!response.ok){const error=data.code==='stale_revision'?tr('Transcript changed. Reload before saving.'):data.error?tr(data.error):tr('Replace failed');output.textContent=replaced?`${tr('Replaced')} ${replaced} · ${error}`:error;button.disabled=false;return;}
         replaced+=data.replacements||0;
       }
       if(replaced){output.textContent=`${tr('Replaced')} ${replaced}. ${tr('Reloading…')}`;const next=new URL(location.href);next.searchParams.set('view','corrected');next.searchParams.set('tab',document.querySelector('.tabs>button.on')?.dataset.panel||'transcript');location.href=next.href;return;}
@@ -921,6 +929,8 @@
     let body = retryPanel.querySelector('[data-retry-body]');
     let pending = false;
     let statusRequest = 0;
+    let statusETag = '';
+    let idleDelay = 5000;
     let timer;
     let transcriptRefresh;
     let navigation;
@@ -933,11 +943,13 @@
     };
     // Idle retry panels keep checking at a slower cadence so a retry started
     // elsewhere can be observed even if it starts and finishes between checks.
-    const schedule = (delay = body.dataset.active === 'true' ? 1200 : 5000) => {
+    const schedule = (delay = body.dataset.active === 'true' ? 1200 : idleDelay) => {
       clearTimeout(timer);
-      if (!signal.aborted && !pending) timer = setTimeout(() => refreshRetry(), delay);
+      if (!signal.aborted && !pending && !document.hidden) {
+        timer = setTimeout(() => void refreshRetry(), delay);
+      }
     };
-    const transcriptActive = () => !signal.aborted && !navigation
+    const transcriptActive = () => !signal.aborted && !document.hidden && !navigation
       && recordingShell.dataset.activePanel === 'transcript';
     const shownRawVersion = () => rawTranscript?.querySelector('[data-local-raw-version]')?.dataset.localRawVersion;
     const needsRawRefresh = () => rawTranscript && body.dataset.rawVersion
@@ -945,6 +957,7 @@
       && new URLSearchParams(location.search).get('view') !== 'corrected';
     const canRefreshRaw = () => transcriptActive() && !activeDialog
       && !rawTranscript.querySelector('.seg.editing, .seg.saving')
+      && !recordingShell.querySelector('.ws-find[open] #replace-row[data-transcript-editable="true"]:not([hidden])')
       && !recordingShell.querySelector('.ws-speaker-sheet:not([hidden]), .speaker-pill[open], .speaker-editor[aria-busy="true"]')
       && !document.querySelector('#name-speakers-backdrop:is([open], [data-busy]), #ws-merge-confirm[open]');
     const canRevealFirst = () => transcriptActive() && !activeDialog
@@ -1049,7 +1062,6 @@
       if (!replaceRaw && !revealFirst) return;
       if (replaceRaw ? (!canRefreshRaw() || rawTranscript.classList.contains('htmx-request'))
                      : !canRevealFirst()) {
-        schedule(2500);
         return;
       }
       try {
@@ -1082,13 +1094,29 @@
     retryPanel.addEventListener('localplaud:transcript-open', revealTranscript, {signal});
     const refreshRetry = async (message = '') => {
       const request = ++statusRequest;
+      const headers = statusETag ? {'If-None-Match': statusETag} : {};
       try {
-        const response = await fetch(retryPanel.dataset.statusUrl, {signal});
+        const response = await fetch(retryPanel.dataset.statusUrl, {signal, headers, cache:'no-store'});
+        if (signal.aborted || request !== statusRequest) return;
+        if (response.status === 304) {
+          idleDelay = Math.min(30000, idleDelay * 2);
+          pending = false;
+          if (message) notice(message);
+          else if (feedback.dataset.unavailable) {
+            notice(body.querySelector('[data-retry-announcement]')?.textContent.replace(/\s+/g, ' ').trim() || '', false);
+          }
+          delete feedback.dataset.unavailable;
+          schedule();
+          void revealTranscript();
+          return;
+        }
         if (!response.ok) throw new Error();
         const page = new DOMParser().parseFromString(await response.text(), 'text/html');
         const updated = page.querySelector('[data-retry-body]');
         if (!updated) throw new Error();
         if (signal.aborted || request !== statusRequest) return;
+        idleDelay = 5000;
+        statusETag = response.headers.get('ETag') || '';
         const announcement = updated.querySelector('[data-retry-announcement]')?.textContent.replace(/\s+/g, ' ').trim();
         const previous = body.querySelector('[data-retry-announcement]')?.textContent.replace(/\s+/g, ' ').trim();
         for (const details of updated.querySelectorAll('[data-retry-details]')) {
@@ -1151,6 +1179,10 @@
         schedule(5000);
       }
     };
+    document.addEventListener('visibilitychange', () => {
+      clearTimeout(timer);
+      if (!document.hidden && !pending) void refreshRetry();
+    }, {signal});
     signal.addEventListener('abort', () => clearTimeout(timer), {once:true});
     retryPanel.addEventListener('submit', async event => {
       const form = event.target.closest('[data-retry-form]');
@@ -1335,6 +1367,7 @@
   "durationSeconds": (f.duration_ms or 0) / 1000,
   "canEdit": f.can_edit,
   "revision": f.corrected_revision or 0,
+  "editRawVersion": f.edit_raw_version,
   "view": ('raw' if f.transcript and f.transcript.kind == 'raw ASR' else 'corrected'),
   "speakers": f.speakers,
   "fallback_names": f.speaker_fallback_names | default({}),

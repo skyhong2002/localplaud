@@ -7,6 +7,14 @@ Run from the checkout with a dependency-installed Python:
     env -i PATH="$PATH" PYTHONPATH="$repo/src:$repo" PYTHONDONTWRITEBYTECODE=1 \
         /path/to/python tests/ui/standalone_retry_browser.py "$scratch"
 
+Pass --raw-only after the scratch path to skip seeding corrections and pause
+alignment after raw B has been published. The "published" scratch marker
+signals this pause. Keep an unsaved segment edit in one tab, start the retry
+in another, and touch "release". Once the other tab shows raw B, touch
+"finish" and wait for the retry to become inactive. Saving the raw A draft
+should return 409 with the text and speaker still in the editor. Saving a
+correction in the raw B tab should create revision 1.
+
 Open the printed raw URL at desktop and phone widths. Keep the phone tab
 open on the failed attempt while you start the retry from the desktop. In
 both tabs, run `await (await import('/__retry_probe.js')).before()` in
@@ -33,6 +41,7 @@ if any(name.startswith("LOCALPLAUD_") for name in os.environ):
     raise SystemExit("launch with an empty environment as shown above")
 
 root = Path(sys.argv[1]).resolve(strict=True)
+raw_only = sys.argv[2:] == ["--raw-only"]
 if any(root.iterdir()):
     raise SystemExit("use an empty scratch directory")
 os.chdir(root)
@@ -92,10 +101,12 @@ from tests.standalone_retry_fixtures import (  # noqa: E402
     wait_for_file,
     write_wav,
 )
+from tests.workspace import raw_edit_base  # noqa: E402
 
 script = Path(__file__).resolve().with_suffix(".js")
 audio = root / "fixture.wav"
 calls = []
+real_align = pipeline.align.run_alignment
 
 
 def fake_asr(wav, settings):
@@ -108,11 +119,25 @@ def fake_asr(wav, settings):
         (root / "entered").touch()
         wait_for_file(root / "release", timeout=120)
     result = transcript(model)
-    if model == MODEL_B:
+    if model == MODEL_B or raw_only:
         result.has_speakers = True
         result.segments[0].speaker = "SPEAKER_00"
         result.segments[0].words[0].speaker = "SPEAKER_00"
+    if raw_only:
+        other = transcript(model).segments[0]
+        other.text = "Second synthetic paragraph"
+        other.start, other.end = 1.0, 2.0
+        other.speaker = "SPEAKER_01"
+        other.words = []
+        result.segments.append(other)
     return result
+
+
+def align_after_publication(wav, raw, **kwargs):
+    if raw_only and raw.model == MODEL_B:
+        (root / "published").touch()
+        wait_for_file(root / "finish", timeout=120)
+    return real_align(wav, raw, **kwargs)
 
 
 @api.app.get("/__retry_probe.js")
@@ -133,12 +158,13 @@ with session_scope() as session:
         status=FileStatus.downloaded,
     ))
 pipeline.transcribe.run_asr = fake_asr
+pipeline.align.run_alignment = align_after_publication
 pipeline.process_file(FILE_ID)
 client = TestClient(api.app)
-for revision, correction in enumerate(("Historical fixture transcript", CORRECTION)):
-    result = client.post(f"{FILE_PATH}/transcript/segments/0", data={
-        "text": correction, "base_revision": revision,
-    })
+corrections = () if raw_only else ("Historical fixture transcript", CORRECTION)
+for revision, correction in enumerate(corrections):
+    base = raw_edit_base(client, FILE_ID) if revision == 0 else {"base_revision": revision}
+    result = client.post(f"{FILE_PATH}/transcript/segments/0", data={"text": correction, **base})
     assert result.status_code == 200, result.text
 select_default_model(MODEL_B)
 try:

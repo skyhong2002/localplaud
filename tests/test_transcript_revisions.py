@@ -15,6 +15,7 @@ import pytest
 from sqlalchemy import create_engine, inspect, select, text
 
 from tests.assets import with_assets
+from tests.workspace import raw_edit_base
 
 
 def test_local_transcript_uniqueness_migration_preserves_cloud_and_revision(tmp_path):
@@ -190,7 +191,7 @@ def test_segment_edit_creates_revision_and_invalidates_index(monkeypatch, tmp_pa
     )
     from localplaud.db.session import session_scope
 
-    r = c.post("/file/r1/transcript/segments/0", data={"text": "hello, team!", "base_revision": 0},
+    r = c.post("/file/r1/transcript/segments/0", data={"text": "hello, team!", **raw_edit_base(c)},
                follow_redirects=False)
     assert r.status_code == 303
     assert r.headers["location"] == (
@@ -253,7 +254,7 @@ def test_transcript_edit_keeps_durable_reindex_queue_when_thread_start_fails(
     monkeypatch.setattr("threading.Thread", BrokenThread)
     response = c.post(
         "/file/r1/transcript/segments/0",
-        data={"text": "durably corrected", "base_revision": 0},
+        data={"text": "durably corrected", **raw_edit_base(c)},
         headers={"accept": "application/json"},
     )
     assert response.status_code == 200
@@ -327,7 +328,7 @@ def test_segment_speaker_correction_preserves_timed_words_and_raw_asr(
         data={
             "text": "hello team",
             "speaker": "SPEAKER_01",
-            "base_revision": 0,
+            **raw_edit_base(c),
         },
         follow_redirects=False,
     )
@@ -396,7 +397,7 @@ def test_subtitle_export_preserves_edited_paragraph(
     text = "首行 <literal> & text &amp; -->\r\n普通換行\r\n\r\n段落尾端\r \t\r末行"
     edited = c.post(
         "/file/r1/transcript/segments/0",
-        data={"base_revision": 0, "text": text},
+        data={**raw_edit_base(c), "text": text},
         headers={"Accept": "application/json"},
     )
     assert edited.status_code == 200 and edited.json()["revision"] == 1
@@ -434,12 +435,12 @@ def test_segment_speaker_correction_validates_key_noop_and_unassignment(
 
     unknown = c.post(
         "/file/r1/transcript/segments/0",
-        data={"text": "hello team", "speaker": "SPEAKER_99", "base_revision": 0},
+        data={"text": "hello team", "speaker": "SPEAKER_99", **raw_edit_base(c)},
     )
     assert unknown.status_code == 400
     no_change = c.post(
         "/file/r1/transcript/segments/0",
-        data={"text": "hello team", "speaker": "SPEAKER_00", "base_revision": 0},
+        data={"text": "hello team", "speaker": "SPEAKER_00", **raw_edit_base(c)},
         follow_redirects=False,
     )
     assert no_change.status_code == 303
@@ -449,7 +450,7 @@ def test_segment_speaker_correction_validates_key_noop_and_unassignment(
 
     assigned = c.post(
         "/file/r1/transcript/segments/0",
-        data={"text": "hello team", "speaker": "SPEAKER_01", "base_revision": 0},
+        data={"text": "hello team", "speaker": "SPEAKER_01", **raw_edit_base(c)},
         headers={"accept": "application/json"},
     )
     assert assigned.json() == {"changed": True, "revision": 1, "speaker": "SPEAKER_01"}
@@ -482,7 +483,7 @@ def test_last_speaker_occurrence_can_be_assigned_back_from_raw_or_durable_identi
         session.add(Speaker(file_id="r1", key="SPEAKER_02", display_name="Observer"))
     first = c.post(
         "/file/r1/transcript/segments/0",
-        data={"text": "hello team", "speaker": "SPEAKER_01", "base_revision": 0},
+        data={"text": "hello team", "speaker": "SPEAKER_01", **raw_edit_base(c)},
         headers={"accept": "application/json"},
     )
     assert first.status_code == 200
@@ -531,7 +532,7 @@ def test_matching_segment_speaker_normalizes_mismatched_nested_words(
         raw.segments = segments
     response = c.post(
         "/file/r1/transcript/segments/0",
-        data={"text": "hello team", "speaker": "SPEAKER_00", "base_revision": 0},
+        data={"text": "hello team", "speaker": "SPEAKER_00", **raw_edit_base(c)},
         headers={"accept": "application/json"},
     )
     assert response.json() == {
@@ -566,7 +567,7 @@ def test_text_and_speaker_edit_is_one_atomic_revision(monkeypatch, tmp_path):
         data={
             "text": "hello, corrected team",
             "speaker": "SPEAKER_01",
-            "base_revision": 0,
+            **raw_edit_base(c),
         },
         headers={"accept": "application/json"},
     )
@@ -632,6 +633,7 @@ def test_concurrent_speaker_corrections_have_one_winner_and_one_conflict(
     assert selected_mode == journal_mode
 
     barrier = Barrier(3)
+    base = raw_edit_base(c)
 
     def submit(segment: int, speaker: str):
         barrier.wait()
@@ -640,7 +642,7 @@ def test_concurrent_speaker_corrections_have_one_winner_and_one_conflict(
             data={
                 "text": SEGMENTS[segment]["text"],
                 "speaker": speaker,
-                "base_revision": 0,
+                **base,
             },
             headers={"accept": "application/json"},
         )
@@ -724,10 +726,20 @@ def test_native_segment_form_preserves_workspace_and_has_accessible_error_recove
     assert 'name="view" value="raw"' in partial.text
     assert 'name="t" value="147"' in partial.text
 
+    conflict = c.post(
+        "/file/r1/transcript/segments/0",
+        data=context | {"text": "<draft>", "speaker": "SPEAKER_01", "base_revision": 0},
+        headers={"accept": "text/html"},
+    )
+    assert conflict.status_code == 409
+    assert "&lt;draft&gt;</textarea>" in conflict.text
+    assert "SPEAKER_01" in conflict.text
+    assert "view=corrected&amp;t=147" in conflict.text and 'target="_blank"' in conflict.text
+
     saved = c.post(
         "/file/r1/transcript/segments/0",
         data=context
-        | {"text": "native correction", "speaker": "SPEAKER_00", "base_revision": 0},
+        | {"text": "native correction", "speaker": "SPEAKER_00", **raw_edit_base(c)},
         headers={"accept": "text/html"},
         follow_redirects=False,
     )
@@ -825,7 +837,7 @@ def test_segment_conflicts_have_distinct_structured_codes_and_native_processing_
 
     c.post(
         "/file/r1/transcript/segments/0",
-        data={"text": "first", "base_revision": 0},
+        data={"text": "first", **raw_edit_base(c)},
         headers={"accept": "application/json"},
     )
     stale = c.post(
@@ -874,7 +886,7 @@ def test_speaker_revision_reason_is_localized_in_traditional_chinese(
     _mute_reindex(monkeypatch)
     response = c.post(
         "/file/r1/transcript/segments/0",
-        data={"text": "hello team", "speaker": "SPEAKER_01", "base_revision": 0},
+        data={"text": "hello team", "speaker": "SPEAKER_01", **raw_edit_base(c)},
         headers={"accept": "application/json"},
     )
     assert response.status_code == 200
@@ -894,7 +906,7 @@ def test_unassigned_speaker_revision_reason_is_fully_localized(monkeypatch, tmp_
     _mute_reindex(monkeypatch)
     response = c.post(
         "/file/r1/transcript/segments/0",
-        data={"text": "hello team", "speaker": "__none__", "base_revision": 0},
+        data={"text": "hello team", "speaker": "__none__", **raw_edit_base(c)},
         headers={"accept": "application/json"},
     )
     assert response.status_code == 200
@@ -919,7 +931,7 @@ def test_speaker_correction_reindexes_ask_chunks_with_revision_lineage(
     _mute_reindex(monkeypatch)
     response = c.post(
         "/file/r1/transcript/segments/0",
-        data={"text": "hello team", "speaker": "SPEAKER_01", "base_revision": 0},
+        data={"text": "hello team", "speaker": "SPEAKER_01", **raw_edit_base(c)},
         headers={"accept": "application/json"},
     )
     assert response.json()["revision"] == 1
@@ -952,7 +964,7 @@ def test_speaker_attribution_revision_can_be_restored_without_changing_raw(
     _mute_reindex(monkeypatch)
     c.post(
         "/file/r1/transcript/segments/0",
-        data={"text": "hello team", "speaker": "SPEAKER_01", "base_revision": 0},
+        data={"text": "hello team", "speaker": "SPEAKER_01", **raw_edit_base(c)},
     )
     c.post(
         "/file/r1/transcript/segments/1",
@@ -992,7 +1004,7 @@ def test_find_replace_creates_one_bulk_revision(monkeypatch, tmp_path):
         data={
             "find": "TEAM",
             "replace": "everyone",
-            "base_revision": 0,
+            **raw_edit_base(c),
             "case_sensitive": "false",
         },
     )
@@ -1014,12 +1026,12 @@ def test_find_replace_no_match_and_stale_revision_are_safe(monkeypatch, tmp_path
     _mute_reindex(monkeypatch)
     no_match = c.post(
         "/file/r1/transcript/replace",
-        data={"find": "missing", "replace": "x", "base_revision": 0},
+        data={"find": "missing", "replace": "x", **raw_edit_base(c)},
     )
     assert no_match.json() == {"replacements": 0, "revision": 0}
     c.post(
         "/file/r1/transcript/segments/0",
-        data={"text": "first edit", "base_revision": 0},
+        data={"text": "first edit", **raw_edit_base(c)},
         follow_redirects=False,
     )
     stale = c.post(
@@ -1038,7 +1050,7 @@ def test_revision_history_preview_and_non_destructive_restore(monkeypatch, tmp_p
 
     c.post(
         "/file/r1/transcript/segments/0",
-        data={"text": "first version", "base_revision": 0},
+        data={"text": "first version", **raw_edit_base(c)},
         follow_redirects=False,
     )
     c.post(
@@ -1194,7 +1206,7 @@ def test_revision_restore_rejects_stale_or_unknown_revision(monkeypatch, tmp_pat
     _mute_reindex(monkeypatch)
     c.post(
         "/file/r1/transcript/segments/0",
-        data={"text": "revision one", "base_revision": 0},
+        data={"text": "revision one", **raw_edit_base(c)},
         follow_redirects=False,
     )
     assert c.post(
@@ -1213,7 +1225,7 @@ def test_derived_artifacts_record_exact_transcript_revision(monkeypatch, tmp_pat
     _mute_reindex(monkeypatch)
     c.post(
         "/file/r1/transcript/segments/0",
-        data={"text": "canonical revision", "base_revision": 0},
+        data={"text": "canonical revision", **raw_edit_base(c)},
         follow_redirects=False,
     )
     import localplaud.worker.index as index_mod
@@ -1265,7 +1277,7 @@ def test_segment_edit_validation(monkeypatch, tmp_path):
     _seed()
     _mute_reindex(monkeypatch)
     # index out of range
-    assert c.post("/file/r1/transcript/segments/99", data={"text": "x", "base_revision": 0},
+    assert c.post("/file/r1/transcript/segments/99", data={"text": "x", **raw_edit_base(c)},
                   follow_redirects=False).status_code == 400
     # unknown file
     assert c.post("/file/nope/transcript/segments/0", data={"text": "x", "base_revision": 0},
@@ -1290,7 +1302,7 @@ def test_load_transcript_returns_corrected_canonical(monkeypatch, tmp_path):
     loaded = _load_transcript("r1", get_settings())
     assert loaded is not None and loaded[0].segments[0].text == "hello team"
 
-    c.post("/file/r1/transcript/segments/0", data={"text": "hello, team!", "base_revision": 0},
+    c.post("/file/r1/transcript/segments/0", data={"text": "hello, team!", **raw_edit_base(c)},
            follow_redirects=False)
     transcript, source = _load_transcript("r1", get_settings())
     assert source == "local"
@@ -1304,7 +1316,7 @@ def test_repersist_asr_keeps_user_revisions(monkeypatch, tmp_path):
     c = _client(monkeypatch, tmp_path)
     _seed()
     _mute_reindex(monkeypatch)
-    c.post("/file/r1/transcript/segments/0", data={"text": "hello, team!", "base_revision": 0},
+    c.post("/file/r1/transcript/segments/0", data={"text": "hello, team!", **raw_edit_base(c)},
            follow_redirects=False)
 
     from localplaud.asr.base import Segment, Transcript
@@ -1341,7 +1353,7 @@ def test_detail_view_toggle_raw_vs_corrected(monkeypatch, tmp_path):
     assert 'href="/file/r1?view=raw"' not in page.text
     assert 'class="editbtn"' in c.get("/file/r1/transcript-page?view=raw").text
 
-    c.post("/file/r1/transcript/segments/0", data={"text": "hello, team!", "base_revision": 0},
+    c.post("/file/r1/transcript/segments/0", data={"text": "hello, team!", **raw_edit_base(c)},
            follow_redirects=False)
 
     # default view is now the corrected canonical transcript
@@ -1372,7 +1384,7 @@ def test_raw_refresh_includes_matching_speaker_controls_only_on_the_current_raw_
     _mute_reindex(monkeypatch)
     assert c.post(
         "/file/r1/transcript/segments/0",
-        data={"text": "corrected transcript", "base_revision": 0},
+        data={"text": "corrected transcript", **raw_edit_base(c)},
         follow_redirects=False,
     ).status_code == 303
     assert c.post(
@@ -1406,7 +1418,7 @@ def test_reindex_file_rebuilds_chunks_from_corrected_transcript(monkeypatch, tmp
     c = _client(monkeypatch, tmp_path)
     _seed(with_index=True)
     _mute_reindex(monkeypatch)  # keeps the endpoint's background thread inert
-    c.post("/file/r1/transcript/segments/0", data={"text": "hello, team!", "base_revision": 0},
+    c.post("/file/r1/transcript/segments/0", data={"text": "hello, team!", **raw_edit_base(c)},
            follow_redirects=False)
 
     import localplaud.worker.index as index_mod
@@ -1455,7 +1467,7 @@ def test_force_rebuild_uses_preserved_corrected_canonical_downstream(monkeypatch
     _mute_reindex(monkeypatch)
     c.post(
         "/file/r1/transcript/segments/0",
-        data={"text": "corrected canonical", "base_revision": 0},
+        data={"text": "corrected canonical", **raw_edit_base(c)},
         follow_redirects=False,
     )
 
@@ -1544,7 +1556,7 @@ def test_cloud_derived_revision_never_satisfies_independent_mode(monkeypatch, tm
 
     response = c.post(
         "/file/cloud/transcript/segments/0",
-        data={"text": "edited cloud text", "base_revision": 0},
+        data={"text": "edited cloud text", **raw_edit_base(c, "cloud")},
         follow_redirects=False,
     )
     assert response.status_code == 303
@@ -1572,7 +1584,7 @@ def test_stale_edit_is_rejected_without_losing_first_revision(monkeypatch, tmp_p
 
     first = c.post(
         "/file/r1/transcript/segments/0",
-        data={"text": "first edit", "base_revision": 0},
+        data={"text": "first edit", **raw_edit_base(c)},
         follow_redirects=False,
     )
     stale = c.post(
@@ -1623,7 +1635,7 @@ def test_edit_keeps_stale_notes_readable_and_marks_regeneration_pending(monkeypa
 
     response = c.post(
         "/file/r1/transcript/segments/0",
-        data={"text": "fresh correction", "base_revision": 0},
+        data={"text": "fresh correction", **raw_edit_base(c)},
         follow_redirects=False,
     )
     assert response.status_code == 303
@@ -1651,7 +1663,7 @@ def test_superseded_background_reindex_is_fenced(monkeypatch, tmp_path):
     _mute_reindex(monkeypatch)
     c.post(
         "/file/r1/transcript/segments/0",
-        data={"text": "newest", "base_revision": 0},
+        data={"text": "newest", **raw_edit_base(c)},
         follow_redirects=False,
     )
 
@@ -1666,3 +1678,140 @@ def test_superseded_background_reindex_is_fenced(monkeypatch, tmp_path):
     monkeypatch.setattr(index_mod, "embed_chunks", should_not_embed)
     assert reindex_file("r1", expected_revision=0) is False
     assert called is False
+
+
+@pytest.mark.parametrize(
+    ("route", "draft"),
+    [
+        ("transcript/segments/0", {"text": "older paragraph draft"}),
+        ("transcript/replace", {"find": "team", "replace": "everyone"}),
+        ("speakers/merge", {"source": "SPEAKER_01", "target": "SPEAKER_00"}),
+    ],
+)
+def test_raw_edit_conflicts_after_publication_and_lease_release(monkeypatch, tmp_path, route, draft):
+    from localplaud.asr.base import Segment
+    from localplaud.asr.base import Transcript as ASRTranscript
+    from localplaud.db.models import Chunk, PlaudFile, StageName, Transcript, TranscriptRevision
+    from localplaud.db.session import session_scope
+    from localplaud.worker import pipeline
+    from localplaud.worker.claims import processing_claim
+
+    c = _client(monkeypatch, tmp_path)
+    _seed(with_index=True)
+    reindexed = _mute_reindex(monkeypatch)
+    audio = tmp_path / "synthetic.wav"
+    audio.write_bytes(b"synthetic audio")
+    with session_scope() as session:
+        row = session.get(PlaudFile, "r1")
+        row.audio_path = str(audio)
+        imported = Transcript(
+            file_id="r1", provider="plaud", source="cloud", text="imported snapshot", segments=[],
+        )
+        session.add(imported)
+        session.flush()
+        session.add(TranscriptRevision(
+            file_id="r1", base_transcript_id=imported.id, revision=1, source="cloud",
+            text="imported correction",
+        ))
+
+    old_base = raw_edit_base(c)
+    url = f"/file/r1/{route}"
+    token = pipeline.claim_processing_work("r1", require_audio=True, mark_processing=False)
+    with processing_claim("r1", token):
+        pipeline._begin_stage("r1", StageName.transcribe)
+        pipeline._finish_stage(
+            "r1", StageName.transcribe, publish_transcript=ASRTranscript(
+                segments=[
+                    Segment("replacement team", 1.0, 2.0, speaker="SPEAKER_00"),
+                    Segment("the new start", 2.0, 3.0, speaker="SPEAKER_01"),
+                ],
+                has_speakers=True,
+                model="synthetic-retry",
+            ),
+        )
+        during_lease = c.post(url, data=draft | old_base, headers={"accept": "application/json"})
+        assert during_lease.status_code == 409
+        if route != "transcript/replace":
+            assert during_lease.json()["code"] == "recording_processing"
+    pipeline.release_processing_claim("r1", token)
+
+    new_base = raw_edit_base(c)
+    assert old_base["base_raw_version"] != new_base["base_raw_version"]
+    for base in (old_base, {"base_revision": 0}):
+        stale = c.post(url, data=draft | base, headers={"accept": "application/json"})
+        assert stale.status_code == 409
+        assert stale.json()["code"] == "stale_raw"
+    with session_scope() as session:
+        row = session.get(PlaudFile, "r1")
+        assert row.processing_token is None
+        assert row.audio_path == str(audio)
+        assert row.local_transcript.model == "synthetic-retry"
+        assert row.local_transcript.segments[0]["text"] == "replacement team"
+        assert row.plaud_transcript.text == "imported snapshot"
+        assert [(rev.revision, rev.source, rev.text) for rev in row.transcript_revisions] == [
+            (1, "cloud", "imported correction"),
+        ]
+        assert session.query(Chunk).filter_by(file_id="r1").count() == 1
+    assert audio.read_bytes() == b"synthetic audio"
+    assert not reindexed
+
+    saved = c.post(url, data=draft | new_base, headers={"accept": "application/json"})
+    assert saved.status_code == 200
+    assert saved.json()["revision"] == 2
+    with session_scope() as session:
+        row = session.get(PlaudFile, "r1")
+        assert row.corrected_transcript_for_source("local").base_transcript_id == row.local_transcript.id
+        assert row.local_transcript.segments[0]["text"] == "replacement team"
+
+
+def test_retry_poll_validator_changes_for_ledger_and_raw_publication(monkeypatch, tmp_path):
+    from sqlalchemy import event
+
+    from localplaud.db.models import PlaudFile, StageName, StageRun, StageStatus
+    from localplaud.db.session import get_engine, session_scope
+
+    c = _client(monkeypatch, tmp_path)
+    _seed()
+    with session_scope() as session:
+        session.add(StageRun(
+            file_id="r1", stage=StageName.transcribe, attempts=2, status=StageStatus.completed,
+        ))
+
+    url = "/file/r1/transcription-retry?include_details=true"
+    initial = c.get(url)
+    assert initial.status_code == 200
+    headers = {"If-None-Match": initial.headers["etag"]}
+    statements = []
+
+    def record_statement(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    engine = get_engine()
+    event.listen(engine, "before_cursor_execute", record_statement)
+    try:
+        same = c.get(url, headers=headers)
+    finally:
+        event.remove(engine, "before_cursor_execute", record_statement)
+    assert statements
+    assert all("transcript_revisions.segments" not in sql for sql in statements)
+    assert same.status_code == 304 and not same.content
+
+    with session_scope() as session:
+        session.add(StageRun(
+            file_id="r1", stage=StageName.align, attempts=1, status=StageStatus.completed,
+        ))
+    ledger = c.get(url, headers=headers)
+    assert ledger.status_code == 200
+    assert 'data-raw-version="' in ledger.text
+    assert ">align<" in ledger.text
+    assert ledger.headers["etag"] != initial.headers["etag"]
+
+    with session_scope() as session:
+        raw = session.get(PlaudFile, "r1").local_transcript
+        raw.segments = [dict(segment) | {"text": "updated raw"} for segment in raw.segments]
+    published = c.get(url, headers={"If-None-Match": ledger.headers["etag"]})
+    assert published.status_code == 200
+    assert published.headers["etag"] != ledger.headers["etag"]
+    assert re.search(r'data-raw-version="([^"]+)"', published.text)[1] != re.search(
+        r'data-raw-version="([^"]+)"', ledger.text
+    )[1]

@@ -1,3 +1,4 @@
+{% if can_edit and offset == 0 %}<span hidden data-transcript-edit-base="{{ transcript_revision or 0 }}" data-edit-raw-version="{{ edit_raw_version or '' }}"></span>{% endif %}
 {% if local_raw_version %}<span data-local-raw-version="{{ local_raw_version }}" hidden></span>{% endif %}
 {% if speaker_controls %}
 <template data-raw-speaker-controls>
@@ -24,6 +25,7 @@
     <button class="editbtn" type="button" title="{{ t('Edit this segment') }}" aria-label="{{ t('Edit segment text and speaker') }}">{{ icon('pencil') }}</button>
     <form class="segedit" method="post" action="/file/{{ file_id }}/transcript/segments/{{ offset + loop.index0 }}" hidden>
       <input type="hidden" name="base_revision" value="{{ transcript_revision or 0 }}">
+      {% if edit_raw_version %}<input type="hidden" name="base_raw_version" value="{{ edit_raw_version }}">{% endif %}
       <input type="hidden" name="return_to" value="{{ return_to }}">
       <input type="hidden" name="tab" value="{{ tab }}">
       <input type="hidden" name="view" value="{{ view }}">

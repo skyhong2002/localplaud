@@ -33,13 +33,15 @@
   const speakerVars = ['--sp0', '--sp1', '--sp2', '--sp3', '--sp4', '--sp5', '--sp6', '--sp7'];
   const colorFor = key => (key && window.spkColor ? `var(${speakerVars[window.spkColor(key)]})` : '');
 
-  // Shared live state (the inline find/replace reads the current revision).
+  // Shared live state for the workspace controls and transcript replacement.
   const state = window.localplaudWorkspaceState = {
     revision: Number(cfg.revision || 0),
     view: cfg.view || 'corrected',
     speakers: new Map((cfg.speakers || []).map(item => [item.key, item.name || ''])),
   };
+  let legendEditBase = {revision: state.revision, rawVersion: cfg.editRawVersion || ''};
   on(document, 'localplaud:raw-speakers', ({detail}) => {
+    legendEditBase = state.transcriptEditBase();
     cfg.fallback_names = detail.fallback_names;
     state.speakers = new Map(detail.speakers.map(key => [key, detail.names[key] || '']));
     $$('#name-speakers-backdrop .swatch[data-spk]').forEach(swatch => {
@@ -88,6 +90,22 @@
   // ------------------------------------------------------- transcript index
   const transcript = document.getElementById('transcript');
   const transcriptPanel = document.getElementById('recording-panel-transcript');
+  const editBaseMarker = () => transcript && $('[data-transcript-edit-base]', transcript);
+  state.transcriptEditBase = () => {
+    const marker = editBaseMarker();
+    return marker && {
+      revision: Number(marker.dataset.transcriptEditBase),
+      rawVersion: marker.dataset.editRawVersion,
+    };
+  };
+  function segmentEditBase(form) {
+    return {
+      revision: Number(form.elements.base_revision.value),
+      rawVersion: form.elements.base_raw_version?.value || '',
+    };
+  }
+  const sameEditBase = (left, right) => left?.revision === right.revision
+    && left.rawVersion === right.rawVersion;
   const index = { dirty: true, segments: [], starts: [] };
   const segmentsInOrder = () => {
     if (index.dirty) {
@@ -170,9 +188,22 @@
     window.htmx?.process(fresh);
   }
 
-  function setRevision(revision) {
+  function setRevision(revision, previousBase) {
     state.revision = Number(revision);
-    $$('.segedit input[name="base_revision"]').forEach(input => { input.value = String(revision); });
+    if (sameEditBase(state.transcriptEditBase(), previousBase)) {
+      const marker = editBaseMarker();
+      marker.dataset.transcriptEditBase = String(revision);
+      marker.dataset.editRawVersion = '';
+    }
+    if (sameEditBase(legendEditBase, previousBase)) {
+      legendEditBase = {revision: state.revision, rawVersion: ''};
+    }
+    for (const form of $$('.segedit')) {
+      if (sameEditBase(segmentEditBase(form), previousBase)) {
+        form.elements.base_revision.value = String(revision);
+        form.elements.base_raw_version?.remove();
+      }
+    }
     if (state.view !== 'corrected') {
       state.view = 'corrected';
       $$('.segedit input[name="view"]').forEach(input => { input.value = 'corrected'; });
@@ -623,7 +654,7 @@
   };
   async function postSegment(form, { text, speaker }) {
     const body = new FormData(form);
-    body.set('base_revision', String(state.revision));
+    const base = segmentEditBase(form);
     body.set('view', state.view);
     if (text !== undefined) body.set('text', text);
     if (speaker !== undefined) body.set('speaker', speaker);
@@ -632,7 +663,7 @@
     let result = {};
     try { result = await response.json(); } catch (_error) { /* non-JSON error */ }
     if (!response.ok) throw new Error(tr(saveErrors[result.code] || result.error || 'Could not save'));
-    if (result.changed) { setRevision(result.revision); loadOutline(); }
+    if (result.changed) { setRevision(result.revision, base); loadOutline(); }
     return result;
   }
 
@@ -666,7 +697,10 @@
     } catch (error) {
       if (error.name === 'AbortError') return;
       paragraph.innerHTML = before.html;
-      if (select) applySpeaker(seg, before.key);
+      if (select) {
+        applySpeaker(seg, before.key);
+        select.value = speaker;
+      }
       area.value = text;
       seg.classList.remove('saving');
       form.hidden = false;
@@ -784,14 +818,17 @@
     loadOutline();
     return result;
   }
-  async function mergeSpeakers(source, target) {
-    const body = new URLSearchParams({ source, target, base_revision: String(state.revision) });
+  async function mergeSpeakers(source, target, base) {
+    if (!base) throw new Error(tr('This transcript view cannot be edited.'));
+    const body = new URLSearchParams({
+      source, target, base_revision: String(base.revision), base_raw_version: base.rawVersion,
+    });
     const response = await fetch(`/file/${encodeURIComponent(cfg.fileId)}/speakers/merge`, { method: 'POST', headers: { accept: 'application/json' }, body, signal });
     let result = {};
     try { result = await response.json(); } catch (_error) { /* non-JSON */ }
     if (!response.ok) throw new Error(tr(saveErrors[result.code] || result.error || 'Could not merge speakers'));
     if (result.changed) {
-      setRevision(result.revision);
+      setRevision(result.revision, base);
       $$(`.seg[data-spk="${CSS.escape(source)}"]`).forEach(seg => applySpeaker(seg, target));
       $$(`.legend .swatch[data-spk="${CSS.escape(source)}"]`).forEach(swatch => swatch.closest('.speaker-pill')?.remove());
       loadOutline();
@@ -820,14 +857,16 @@
     const button = event.target.closest('[data-merge-speaker]');
     if (!button) return;
     const source = button.dataset.mergeSpeaker, select = button.closest('.ws-merge')?.querySelector('[data-merge-target]');
-    if (!select?.value) return;
-    if (!await confirmSpeakerMerge(source, select.value, button)) return;
+    const target = select?.value;
+    if (!target) return;
+    const base = legendEditBase;
+    if (!await confirmSpeakerMerge(source, target, button)) return;
     const form = button.closest('form');
     const status = form.querySelector('[data-speaker-status]');
     button.disabled = true;
     form.setAttribute('aria-busy', 'true');
     try {
-      const result = await mergeSpeakers(source, select.value);
+      const result = await mergeSpeakers(source, target, base);
       toast(`${tr('Speakers merged')} · ${result.segments || 0}`);
     } catch (error) { if (error.name !== 'AbortError' && status) status.textContent = error.message; button.disabled = false; }
     finally { form.removeAttribute('aria-busy'); }
@@ -996,8 +1035,10 @@
         }
       } else if (chosen && chosen !== key) {
         if (!cfg.canEdit) throw new Error(tr('This transcript view cannot be edited.'));
+        const form = seg?.querySelector('.segedit');
+        const base = form ? segmentEditBase(form) : null;
         if (!await confirmSpeakerMerge(key, chosen, save)) { status.textContent = ''; save.disabled = false; return; }
-        const result = await mergeSpeakers(key, chosen);
+        const result = await mergeSpeakers(key, chosen, base);
         toast(`${tr('Speakers merged')} · ${result.segments || 0}`);
       } else {
         await renameSpeaker(key, name === key ? '' : name);
