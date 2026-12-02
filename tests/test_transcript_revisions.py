@@ -1762,13 +1762,13 @@ def test_raw_edit_conflicts_after_publication_and_lease_release(monkeypatch, tmp
     if route == "transcript/segments/0":
         stale_draft = c.post(
             url,
-            data=old_base | {"text": "<old native draft>", "speaker": "SPEAKER_01"},
+            data=old_base | {"text": "\n<old native draft>\nsecond line", "speaker": "SPEAKER_01"},
             headers={"accept": "text/html"},
             follow_redirects=False,
         )
         assert stale_draft.status_code == 409
         assert stale_draft.headers["cache-control"] == "private, no-store"
-        assert "&lt;old native draft&gt;</textarea>" in stale_draft.text
+        assert '<textarea readonly rows="6">\n\n&lt;old native draft&gt;\nsecond line</textarea>' in stale_draft.text
         assert "SPEAKER_01" in stale_draft.text and 'target="_blank"' in stale_draft.text
     with session_scope() as session:
         row = session.get(PlaudFile, "r1")

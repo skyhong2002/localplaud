@@ -9,7 +9,8 @@
   <main>
     <h1>{{ t('Could not save transcript correction') }}</h1>
     <p>{{ t(message) }}</p>
-    <label>{{ t('Text') }} <textarea readonly rows="6">{{ draft }}</textarea></label>
+    <label>{{ t('Text') }} <textarea readonly rows="6">
+{{ draft }}</textarea></label>
     {% if speaker != '__unchanged__' %}
     <p>{{ t('Speaker') }} · {{ t('No speaker') if speaker == '__none__' else speaker }}</p>
     {% endif %}
