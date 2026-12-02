@@ -159,8 +159,8 @@ def _insert_key_if_absent(session, *, key: str, value: dict) -> bool:
     if dialect == "postgresql":
         from sqlalchemy.dialects.postgresql import insert as dialect_insert
 
-        result = session.execute(dialect_insert(KeyValue).values(**values).on_conflict_do_nothing())
-        return result.rowcount == 1
+        statement = dialect_insert(KeyValue).values(**values).on_conflict_do_nothing()
+        return session.scalar(statement.returning(KeyValue.key)) is not None
     try:
         with session.begin_nested():
             session.execute(insert(KeyValue).values(**values))
