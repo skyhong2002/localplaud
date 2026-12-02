@@ -1,4 +1,17 @@
 {% if local_raw_version %}<span data-local-raw-version="{{ local_raw_version }}" hidden></span>{% endif %}
+{% if speaker_controls %}
+<template data-raw-speaker-controls>
+  {% with f = speaker_controls %}
+  <div data-legend>{% include "_recording_speaker_legend.html" %}</div>
+  <div data-name-rows>{% include "_recording_speaker_names.html" %}</div>
+  <script type="application/json">{{ {
+    "speakers": f.speakers | map(attribute="key") | list,
+    "names": f.speaker_names,
+    "fallback_names": f.speaker_fallback_names,
+  } | tojson }}</script>
+  {% endwith %}
+</template>
+{% endif %}
 {% if not segments and offset == 0 %}
 <div class="empty" role="status"><strong>{{ t('No recognizable speech') }}</strong><p>{{ t('No transcript text is available. The original audio is unchanged and can still be played.') }}</p></div>
 {% endif %}

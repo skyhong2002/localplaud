@@ -1096,7 +1096,7 @@ def test_detail_page_renders(monkeypatch, tmp_path):
     assert "dialogOpener?.focus()" in r_assets
     assert "body.dialog-open { overflow: hidden; }" in r_assets
     assert 'data-close-popover aria-label="Close"' in r_assets
-    assert "const workspacePopovers=" in r_assets
+    assert ".transcript-tool,.speaker-pill,.recording-more" in r_assets
     assert "closeWorkspacePopover(open)" in r_assets
     assert ".md table { display: block; width: 100%; max-width: 100%; margin: .8em 0; border-collapse: collapse; font-size: 13px; overflow-x: auto; }" in r_assets
     # Mirrored note images must never exceed the note column or the viewport.

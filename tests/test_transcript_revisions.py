@@ -1364,6 +1364,42 @@ def test_detail_view_toggle_raw_vs_corrected(monkeypatch, tmp_path):
     assert 'class="editbtn"' not in raw_transcript  # no edits from the raw view
 
 
+def test_raw_refresh_includes_matching_speaker_controls_only_on_the_current_raw_page(
+    monkeypatch, tmp_path,
+):
+    c = _client(monkeypatch, tmp_path)
+    _seed()
+    _mute_reindex(monkeypatch)
+    assert c.post(
+        "/file/r1/transcript/segments/0",
+        data={"text": "corrected transcript", "base_revision": 0},
+        follow_redirects=False,
+    ).status_code == 303
+    assert c.post(
+        "/file/r1/speakers", data={"key": "SPEAKER_00", "name": "Named speaker"}
+    ).status_code == 200
+
+    url = "/file/r1/transcript-page"
+    raw = c.get(url, params={"source": "local", "view": "raw", "include_speakers": True})
+    assert raw.status_code == 200
+    assert raw.headers["X-Localplaud-Raw-Version"]
+    assert 'data-raw-speaker-controls' in raw.text
+    for marker in ('data-spk="SPEAKER_00"', 'data-speaker-row="SPEAKER_00"', 'Named speaker'):
+        assert marker in raw.text
+    assert 'class="editbtn"' not in raw.text
+    assert "corrected transcript" in raw.text  # the naming dialog samples canonical text
+
+    for params in (
+        {"source": "local", "view": "raw"},
+        {"source": "local", "view": "corrected", "include_speakers": True},
+        {"source": "local", "view": "corrected", "revision": 1, "include_speakers": True},
+        {"source": "imported", "view": "raw", "include_speakers": True},
+    ):
+        response = c.get(url, params=params)
+        assert response.status_code == 200
+        assert "data-raw-speaker-controls" not in response.text
+
+
 def test_reindex_file_rebuilds_chunks_from_corrected_transcript(monkeypatch, tmp_path):
     from localplaud.worker.reindex import reindex_file  # real fn, before muting
 

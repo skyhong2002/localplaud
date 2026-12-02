@@ -39,6 +39,13 @@
     view: cfg.view || 'corrected',
     speakers: new Map((cfg.speakers || []).map(item => [item.key, item.name || ''])),
   };
+  on(document, 'localplaud:raw-speakers', ({detail}) => {
+    cfg.fallback_names = detail.fallback_names;
+    state.speakers = new Map(detail.speakers.map(key => [key, detail.names[key] || '']));
+    $$('#name-speakers-backdrop .swatch[data-spk]').forEach(swatch => {
+      swatch.style.background = colorFor(swatch.dataset.spk);
+    });
+  });
   const anonymousSpeakerLabel = key => {
     const label = cfg.fallback_names?.[key] || key;
     const numbered = /^Speaker (\d+)$/.exec(label || '');
@@ -798,6 +805,8 @@
     event.preventDefault();
     const status = form.querySelector('[data-speaker-status]');
     const key = form.elements.key.value, name = form.elements.name.value.trim();
+    if (form.getAttribute('aria-busy') === 'true') return;
+    form.setAttribute('aria-busy', 'true');
     if (status) status.textContent = tr('Saving…');
     try {
       await renameSpeaker(key, name);
@@ -805,6 +814,7 @@
       form.closest('details')?.removeAttribute('open');
       toast(tr('Speaker renamed'));
     } catch (error) { if (error.name !== 'AbortError' && status) status.textContent = error.message; }
+    finally { form.removeAttribute('aria-busy'); }
   });
   on(document, 'click', async event => {
     const button = event.target.closest('[data-merge-speaker]');
@@ -812,12 +822,15 @@
     const source = button.dataset.mergeSpeaker, select = button.closest('.ws-merge')?.querySelector('[data-merge-target]');
     if (!select?.value) return;
     if (!await confirmSpeakerMerge(source, select.value, button)) return;
-    const status = button.closest('form')?.querySelector('[data-speaker-status]');
+    const form = button.closest('form');
+    const status = form.querySelector('[data-speaker-status]');
     button.disabled = true;
+    form.setAttribute('aria-busy', 'true');
     try {
       const result = await mergeSpeakers(source, select.value);
       toast(`${tr('Speakers merged')} · ${result.segments || 0}`);
     } catch (error) { if (error.name !== 'AbortError' && status) status.textContent = error.message; button.disabled = false; }
+    finally { form.removeAttribute('aria-busy'); }
   });
 
   // Recently used names: manual names from this workspace only (server-scoped),

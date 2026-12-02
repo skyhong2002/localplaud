@@ -7,18 +7,21 @@ Run from the checkout with a dependency-installed Python:
     env -i PATH="$PATH" PYTHONPATH="$repo/src:$repo" PYTHONDONTWRITEBYTECODE=1 \
         /path/to/python tests/ui/standalone_retry_browser.py "$scratch"
 
-Open the printed raw URL and run
-`await (await import('/__retry_probe.js')).before()` in DevTools. Tab from
+Open the printed raw URL at desktop and phone widths. Keep the phone tab
+open on the failed attempt while you start the retry from the desktop. In
+both tabs, run `await (await import('/__retry_probe.js')).before()` in
+DevTools. On the desktop, Tab from
 the corrected transcript link to Technical details, then Tab to Retry
 transcription and press Enter. Wait for the scratch directory's "entered"
 marker and for the retry to say "Transcription in progress". Focus the
 corrected transcript link with `(await import('/__retry_probe.js')).focus()`.
 While B is still running, open more tabs at the same URL with view=raw,
 view=corrected, and view=corrected&revision=1. Run the same before() in
-each new tab. Use both desktop and phone viewport widths. Create
-"$scratch/release" in the shell and run
+each new tab. Create "$scratch/release" in the shell and run
 `await (await import('/__retry_probe.js')).after()` in each tab.
-Close the tabs and terminate the fixture.
+In a raw tab, run `await (await import('/__retry_probe.js')).speakerControlsWork()`
+to check the in-place controls open, focus, and close. Close the tabs and
+terminate the fixture.
 """
 
 import os
@@ -104,7 +107,12 @@ def fake_asr(wav, settings):
     if model == MODEL_B:
         (root / "entered").touch()
         wait_for_file(root / "release", timeout=120)
-    return transcript(model)
+    result = transcript(model)
+    if model == MODEL_B:
+        result.has_speakers = True
+        result.segments[0].speaker = "SPEAKER_00"
+        result.segments[0].words[0].speaker = "SPEAKER_00"
+    return result
 
 
 @api.app.get("/__retry_probe.js")

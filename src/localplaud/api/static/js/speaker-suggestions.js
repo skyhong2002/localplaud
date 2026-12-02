@@ -3,7 +3,8 @@
 // user's Save goes through the normal batch naming path (workspace.js).
 (() => {
   const dialog = document.getElementById('name-speakers-backdrop');
-  const hint = document.getElementById('speaker-suggestion-hint');
+  const legend = document.getElementById('legend');
+  const suggestionHint = () => legend?.querySelector('#speaker-suggestion-hint');
   if (!dialog) return;
   const tr = window.localplaudT || window.lp?.t || (message => message);
   const form = document.getElementById('name-speakers-form');
@@ -24,6 +25,7 @@
     }
     const note = dialog.querySelector('[data-suggestion-note]');
     if (note) note.hidden = open === 0;
+    const hint = suggestionHint();
     if (hint) {
       hint.hidden = open === 0;
       const label = hint.querySelector('[data-suggestion-count]');
@@ -42,11 +44,13 @@
   });
 
   let openedFromHint = false;
-  hint?.addEventListener('click', () => {
+  legend?.addEventListener('click', event => {
+    if (!event.target.closest('#speaker-suggestion-hint')) return;
     openedFromHint = true;
     document.getElementById('menu-name-speakers')?.click();
   });
   dialog.addEventListener('close', () => {
+    const hint = suggestionHint();
     if (openedFromHint && hint && !hint.hidden) requestAnimationFrame(() => hint.focus());
     openedFromHint = false;
   });

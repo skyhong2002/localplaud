@@ -2888,6 +2888,7 @@ def recording_transcript_page(
     return_to: str | None = None,
     tab: str = "transcript",
     t: str | None = None,
+    include_speakers: bool = False,
 ):
     settings = get_settings()
     offset = max(0, offset)
@@ -2993,15 +2994,23 @@ def recording_transcript_page(
             {"key": key, "name": speaker_names.get(key) or key}
             for key in _speaker_keys_for_editing(session, row, segments)
         ]
+        local_raw_version = (
+            f"{pinned_transcript_id}:{pinned_transcript_token}"
+            if offset == 0 and pinned_transcript_id is not None
+            and source != "imported" and raw_row.source == "local"
+            else None
+        )
+        can_edit = can_edit and source != "imported" and raw_row is canonical_raw
+        speaker_controls = (
+            _recording_speaker_controls(session, row, raw_row, corrected)
+            | {"id": file_id, "can_edit": can_edit}
+            if include_speakers and local_raw_version and view == "raw"
+            and revision is None and page_transcript_id is None
+            else None
+        )
     return_to = _validated_library_return_url(return_to)
     tab = tab if tab in {"transcript", "notes", "mindmap", "ask"} else "transcript"
     playback_second = _safe_playback_second(t)
-    local_raw_version = (
-        f"{pinned_transcript_id}:{pinned_transcript_token}"
-        if offset == 0 and pinned_transcript_id is not None
-        and source != "imported" and raw_row.source == "local"
-        else None
-    )
     return templates.TemplateResponse(
         request=request,
         name="_transcript_page.html",
@@ -3025,7 +3034,8 @@ def recording_transcript_page(
             "next_offset": next_offset,
             "speaker_names": speaker_names,
             "speaker_options": speaker_options,
-            "can_edit": can_edit and source != "imported" and raw_row is canonical_raw,
+            "can_edit": can_edit,
+            "speaker_controls": speaker_controls,
             "transcript_revision": transcript_revision,
             "return_to": return_to,
             "tab": tab,
@@ -3105,6 +3115,35 @@ def _speaker_talk_stats(segments: list[dict], samples: int = 2) -> dict[str, dic
             ],
         }
     return out
+
+
+def _recording_speaker_controls(session, recording, raw, corrected) -> dict:
+    from ..voice_suggestions import automatic_names, speaker_suggestions
+
+    # The latest correction drives speaker samples even while viewing raw ASR.
+    segments = corrected.segments if corrected is not None else raw.segments if raw else []
+    names = display_names(session, recording.id)
+    labels = speaker_labels(session, recording.id)
+    fallback_names = speaker_labels(session, recording.id, anonymous=True)
+    stats = _speaker_talk_stats(segments)
+    suggestions = speaker_suggestions(session, recording.id)
+    automatic = automatic_names(session, recording.id)
+    speakers = [
+        {
+            "key": key,
+            "name": names.get(key),
+            "display_label": labels.get(key, key),
+            "automatic": automatic.get(key),
+            "suggestion": None if names.get(key) else suggestions.get(key),
+        } | stats.get(key, {"seconds": 0, "samples": []})
+        for key in _speaker_keys_for_editing(session, recording, segments)
+    ]
+    return {
+        "speakers": speakers,
+        "speaker_names": names,
+        "speaker_labels": labels,
+        "speaker_fallback_names": fallback_names,
+    }
 
 
 _NOTES_STAGE_KEYS = ("summarize", "notes", "summary")
@@ -3636,27 +3675,7 @@ def file_detail(
             if raw_row is not None and row.source == raw_row.source
         ]
         preview_revision = next((row for row in revision_rows if row.revision == revision), None)
-        # Canonical segments (latest correction wins) drive the speaker legend.
-        canonical_segments = (
-            corrected.segments
-            if corrected is not None
-            else (raw_row.segments if raw_row is not None else [])
-        )
-        speaker_names = display_names(session, r.id)
-        labels = speaker_labels(session, r.id)
-        fallback_names = speaker_labels(session, r.id, anonymous=True)
-        speaker_stats = _speaker_talk_stats(canonical_segments)
-        from ..voice_suggestions import automatic_names, speaker_suggestions
-
-        voice_suggestions = speaker_suggestions(session, r.id)
-        voice_automatic = automatic_names(session, r.id)
-        speakers = [
-            {"key": key, "name": speaker_names.get(key), "display_label": labels.get(key, key),
-             "automatic": voice_automatic.get(key),
-             "suggestion": None if speaker_names.get(key) else voice_suggestions.get(key)}
-            | speaker_stats.get(key, {"seconds": 0, "samples": []})
-            for key in _speaker_keys_for_editing(session, r, canonical_segments)
-        ]
+        speaker_controls = _recording_speaker_controls(session, r, raw_row, corrected)
         show_corrected = corrected is not None and view != "raw"
         shown_revision = preview_revision if preview_revision is not None else corrected
         if show_corrected and shown_revision is not None:
@@ -3715,10 +3734,7 @@ def file_detail(
             "transcript": transcript,
             "transcript_source": "local" if source == "local" else "canonical",
             "imported_transcript": imported_transcript,
-            "speakers": speakers,
-            "speaker_names": speaker_names,
-            "speaker_labels": labels,
-            "speaker_fallback_names": fallback_names,
+            **speaker_controls,
             "speaker_note_unresolved": any(
                 (s.template_snapshot or {}).get("speaker_bindings", {}).get("unresolved")
                 for s in r.summaries if s.source == "local"
@@ -3817,7 +3833,7 @@ def file_detail(
                 "stages": len(r.stage_runs),
             },
         }
-        f["diarization"] = _diarization_state(r.stage_runs, transcript, speakers)
+        f["diarization"] = _diarization_state(r.stage_runs, transcript, f["speakers"])
         f["notes_state"] = _notes_stage_state(r.stage_runs)
         profile_rows = list(
             session.scalars(

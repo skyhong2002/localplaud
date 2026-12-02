@@ -229,7 +229,7 @@ def test_no_hint_without_suggestions(monkeypatch, tmp_path):
     c = _client(monkeypatch, tmp_path)
     _seed()
     page = c.get("/file/r1").text
-    assert "speaker-suggestion-hint" not in page
+    assert 'id="speaker-suggestion-hint"' not in page
     assert "data-suggestion-for" not in page
 
 

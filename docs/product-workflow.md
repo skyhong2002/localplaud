@@ -446,9 +446,10 @@ The recording workspace shows the latest transcription attempt alongside any
 saved transcript. **Retry transcription** previews the resolved model and
 configured fallbacks, checks that the selection still matches at submission,
 and reruns speech recognition before resuming dependent stages. A failed attempt
-leaves the saved transcript readable. When a retry publishes new raw output,
-the open local raw view updates in place. A user viewing the corrected
-transcript or a historical revision keeps that view.
+leaves the saved transcript readable. An open retry panel also checks for
+attempts started in another tab. When a retry publishes new raw output, open
+local raw views update their segments and speaker controls in place. A user
+viewing the corrected transcript or a historical revision keeps that view.
 An accepted transcription retry stores its resolved selection in the local queue.
 The daemon retries interrupted work with that selection even if automatic
 processing of new recordings is disabled or the automatic retry budget is zero.

@@ -5,7 +5,6 @@
 {% macro privacy_badge(boundary) %}<span class="ws-privacy ws-privacy-{{ boundary.privacy if boundary else 'unknown' }}">{% if not boundary or boundary.privacy == 'unknown' %}{{ t('Provider not configured') }}{% elif boundary.privacy == 'local' %}{{ t('Local') }}{% elif boundary.privacy == 'remote' %}{{ t('Remote worker') }}{% else %}{{ t('Cloud') }}{% endif %}</span>{% endmacro %}
 {% macro privacy_note(boundary) %}{% if not boundary or boundary.privacy == 'unknown' %}{{ t('No notes provider is configured for this profile.') }}{% elif boundary.privacy == 'local' %}{{ t('Runs on this host. The transcript does not leave it.') }}{% elif boundary.privacy == 'remote' %}{{ t('Runs on your remote worker. The transcript is sent to that worker.') }}{% else %}{{ t('Runs with a cloud provider. The transcript text is sent to it.') }}{% endif %}{% endmacro %}
 {% macro lineage(label) %}{% if label and label.startswith('transcript rev ') %}{{ t('transcript rev') }} {{ label[15:] }}{% else %}{{ t(label) }}{% endif %}{% endmacro %}
-{% macro anonymous_label(value) -%}{% if value and value.startswith('Speaker ') and value[8:].isdigit() %}{{ t('Speaker {number}').replace('{number}', value[8:]) }}{% else %}{{ value }}{% endif %}{%- endmacro %}
 {# Pushed screen on phones: the workspace header replaces the shell top bar. #}
 {% block mobile_topbar %}{% endblock %}
 {% block body %}
@@ -46,7 +45,7 @@
         {% if f.origin == 'plaud' and not f.is_trash %}<button id="refresh-plaud-cloud" data-refresh-plaud-cloud type="button">{{ icon('cloud') }}{{ t('Refresh Plaud cloud artifacts') }}</button>{% endif %}
         {% if f.local_title %}<button id="clear-local-title" type="button">{{ t('Use Plaud title') }}</button>{% endif %}
         {% if f.transcript %}<button id="menu-find-transcript" type="button">{{ icon('search') }}{{ t('Find & replace') }}</button>{% endif %}
-        {% if f.speakers %}<button id="menu-name-speakers" type="button">{{ icon('waveform') }}{{ t('Name speakers') }}</button>{% endif %}
+        {% if f.speakers or f.follow_local_raw %}<button id="menu-name-speakers" type="button"{% if not f.speakers %} hidden{% endif %}>{{ icon('waveform') }}{{ t('Name speakers') }}</button>{% endif %}
         <button id="menu-edit-recording-metadata" type="button">{{ icon('folder') }}{{ t('Folder and tags') }}</button>
         {% if f.has_audio or f.audio_on_demand %}<button data-general-reprocess {% if retry.intent_id %}hidden{% endif %} hx-post="/file/{{ f.id }}/reprocess" hx-target="#reprocess-msg" hx-swap="innerHTML" hx-confirm="Resume failed or missing processing stages?">{{ icon('rotate-cw') }}{{ t('Resume processing') }}</button><button data-general-reprocess {% if retry.intent_id %}hidden{% endif %} hx-post="/file/{{ f.id }}/reprocess?force=true" hx-target="#reprocess-msg" hx-swap="innerHTML" hx-confirm="Rebuild every local artifact for this recording?">{{ icon('rotate-ccw') }}{{ t('Rebuild all') }}</button>{% endif %}
         {% if f.has_audio or f.audio_on_demand %}<button id="menu-speech-settings" type="button" data-dialog-open="speech-settings-dialog">{{ icon('waveform') }}{{ t('Speech settings') }}{% if f.speech_overrides %} <span class="chip">{{ t('Custom') }}</span>{% endif %}</button>{% endif %}
@@ -177,12 +176,9 @@
           {% if f.revisions %}<details class="transcript-tool"><summary class="icon-action icon-only" aria-label="{{ t('Revision history') }}">{{ icon('history') }}</summary><div class="transcript-popover history-popover"><button class="popover-close" type="button" data-close-popover aria-label="{{ t('Close') }}">{{ icon('x') }}</button><strong>{{ t('Revision history') }} · {{ f.revisions | length }}</strong>{% for revision in f.revisions %}<div class="revision-row"><div><a href="/file/{{ f.id }}?view=corrected&amp;revision={{ revision.revision }}&amp;tab=transcript{% if f.transcript_source == 'local' %}&amp;source=local{% endif %}&amp;return_to={{ return_to_param }}"><strong>{{ t('Revision') }} {{ revision.revision }}</strong></a>{% if revision.current %} <span class="chip on">{{ t('Current') }}</span>{% endif %}<div class="sub" style="font-size:11px">{% if revision.reason %}{% if revision.reason.kind == 'text_and_speaker' %}{{ t('Edited text and reassigned segment') }}{% elif revision.reason.kind == 'speaker_normalized' %}{{ t('Normalized speaker attribution for segment') }}{% elif revision.reason.kind == 'speaker_merge' %}{{ t('Merged speakers across segments') }}{% else %}{{ t('Reassigned segment') }}{% endif %} {{ revision.reason.segment }}{% if revision.reason.kind == 'speaker_normalized' %}: {{ revision.reason.to or t('No speaker') }}{% else %}: {{ revision.reason.from or t('No speaker') }} → {{ revision.reason.to or t('No speaker') }}{% endif %}{% else %}{{ t(revision.note) }}{% endif %} · {{ revision.created_at }}</div></div>{% if not revision.current %}<form method="post" action="/file/{{ f.id }}/transcript/revisions/{{ revision.revision }}/restore" onsubmit="return confirm({{ t('Restore this revision as a new revision? Current history will be preserved.')|tojson|forceescape }})"><input type="hidden" name="base_revision" value="{{ f.corrected_revision }}"><button class="icon-action" type="submit">{{ t('Restore') }}</button></form>{% endif %}</div>{% endfor %}</div></details>{% endif %}
         </div>
       </div>
-      {% if f.speakers %}
-      <div class="legend" id="legend" aria-label="{{ t('Speakers') }}">
-        {% for sp in f.speakers %}
-        <details class="speaker-pill"><summary><span class="swatch" data-spk="{{ sp.key }}"></span><span>{{ sp.name or anonymous_label(sp.display_label or sp.key) }}</span>{{ icon('pencil') }}</summary><form class="speaker-editor" method="post" action="/file/{{ f.id }}/speakers"><button class="popover-close" type="button" data-close-popover aria-label="{{ t('Close') }}">{{ icon('x') }}</button><input type="hidden" name="key" value="{{ sp.key }}"><input type="hidden" name="return_to" value="{{ return_to }}"><input type="hidden" name="t" value=""><label class="sub">{{ t('Speaker name') }}<input class="spk-name" type="text" name="name" value="{{ sp.name or '' }}" placeholder="{{ sp.name or anonymous_label(sp.display_label or sp.key) }}" aria-label="{{ t('Display name for') }} {{ sp.name or anonymous_label(sp.display_label or sp.key) }}"></label><button class="btn" type="submit">{{ t('Save') }}</button>{% if f.can_edit and f.speakers|length > 1 %}<div class="ws-merge"><label class="sub">{{ t('Merge into') }}<select class="search-input" data-merge-target aria-label="{{ t('Merge into') }}">{% for other in f.speakers if other.key != sp.key %}<option value="{{ other.key }}">{{ other.name or anonymous_label(other.display_label or other.key) }}</option>{% endfor %}</select></label><button class="btn sec" type="button" data-merge-speaker="{{ sp.key }}">{{ t('Merge') }}</button></div>{% endif %}<span class="sub" data-speaker-status role="status" aria-live="polite"></span></form></details>
-        {% endfor %}
-        {% set suggestion_count = f.speakers | selectattr('suggestion') | rejectattr('name') | list | length %}{% if suggestion_count %}<button type="button" class="ws-suggestion-hint" id="speaker-suggestion-hint" aria-haspopup="dialog" aria-controls="name-speakers-backdrop" data-count="{{ suggestion_count }}">{{ icon('users', 'sm') }}<span data-suggestion-count>{{ t('1 suggested name') if suggestion_count == 1 else t('{count} suggested names').replace('{count}', suggestion_count | string) }}</span></button>{% endif %}
+      {% if f.speakers or f.follow_local_raw %}
+      <div class="legend" id="legend" aria-label="{{ t('Speakers') }}"{% if not f.speakers %} hidden{% endif %}>
+        {% include "_recording_speaker_legend.html" %}
       </div>
       {% endif %}
       <div id="transcript" tabindex="-1"{% if f.follow_local_raw %} data-follow-local-raw{% endif %} hx-get="/file/{{ f.id }}/transcript-page?source={{ f.transcript_source }}&amp;view={{ 'raw' if f.transcript.kind == 'raw ASR' else 'corrected' }}{% if f.preview_revision %}&amp;revision={{ f.preview_revision }}{% endif %}&amp;return_to={{ return_to_param }}&amp;tab={{ active_tab }}{% if playback_second %}&amp;t={{ playback_second }}{% endif %}"
@@ -623,20 +619,12 @@
   </div>
   <div class="dialog-foot"><button class="btn sec" type="button" id="note-generate-cancel">{{ t('Cancel') }}</button><button class="btn" type="button" id="generate-notes" {% if not f.has_local_transcript %}disabled{% endif %}>{{ icon('sparkles') }}{{ t('Generate now') }}</button></div>
 </dialog>
-{% if f.speakers %}
+{% if f.speakers or f.follow_local_raw %}
 <dialog class="dialog sheet-on-phone dialog-lg ws-name-speakers" id="name-speakers-backdrop" aria-labelledby="name-speakers-title">
   <div class="sheet-grabber" aria-hidden="true"></div>
   <div class="dialog-head"><h2 class="dialog-title" id="name-speakers-title">{{ t('Name speakers') }}</h2><button class="icon-btn" id="name-speakers-close" type="button" data-dialog-close aria-label="{{ t('Close') }}">{{ icon('x') }}</button></div>
     <form class="dialog-body ws-name-speakers-body" id="name-speakers-form">
-      {% for sp in f.speakers | sort(attribute='seconds', reverse=true) %}
-      <div class="ws-name-row" data-speaker-row="{{ sp.key }}">
-        <div class="ws-name-head"><span class="swatch" data-spk="{{ sp.key }}"></span><input class="search-input" name="{{ sp.key }}" value="{{ sp.name or '' }}" placeholder="{{ sp.name or anonymous_label(sp.display_label or sp.key) }}" maxlength="128" autocomplete="off" aria-label="{{ t('Display name for') }} {{ sp.name or anonymous_label(sp.display_label or sp.key) }}"><span class="sub">{{ t('Total duration') }} {{ ((sp.seconds or 0) * 1000) | dur }}</span></div>
-        {% if sp.automatic and sp.name %}<div class="ws-name-automatic sub" data-automatic-for="{{ sp.key }}">{{ t('Named automatically from the voice') }}{% if sp.automatic.probability is not none %} · {{ t('{percent}% likely').replace('{percent}', (sp.automatic.probability * 100) | round | int | string) }}{% endif %} · {{ t('Edit the name to correct it') }}</div>{% endif %}
-        {% if sp.suggestion and not sp.name %}<div class="ws-name-suggestion" data-suggestion-for="{{ sp.key }}" data-suggestion-name="{{ sp.suggestion.name }}"><div class="ws-name-suggestion-text"><span>{{ t('Possibly {name}').replace('{name}', sp.suggestion.name) }} · {% if sp.suggestion.probability is defined and sp.suggestion.probability is not none %}{{ t('{percent}% likely').replace('{percent}', (sp.suggestion.probability * 100) | round | int | string) }}{% else %}{{ t('voice similarity {percent}%').replace('{percent}', (sp.suggestion.score * 100) | round | int | string) }}{% endif %}</span><span class="sub">{{ t('Below the auto-naming confidence threshold') if sp.suggestion.reason == 'below_threshold' else t('Not distinct enough from other voices to name automatically') }}</span></div><button type="button" class="btn sec btn-sm" data-use-suggestion="{{ sp.key }}" aria-label="{{ t('Use suggested name {name}').replace('{name}', sp.suggestion.name) }}">{{ t('Use') }}</button></div>{% endif %}
-        {% for clip in sp.samples %}<div class="ws-clip"><button type="button" class="ws-clip-play" data-seek="{{ clip.start }}" aria-label="{{ t('Play from') }} {{ clip.start | mmss }}">{{ icon('play') }}</button><div><span class="sub">{{ clip.start | mmss }} – {{ clip.end | mmss }}</span><p>{{ clip.text }}</p></div></div>{% endfor %}
-      </div>
-      {% endfor %}
-      {% if f.speakers | selectattr('suggestion') | list %}<p class="sub ws-hint" data-suggestion-note>{{ t('Suggestions compare voices with speakers named in other recordings. They are not confirmed identities, and nothing is applied until you save.') }}</p>{% endif %}
+      <div data-speaker-name-rows>{% include "_recording_speaker_names.html" %}</div>
       <p class="sub ws-hint">{{ t('Names update this recording’s transcript and existing generated notes immediately. No note regeneration is needed. Your edited notes are preserved.') }}</p>
       <div class="ws-dialog-actions"><span class="sub" id="name-speakers-status" role="status" aria-live="polite"></span><button class="btn sec" type="button" id="name-speakers-cancel">{{ t('Cancel') }}</button><button class="btn" type="submit">{{ t('Save') }}</button></div>
     </form>
@@ -714,11 +702,25 @@
   function closeDialog(backdrop,{restoreFocus=true}={}){if(!backdrop)return;backdrop.hidden=true;recordingShell.inert=false;dialogChromeInert.forEach((wasInert,region)=>{region.inert=wasInert;});dialogChromeInert.clear();document.body.classList.remove('dialog-open');if(activeDialog===backdrop)activeDialog=null;if(restoreFocus)dialogOpener?.focus();dialogOpener=null;}
   document.addEventListener('keydown',event=>{if(!activeDialog)return;if(event.key==='Escape'){event.preventDefault();closeDialog(activeDialog);return;}if(event.key!=='Tab')return;const items=dialogFocusables(activeDialog);if(!items.length){event.preventDefault();return;}const first=items[0],last=items.at(-1);if(event.shiftKey&&document.activeElement===first){event.preventDefault();last.focus();}else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus();}},{signal:cleanupController.signal});
   cleanupController.signal.addEventListener('abort',()=>{if(activeDialog)closeDialog(activeDialog,{restoreFocus:false});},{once:true});
-  const workspacePopovers=[...document.querySelectorAll('.transcript-tool,.speaker-pill,.recording-more')];
+  const popoverSelector = '.transcript-tool,.speaker-pill,.recording-more';
+  const workspacePopovers = () => [...document.querySelectorAll(popoverSelector)];
   function closeWorkspacePopover(details,{restoreFocus=true}={}){if(!details?.open)return;details.open=false;details.querySelector('form.speaker-editor')?.reset();if(restoreFocus)details.querySelector(':scope>summary')?.focus();}
-  workspacePopovers.forEach(details=>{details.addEventListener('toggle',()=>{if(!details.open)return;workspacePopovers.forEach(other=>{if(other!==details)closeWorkspacePopover(other,{restoreFocus:false});});const panel=details.querySelector('.transcript-popover,.speaker-editor');requestAnimationFrame(()=>{(panel?.querySelector('input:not([type="hidden"]),textarea,select,button:not([data-close-popover]),a[href]')||panel?.querySelector('[data-close-popover]'))?.focus();});});details.querySelector('[data-close-popover]')?.addEventListener('click',()=>closeWorkspacePopover(details));});
-  document.addEventListener('pointerdown',event=>{workspacePopovers.forEach(details=>{if(details.open&&!details.contains(event.target))closeWorkspacePopover(details,{restoreFocus:false});});},{signal:cleanupController.signal});
-  document.addEventListener('keydown',event=>{if(activeDialog||event.key!=='Escape')return;const open=workspacePopovers.find(details=>details.open);if(open){event.preventDefault();closeWorkspacePopover(open);}},{signal:cleanupController.signal});
+  document.addEventListener('toggle', event => {
+    const details = event.target;
+    if (!details.matches?.(popoverSelector) || !details.open) return;
+    workspacePopovers().forEach(other => { if (other !== details) closeWorkspacePopover(other, {restoreFocus:false}); });
+    const panel = details.querySelector('.transcript-popover,.speaker-editor');
+    requestAnimationFrame(() => {
+      if (!details.open) return;
+      (panel?.querySelector('input:not([type="hidden"]),textarea,select,button:not([data-close-popover]),a[href]') || panel?.querySelector('[data-close-popover]'))?.focus();
+    });
+  }, {capture:true, signal:cleanupController.signal});
+  document.addEventListener('click', event => {
+    const close = event.target.closest('[data-close-popover]');
+    if (close) closeWorkspacePopover(close.closest(popoverSelector));
+  }, {signal:cleanupController.signal});
+  document.addEventListener('pointerdown',event=>{workspacePopovers().forEach(details=>{if(details.open&&!details.contains(event.target))closeWorkspacePopover(details,{restoreFocus:false});});},{signal:cleanupController.signal});
+  document.addEventListener('keydown',event=>{if(activeDialog||event.key!=='Escape')return;const open=workspacePopovers().find(details=>details.open);if(open){event.preventDefault();closeWorkspacePopover(open);}},{signal:cleanupController.signal});
   const metadataBackdrop=document.getElementById('metadata-backdrop'),currentTagIds={{ f.tags|map(attribute='id')|list|tojson }};
   document.getElementById('edit-recording-metadata').onclick=event=>openDialog(metadataBackdrop,event.currentTarget);
   document.getElementById('menu-edit-recording-metadata')?.addEventListener('click',event=>{event.currentTarget.closest('details')?.removeAttribute('open');openDialog(metadataBackdrop,event.currentTarget);});
@@ -929,6 +931,8 @@
       feedback.classList.toggle('visually-hidden', !visual);
       if (feedback.textContent !== message) feedback.textContent = message;
     };
+    // Idle retry panels keep checking at a slower cadence so a retry started
+    // elsewhere can be observed even if it starts and finishes between checks.
     const schedule = (delay = body.dataset.active === 'true' ? 1200 : 5000) => {
       clearTimeout(timer);
       if (!signal.aborted && !pending) timer = setTimeout(() => refreshRetry(), delay);
@@ -941,7 +945,8 @@
       && new URLSearchParams(location.search).get('view') !== 'corrected';
     const canRefreshRaw = () => transcriptActive() && !activeDialog
       && !rawTranscript.querySelector('.seg.editing, .seg.saving')
-      && !recordingShell.querySelector('.ws-speaker-sheet:not([hidden])');
+      && !recordingShell.querySelector('.ws-speaker-sheet:not([hidden]), .speaker-pill[open], .speaker-editor[aria-busy="true"]')
+      && !document.querySelector('#name-speakers-backdrop:is([open], [data-busy]), #ws-merge-confirm[open]');
     const canRevealFirst = () => transcriptActive() && !activeDialog
       && !document.fullscreenElement && !document.body.classList.contains('ws-transcript-full')
       && !document.activeElement.closest('input, textarea, select, [contenteditable]')
@@ -1003,7 +1008,32 @@
       } : null;
     }, {signal});
     rawTranscript?.addEventListener('htmx:afterSwap', event => {
-      if (event.detail.xhr !== transcriptRefresh || !rawFocus) return;
+      if (event.detail.xhr !== transcriptRefresh) return;
+      const template = rawTranscript.querySelector('template[data-raw-speaker-controls]');
+      if (template) {
+        const content = template.content;
+        const legend = document.getElementById('legend');
+        const focused = legend.contains(document.activeElement) ? document.activeElement : null;
+        const speakerKey = focused?.closest('.speaker-pill')?.querySelector('.swatch').dataset.spk;
+        legend.replaceChildren(...content.querySelector('[data-legend]').childNodes);
+        document.querySelector('[data-speaker-name-rows]').replaceChildren(
+          ...content.querySelector('[data-name-rows]').childNodes
+        );
+        const speakers = JSON.parse(content.querySelector('script').textContent);
+        legend.hidden = !speakers.speakers.length;
+        const menu = document.getElementById('menu-name-speakers');
+        if (legend.hidden && menu === document.activeElement) menu.closest('details').querySelector('summary').focus();
+        menu.hidden = legend.hidden;
+        template.remove();
+        document.dispatchEvent(new CustomEvent('localplaud:raw-speakers', {detail:speakers}));
+        if (focused) {
+          const replacement = speakerKey
+            ? legend.querySelector(`.swatch[data-spk="${CSS.escape(speakerKey)}"]`)?.closest('summary')
+            : legend.querySelector('#speaker-suggestion-hint');
+          (replacement || rawTranscript).focus({preventScroll:true});
+        }
+      }
+      if (!rawFocus) return;
       const {start, end, control} = rawFocus;
       const match = [...rawTranscript.querySelectorAll('.seg')].find(
         segment => segment.dataset.start === start && segment.dataset.end === end
@@ -1027,6 +1057,7 @@
           const url = new URL(rawTranscript.getAttribute('hx-get'), location.href);
           url.searchParams.set('source', 'local');
           url.searchParams.set('tab', 'transcript');
+          url.searchParams.set('include_speakers', 'true');
           await window.htmx.ajax('GET', url.pathname + url.search, {
             source: retryPanel, target: rawTranscript, swap: 'innerHTML focus-scroll:false'
           });
@@ -1110,7 +1141,7 @@
         if (message) notice(message);
         else if (announcement !== previous || feedback.dataset.unavailable) notice(announcement || '', false);
         delete feedback.dataset.unavailable;
-        if (body.dataset.poll === 'true') schedule();
+        schedule();
         void revealTranscript();
       } catch {
         if (signal.aborted || request !== statusRequest) return;
@@ -1151,7 +1182,7 @@
         await refreshRetry(tr('Could not confirm the request. Check the latest status before trying again.'));
       }
     }, {signal});
-    if (body.dataset.poll === 'true') schedule();
+    schedule();
     void revealTranscript();
   }
   // Friendly generation progress: reuse the read-only per-recording status
@@ -1288,8 +1319,11 @@
   // the server-rendered legend swatches share the same mapping
   colorSegments(document);
   document.addEventListener('htmx:afterSwap',event=>colorSegments(event.target),{signal:cleanupController.signal});
-  document.querySelectorAll('.legend .swatch[data-spk]').forEach(sw=>{ const i=window.spkColor(sw.dataset.spk);
-    sw.style.background=`var(${vars[i]})`; });
+  const colorLegend = () => document.querySelectorAll('.legend .swatch[data-spk]').forEach(sw => {
+    sw.style.background = `var(${vars[window.spkColor(sw.dataset.spk)]})`;
+  });
+  colorLegend();
+  document.addEventListener('localplaud:raw-speakers', colorLegend, {signal:cleanupController.signal});
   // single-file Ask: suggested-question chips fill the input (grounded, non-mutating)
   document.querySelectorAll('.ask-chip').forEach(chip=>chip.onclick=()=>{
     const q=document.getElementById('ask-q'); if(!q)return; q.value=chip.dataset.q; if(q.form?.dataset.askBusy==='true'){q.focus();return;} q.form?.requestSubmit(); });
