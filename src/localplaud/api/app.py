@@ -5698,16 +5698,31 @@ def edit_transcript_segment(
             status_code=303,
         )
 
+    def conflict_response(session, code: str, message: str, *, notice: str | None = None):
+        if not wants_html:
+            return JSONResponse({"error": message, "code": code}, status_code=409)
+        locale = get_workspace_preferences(session)["locale"]
+        return templates.TemplateResponse(
+            request=request, name="segment_conflict.html", status_code=409,
+            headers={"Cache-Control": "no-store"},
+            context={
+                "locale": locale, "t": translator(locale), "message": notice or message,
+                "draft": text, "speaker": speaker,
+                "latest": _file_workspace_url(
+                    file_id, return_to, tab="transcript", view="corrected", t=playback_second,
+                ),
+            },
+        )
+
     with session_scope() as session:
         _serialize_transcript_mutation(session, file_id)
         r = session.get(PlaudFile, file_id)
         if r is None:
             return error_response("not_found", "not found", 404)
         if _recording_edit_blocked(r):
-            return error_response(
-                "recording_processing",
-                "recording is processing; try again when it finishes",
-                409,
+            return conflict_response(
+                session, "recording_processing", "recording is processing; try again when it finishes",
+                notice="Recording is processing. Wait until it finishes before editing.",
             )
         settings = get_settings()
         raw_row = _canonical_raw_row(r, settings)
@@ -5724,22 +5739,12 @@ def edit_transcript_segment(
             return error_response("no_transcript", "no transcript to edit", 400)
         current_revision = corrected.revision if corrected is not None else 0
         if base_revision != current_revision:
-            return error_response("stale_revision", "transcript changed; reload before saving", 409)
+            return conflict_response(
+                session, "stale_revision", "transcript changed; reload before saving",
+                notice="Transcript changed. Review the latest transcript before applying this draft.",
+            )
         if _stale_raw_edit(raw_row, current_revision, base_raw_version):
-            if wants_html:
-                locale = get_workspace_preferences(session)["locale"]
-                return templates.TemplateResponse(
-                    request=request, name="segment_conflict.html", status_code=409,
-                    headers={"Cache-Control": "no-store"},
-                    context={
-                        "locale": locale, "t": translator(locale), "message": _STALE_RAW_EDIT,
-                        "draft": text, "speaker": speaker,
-                        "latest": _file_workspace_url(
-                            file_id, return_to, tab="transcript", view="corrected", t=playback_second,
-                        ),
-                    },
-                )
-            return JSONResponse({"error": _STALE_RAW_EDIT, "code": "stale_raw"}, status_code=409)
+            return conflict_response(session, "stale_raw", _STALE_RAW_EDIT)
         next_revision = max((rev.revision for rev in r.transcript_revisions), default=0) + 1
         if not 0 <= idx < len(base_segments):
             return error_response("segment_not_found", "segment index out of range", 400)

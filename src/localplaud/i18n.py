@@ -773,6 +773,8 @@ _ZH_HANT_TW = {
     "Edit segment text and speaker": "編輯段落文字與講者",
     "Wait for the transcript to load before replacing.": "請等逐字稿載入後再取代。",
     "Transcript changed. Reload before saving.": "逐字稿已變更，請重新載入後再儲存。",
+    "Transcript changed. Review the latest transcript before applying this draft.": "逐字稿已變更。請先核對最新逐字稿，再套用這份草稿。",
+    "Open latest transcript": "開啟最新逐字稿",
     "The original transcript changed. Open this recording in a new tab to review it and reapply your changes.":
         "原始逐字稿已變更。請在新分頁開啟這筆錄音，核對最新逐字稿後再套用修改。",
     "Recording is processing. Wait until it finishes before editing.": "錄音正在處理中，請等待完成後再編輯。",

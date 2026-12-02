@@ -765,12 +765,12 @@ def test_native_segment_form_preserves_workspace_and_has_accessible_error_recove
         headers={"accept": "text/html"},
         follow_redirects=False,
     )
-    assert stale.status_code == 303
-    assert "segment_error=stale_revision" in stale.headers["location"]
-    recovery = c.get(stale.headers["location"])
-    assert 'role="alert"' in recovery.text
-    assert "Could not save transcript correction" in recovery.text
-    assert "Transcript changed. Reload before saving." in recovery.text
+    assert stale.status_code == 409
+    assert stale.headers["cache-control"] == "private, no-store"
+    assert "Could not save transcript correction" in stale.text
+    assert "stale correction</textarea>" in stale.text and "SPEAKER_00" in stale.text
+    assert "Open latest transcript" in stale.text
+    assert "view=corrected&amp;t=147" in stale.text and 'target="_blank"' in stale.text
 
 
 def test_postgresql_transcript_mutation_locks_recording_row_before_claim_check():
@@ -872,10 +872,11 @@ def test_segment_conflicts_have_distinct_structured_codes_and_native_processing_
         headers={"accept": "text/html"},
         follow_redirects=False,
     )
-    assert native.status_code == 303
-    assert "segment_error=recording_processing" in native.headers["location"]
-    recovery = c.get(native.headers["location"])
-    assert "Recording is processing. Wait until it finishes before editing." in recovery.text
+    assert native.status_code == 409
+    assert native.headers["cache-control"] == "private, no-store"
+    assert "Recording is processing. Wait until it finishes before editing." in native.text
+    assert "third</textarea>" in native.text
+    assert "view=corrected&amp;t=22" in native.text and 'target="_blank"' in native.text
 
 
 def test_speaker_revision_reason_is_localized_in_traditional_chinese(
@@ -1758,9 +1759,22 @@ def test_raw_edit_conflicts_after_publication_and_lease_release(monkeypatch, tmp
     saved = c.post(url, data=draft | new_base, headers={"accept": "application/json"})
     assert saved.status_code == 200
     assert saved.json()["revision"] == 2
+    if route == "transcript/segments/0":
+        stale_draft = c.post(
+            url,
+            data=old_base | {"text": "<old native draft>", "speaker": "SPEAKER_01"},
+            headers={"accept": "text/html"},
+            follow_redirects=False,
+        )
+        assert stale_draft.status_code == 409
+        assert stale_draft.headers["cache-control"] == "private, no-store"
+        assert "&lt;old native draft&gt;</textarea>" in stale_draft.text
+        assert "SPEAKER_01" in stale_draft.text and 'target="_blank"' in stale_draft.text
     with session_scope() as session:
         row = session.get(PlaudFile, "r1")
-        assert row.corrected_transcript_for_source("local").base_transcript_id == row.local_transcript.id
+        correction = row.corrected_transcript_for_source("local")
+        assert correction.base_transcript_id == row.local_transcript.id
+        assert correction.revision == 2
         assert row.local_transcript.segments[0]["text"] == "replacement team"
 
 
