@@ -1,6 +1,6 @@
 # Recording note quality
 
-The default `evidence-notes/v2` policy generates notes from the canonical local
+The `evidence-notes/v2` policy generates notes from the canonical local
 transcript. Plaud descriptions inform the selected template's format, but neither
 Plaud notes nor Plaud transcripts are normal generation inputs. The exact template
 snapshot is retained separately from our execution policy.
@@ -120,6 +120,14 @@ updates. Unmentioned facts stay byte-for-byte equivalent instead of being
 regenerated; the merged ledger must still pass quotation/coverage validation and
 source review. Repair checkpoints are compatible with previously reviewed facts
 because the source-review criteria are unchanged.
+
+The final recording title is checked against the selected template name on
+both cache reads and fresh results. When a plan proposes the template name,
+its valid fact assignments and sections are reused for a separate title
+request. Rejected title responses receive up to `note_repair_attempts`
+additional requests per invocation. Only a valid title replaces a rejected
+title checkpoint. If the title still fails validation, the stage fails and
+the existing notes remain available for the next retry.
 
 The request budget includes serialized source metadata and schemas, not just
 transcript characters. Small local-model contexts may require substantially more

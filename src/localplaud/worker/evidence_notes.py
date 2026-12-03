@@ -352,8 +352,19 @@ class _Calls:
                 self.cache_hits += 1
             self._report(phase, current, total)
 
-    def call(self, phase, prompt, system, schema, validate, *, current=1, total=1, max_tokens=3000):
-        started = time.monotonic()
+    def call(
+        self,
+        phase,
+        prompt,
+        system,
+        schema,
+        validate,
+        *,
+        current=1,
+        total=1,
+        max_tokens=3000,
+        repair_attempts=0,
+    ):
         system += "\n引用說話者或歸屬行動時保留來源完整 Speaker N 標籤，不翻譯、不重新編號、不推測人名或職稱。"
         metadata = {k: self.context[k] for k in ("recorded_at", "timezone") if k in self.context}
         if metadata:
@@ -385,25 +396,40 @@ class _Calls:
                 return value
             except (ValueError, TypeError, KeyError, LLMOutputInvalid, json.JSONDecodeError):
                 pass
-        with self._lock:
-            self.requests += 1
-            self._phase(phase)["requests"] += 1
-        raw = self.llm.complete(
-            prompt, system=system, temperature=0.1, max_tokens=max_tokens, json_schema=schema
-        )
-        with self._lock:
-            self._phase(phase)["latency_ms"] += round((time.monotonic() - started) * 1000)
-            self.input_chars += len(prompt) + len(system) + len(_json(schema))
-            self.output_chars += len(raw)
-        try:
-            parsed = json.loads(raw)
-        except (TypeError, json.JSONDecodeError):
-            _fail(phase, "回覆不是 JSON")
-        value = validate(parsed)
-        # Validators may apply a source-preserving patch. Cache the raw response
-        # so replay validates/applies it once against the same prompt's input.
-        _save_checkpoint(path, parsed)
-        return value
+        request_prompt = prompt
+        for attempt in range(repair_attempts + 1):
+            input_chars = len(request_prompt) + len(system) + len(_json(schema))
+            with self._lock:
+                self.requests += 1
+                self._phase(phase)["requests"] += 1
+            started = time.monotonic()
+            raw = self.llm.complete(
+                request_prompt, system=system, temperature=0.1,
+                max_tokens=max_tokens, json_schema=schema,
+            )
+            with self._lock:
+                self._phase(phase)["latency_ms"] += round((time.monotonic() - started) * 1000)
+                self.input_chars += input_chars
+                self.output_chars += len(raw)
+            try:
+                try:
+                    parsed = json.loads(raw)
+                except (TypeError, json.JSONDecodeError):
+                    _fail(phase, "回覆不是 JSON")
+                value = validate(parsed)
+            except LLMOutputInvalid as exc:
+                if attempt == repair_attempts:
+                    raise
+                request_prompt = f"{prompt}\n修正上一個回覆的問題：{exc}"
+                if self.budget is not None and (
+                    len(request_prompt) + len(system) + len(_json(schema)) > self.budget
+                ):
+                    raise
+                continue
+            # Cache the raw validated response under the original task key, so
+            # retries can also reuse a successful repair without another request.
+            _save_checkpoint(path, parsed)
+            return value
 
 
 def _parts(transcript, budget):
@@ -691,7 +717,11 @@ def _draft_validator(ids):
     return validate
 
 
-def _title(data):
+def _uses_template_name(title, template_name):
+    return bool(template_name and title.strip().casefold() == template_name.strip().casefold())
+
+
+def _title(data, template_name):
     from .title_policy import has_template_title_leak
 
     if (
@@ -701,6 +731,8 @@ def _title(data):
         or has_template_title_leak(data["title"])
     ):
         _fail("標題", "缺少具體錄音主題")
+    if _uses_template_name(data["title"], template_name):
+        _fail("標題", "標題只用了模板名稱")
     return data
 
 
@@ -981,7 +1013,10 @@ def generate_evidence_notes(
 
     plans = run_ordered(fact_groups, plan_group, parallelism)
     title = plans[0]["title"]
-    if len(plans) > 1:
+    template_name = str(template.get("name") or "")
+    # A single plan can still have valid headings and fact assignments when
+    # its proposed recording title is unusable. Keep the plan and repair only the title.
+    if len(plans) > 1 or _uses_template_name(title, template_name):
         from .title_policy import TITLE_INSTRUCTIONS
 
         overview = [
@@ -993,13 +1028,9 @@ def generate_evidence_notes(
             "綜合全部議題取一個錄音標題：\n" + _json(overview),
             TITLE_INSTRUCTIONS,
             TITLE_SCHEMA,
-            _title,
+            lambda data: _title(data, template_name),
+            repair_attempts=repairs,
         )["title"]
-    if (
-        template.get("name")
-        and title.strip().casefold() == str(template["name"]).strip().casefold()
-    ):
-        _fail("規劃", "標題只用了模板名稱")
     tags = {
         k: list(dict.fromkeys(v for plan in plans for v in plan["tags"][k]))
         for k in ("topics", "people", "orgs")

@@ -1202,7 +1202,7 @@ def _llm_projected_usage(
     rendered = summarize._render_transcript(transcript)
     chars = len(rendered)
     if stage == "summarize" and settings.pipeline.note_quality == "evidence":
-        # Reserve for extraction/review, outline, section drafting/review and repairs.
+        # Reserve for extraction/review, outline, section drafting/review and title repairs.
         # Actual usage returned by the evidence engine replaces this projection.
         chunk_chars = settings.pipeline.note_evidence_chunk_chars
         if settings.llm.provider in {"ollama", "localplaud-worker"}:
@@ -1213,7 +1213,7 @@ def _llm_projected_usage(
         chunks = max(1, len(_chunks(parts, chunk_chars)))
         rounds = 1 + settings.pipeline.note_repair_attempts
         sections = max(chunks, math.ceil(chars / 2000))
-        requests = (chunks + sections) * 2 * rounds + chunks
+        requests = (chunks + sections) * 2 * rounds + chunks + rounds
         return {
             "input_chars": max(chars, 1) * 12 * rounds,
             "output_tokens": requests * max(3000, min(24000, chunk_chars // 4)),

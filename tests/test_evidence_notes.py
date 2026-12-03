@@ -609,6 +609,92 @@ def many_source_transcript(count=12):
     )
 
 
+class EvidenceTitle(Fake):
+    def complete(self, prompt, **kwargs):
+        result = super().complete(prompt, **kwargs)
+        if prompt.startswith(("規劃", "綜合全部議題")):
+            value = json.loads(result)
+            value["title"] = "Evidence"
+            return json.dumps(value)
+        return result
+
+
+@pytest.mark.parametrize("source_count", [1, 36])
+def test_template_title_in_existing_checkpoint_only_regenerates_title(tmp_path, source_count):
+    transcript = many_source_transcript(source_count)
+    # Recreate the old checkpoint payload without depending on an old binary.
+    # The plan and title prompts are the same when only the display name changes.
+    previous = generate_evidence_notes(
+        transcript, settings(), EvidenceTitle(), TEMPLATE, checkpoint_dir=tmp_path
+    )
+    assert previous["title"] == "Evidence"
+    rejected_titles = [
+        path for path in tmp_path.glob("*.json")
+        if json.loads(path.read_text()) == {"title": "Evidence"}
+    ]
+    assert len(rejected_titles) == (1 if source_count == 36 else 0)
+    template = {**TEMPLATE, "name": "Evidence"}
+
+    resumed = Fake()
+    result = generate_evidence_notes(
+        transcript, settings(), resumed, template, checkpoint_dir=tmp_path
+    )
+    assert [prompt.splitlines()[0] for prompt, _ in resumed.calls] == [
+        "綜合全部議題取一個錄音標題："
+    ]
+    assert result["title"] == "事件 A 與事件 B"
+    for path in rejected_titles:
+        assert json.loads(path.read_text()) == {"title": result["title"]}
+    assert result["content_md"] == previous["content_md"]
+    assert result["template_snapshot"]["evidence"]["facts"] == (
+        previous["template_snapshot"]["evidence"]["facts"]
+    )
+    assert f"事件 {source_count - 1} 發生" in result["content_md"]
+
+    cached = Fake(fail_at=1)
+    result = generate_evidence_notes(
+        transcript, settings(), cached, template, checkpoint_dir=tmp_path
+    )
+    assert result["coverage"]["requests"] == 0
+
+
+@pytest.mark.parametrize("repairs", [0, 2])
+def test_rejected_evidence_title_respects_repair_limit_and_can_resume(tmp_path, repairs):
+    transcript = many_source_transcript(36)
+    template = {**TEMPLATE, "name": "Evidence"}
+    bad = EvidenceTitle()
+    with pytest.raises(LLMOutputInvalid, match="標題只用了模板名稱"):
+        generate_evidence_notes(
+            transcript, settings(repairs=repairs), bad, template, checkpoint_dir=tmp_path
+        )
+    title_prompts = [p for p, _ in bad.calls if p.startswith("綜合全部議題")]
+    assert len(title_prompts) == repairs + 1
+    assert all("標題只用了模板名稱" in prompt for prompt in title_prompts[1:])
+    assert not any("撰寫各 heading" in p for p, _ in bad.calls)
+
+    class NeedsFeedback(Fake):
+        def complete(self, prompt, **kwargs):
+            result = super().complete(prompt, **kwargs)
+            if prompt.startswith("綜合全部議題") and "標題只用了模板名稱" not in prompt:
+                return json.dumps({"title": "Evidence"})
+            return result
+
+    resumed = NeedsFeedback() if repairs else Fake()
+    result = generate_evidence_notes(
+        transcript, settings(repairs=repairs), resumed, template, checkpoint_dir=tmp_path
+    )
+    assert result["title"] == "事件 A 與事件 B"
+    assert result["coverage"]["phases"]["title"]["requests"] == (2 if repairs else 1)
+    for phase in ("extract", "audit", "plan"):
+        assert result["coverage"]["phases"][phase]["requests"] == 0
+        assert result["coverage"]["phases"][phase]["cache_hits"] > 0
+
+    result = generate_evidence_notes(
+        transcript, settings(repairs=repairs), Fake(fail_at=1), template, checkpoint_dir=tmp_path
+    )
+    assert result["coverage"]["requests"] == 0
+
+
 def parallel_settings(parallelism):
     return SimpleNamespace(
         pipeline=SimpleNamespace(
