@@ -1628,6 +1628,73 @@ def test_notes_retry_automatically_upgrades_raw_correction_and_preserves_on_revi
         assert r.status.value == "done"
 
 
+def test_derived_resume_keeps_named_speaker_keys_in_ai_revision(monkeypatch, tmp_path):
+    from dataclasses import asdict
+
+    from localplaud.asr.base import Word
+    from localplaud.config import get_settings
+    from localplaud.db.models import PlaudFile, Speaker, StageName, Transcript
+    from localplaud.db.session import init_db, session_scope
+    from localplaud.worker import pipeline
+    from tests.test_transcript_polish import ConcurrentPolisher, _meeting
+
+    _reset_db(monkeypatch, tmp_path)
+    init_db()
+    transcript = _meeting(count=160)
+    last = transcript.segments[-1]
+    last.words = [Word(text="銀心", start=last.start, end=last.end, speaker=last.speaker)]
+    raw_segments = [asdict(segment) for segment in transcript.segments]
+    with session_scope() as db:
+        db.add(PlaudFile(id="named-resume", origin="local", filename="fixture"))
+        db.add(
+            Transcript(
+                file_id="named-resume",
+                source="local",
+                provider="fake-asr",
+                language=transcript.language,
+                text=transcript.text,
+                segments=raw_segments,
+                has_speakers=True,
+            )
+        )
+        db.add(Speaker(file_id="named-resume", key=last.speaker, display_name="主持人"))
+
+    settings = get_settings().model_copy(deep=True)
+    settings.pipeline.polish = True
+    counts = {"asr": 0, "sum": 0, "mm": 0, "emb": 0}
+    _install_fakes(monkeypatch, counts)
+    provider = ConcurrentPolisher(stagger=False)
+    monkeypatch.setattr(pipeline.polish, "build_llm", lambda _cfg: provider)
+    monkeypatch.setattr(
+        "localplaud.worker.knowledge_index.process_file_documents", lambda *_args: 0
+    )
+    pipeline.process_derived_artifacts("named-resume", settings)
+    pipeline.process_derived_artifacts("named-resume", settings)
+
+    with session_scope() as db:
+        row = db.get(PlaudFile, "named-resume")
+        assert row.status.value == "done"
+        assert len(row.transcript_revisions) == 1
+        revision = row.corrected_transcript
+        assert revision.kind == "ai_polish"
+        assert revision.source == "local"
+        assert revision.base_transcript_id == row.local_transcript.id
+        assert len(revision.segments) == len(raw_segments)
+        assert "迎新" in revision.segments[-1]["text"]
+        assert [segment["speaker"] for segment in revision.segments] == [
+            segment["speaker"] for segment in raw_segments
+        ]
+        assert revision.segments[-1]["words"] == raw_segments[-1]["words"]
+        assert row.speakers[0].display_name == "主持人"
+        assert row.local_transcript.segments == raw_segments
+        correction = next(run for run in row.stage_runs if run.stage == StageName.correct)
+        assert correction.attempts == 1
+        assert correction.detail["reused"] is True
+    displayed, _ = pipeline._load_transcript("named-resume", settings)
+    assert displayed.segments[-1].speaker == "主持人"
+    assert counts == {"asr": 0, "sum": 1, "mm": 1, "emb": 1}
+
+
 def test_execution_only_connection_settings_do_not_invalidate_completed_stages():
     from localplaud.worker.pipeline import _profile_stage_matches
 

@@ -2262,7 +2262,8 @@ def _run_correction_stage(
     errors = []
     # Plaud-style contextual cleanup: raw ASR remains immutable while the
     # polished text becomes the canonical revision consumed by notes/index.
-    polish_input = _load_transcript(file_id, settings)
+    # Correction writes a revision, so segment and word speakers must stay stable keys.
+    polish_input = _load_transcript(file_id, settings, display_speaker_names=False)
     current_kind = None
     reusable = False
     human_owned = False
