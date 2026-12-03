@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="{{ locale }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ t('Could not save transcript correction') }}</title>
+</head>
+<body>
+  <main>
+    <h1>{{ t('Could not save transcript correction') }}</h1>
+    <p>{{ t(message) }}</p>
+    <label>{{ t('Text') }} <textarea readonly rows="6">
+{{ draft }}</textarea></label>
+    {% if speaker != '__unchanged__' %}
+    <p>{{ t('Speaker') }} · {{ t('No speaker') if speaker == '__none__' else speaker }}</p>
+    {% endif %}
+    <a href="{{ latest }}" target="_blank" rel="noopener">{{ t('Open latest transcript') }}</a>
+  </main>
+</body>
+</html>

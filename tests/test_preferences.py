@@ -105,13 +105,13 @@ def test_workspace_preferences_are_validated_persisted_and_rendered(monkeypatch,
 
 def test_daemon_processing_respects_workspace_preference(monkeypatch, tmp_path):
     client = _client(monkeypatch, tmp_path)
-    calls: list[int] = []
+    calls: list[tuple[int, bool]] = []
     reindex_calls: list[int] = []
     note_calls: list[tuple[int, bool]] = []
 
-    def fake_process_pending(_settings, *, limit):
-        calls.append(limit)
-        return 1
+    def fake_process_pending(_settings, *, limit, explicit_transcription_only=False):
+        calls.append((limit, explicit_transcription_only))
+        return 0 if explicit_transcription_only else 1
 
     monkeypatch.setattr("localplaud.worker.pipeline.process_pending", fake_process_pending)
     monkeypatch.setattr(
@@ -134,7 +134,7 @@ def test_daemon_processing_respects_workspace_preference(monkeypatch, tmp_path):
         )
         assert response.status_code == 200
         assert process_automatic_pending(get_settings()) == 0
-    assert calls == [get_settings().pipeline.files_per_cycle]
+    assert calls == [(get_settings().pipeline.files_per_cycle, mode) for mode in (False, True)]
     assert reindex_calls == [get_settings().pipeline.files_per_cycle]
     assert note_calls == [(get_settings().pipeline.files_per_cycle * 4, False)]
 

@@ -432,7 +432,7 @@ def test_daemon_owner_registration_rejects_live_owner_and_recovers_dead_owner(
     monkeypatch, tmp_path
 ):
     _reset_db(monkeypatch, tmp_path)
-    from localplaud.db.models import KeyValue
+    from localplaud.db.models import FileStatus, KeyValue, PlaudFile
     from localplaud.db.session import init_db, session_scope
     from localplaud.poller import poll as poll_module
 
@@ -441,6 +441,12 @@ def test_daemon_owner_registration_rejects_live_owner_and_recovers_dead_owner(
     first_owner, previous_owner = poll_module.register_daemon_owner()
     assert previous_owner is None
     assert len(first_owner) == 16
+    with session_scope() as session:
+        session.add(PlaudFile(
+            id="explicit-retry", status=FileStatus.processing,
+            processing_token=f"daemon:{first_owner}:synthetic",
+            processing_lease_until=datetime.now(UTC) + timedelta(hours=1),
+        ))
     with pytest.raises(RuntimeError, match="already running"):
         poll_module.register_daemon_owner()
 
@@ -454,7 +460,15 @@ def test_daemon_owner_registration_rejects_live_owner_and_recovers_dead_owner(
         value = session.get(KeyValue, "localplaud_daemon_owner_v1").value
         assert value["owner"] == second_owner
         assert value["heartbeat_at"]
-    assert poll_module.release_daemon_owner(second_owner)
+    # The replacement dies before its startup recovery runs.
+    third_owner, previous_owner = poll_module.register_daemon_owner()
+    assert previous_owner == first_owner
+    assert poll_module.reset_inflight(force=True, previous_owner=previous_owner) == 1
+    with session_scope() as session:
+        row = session.get(PlaudFile, "explicit-retry")
+        assert row.processing_token is None and row.status == FileStatus.downloaded
+        assert "recovering_owner" not in session.get(KeyValue, "localplaud_daemon_owner_v1").value
+    assert poll_module.release_daemon_owner(third_owner)
 
 
 def test_daemon_owner_detects_pid_reuse_and_graceful_release(monkeypatch, tmp_path):
@@ -484,6 +498,7 @@ def test_daemon_owner_detects_pid_reuse_and_graceful_release(monkeypatch, tmp_pa
 
     owner, previous = poll_module.register_daemon_owner()
     assert previous == "reused-pid-owner"
+    assert poll_module.reset_inflight(force=True, previous_owner=previous) == 0
     assert poll_module.current_daemon_owner() == owner
     assert poll_module.release_daemon_owner(owner) is True
     assert poll_module.current_daemon_owner() is None

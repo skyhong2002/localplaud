@@ -16,6 +16,7 @@ import re
 import shutil
 import socket
 import subprocess
+from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -25,6 +26,7 @@ import httpx
 from sqlalchemy import delete, insert, or_, select, update
 from sqlalchemy import text as sql_text
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 
 from ..config import Settings, get_settings
 from ..db.models import (
@@ -55,6 +57,7 @@ _CATALOG_SYNC_LOCK_TTL = timedelta(minutes=15)
 _DAEMON_OWNER_KEY = "localplaud_daemon_owner_v1"
 _DAEMON_HEARTBEAT_TTL = timedelta(minutes=5)
 _DAEMON_HEARTBEAT_INTERVAL_SECONDS = 30
+_STANDALONE_RETRY_RECOVERY_BATCH = 32
 _DOWNLOAD_RECOVERY_TTL = timedelta(hours=1)
 _DOWNLOAD_LEASE = timedelta(hours=1)
 # Statuses from which evicted raw audio may be fetched again without touching the
@@ -156,8 +159,8 @@ def _insert_key_if_absent(session, *, key: str, value: dict) -> bool:
     if dialect == "postgresql":
         from sqlalchemy.dialects.postgresql import insert as dialect_insert
 
-        result = session.execute(dialect_insert(KeyValue).values(**values).on_conflict_do_nothing())
-        return result.rowcount == 1
+        statement = dialect_insert(KeyValue).values(**values).on_conflict_do_nothing()
+        return session.scalar(statement.returning(KeyValue.key)) is not None
     try:
         with session.begin_nested():
             session.execute(insert(KeyValue).values(**values))
@@ -354,13 +357,119 @@ def _processing_reset_statement(
     )
 
 
+def _standalone_retry_claims(now: datetime):
+    return (
+        PlaudFile.processing_token.is_not(None),
+        PlaudFile.processing_lease_until > now,
+        PlaudFile.transcription_retry["standalone_owner"].as_string().is_not(None),
+    )
+
+
+def _release_dead_standalone_retries(
+    rows: Iterable[PlaudFile], processing_ids: list[str], non_processing_ids: list[str]
+) -> None:
+    from ..worker.claims import standalone_retry_owner_status
+
+    for row in rows:
+        if standalone_retry_owner_status(row) != "dead":
+            continue
+        if row.status == FileStatus.processing:
+            row.status = FileStatus.downloaded
+            processing_ids.append(row.id)
+        else:
+            non_processing_ids.append(row.id)
+        row.processing_token = None
+        row.processing_lease_until = None
+        row.transcription_retry = {
+            key: value for key, value in row.transcription_retry.items()
+            if key != "standalone_owner"
+        }
+
+
+def _interrupt_processing(
+    session: Session,
+    processing_ids: list[str],
+    non_processing_ids: list[str],
+    now: datetime,
+    interruption: str,
+) -> int:
+    interrupted_ids = [*processing_ids, *non_processing_ids]
+    if not interrupted_ids:
+        return 0
+    for run in session.scalars(
+        select(StageRun).where(
+            StageRun.file_id.in_(interrupted_ids),
+            StageRun.status == StageStatus.running,
+        )
+    ):
+        reindex_retry = (
+            run.file_id in non_processing_ids
+            and run.stage == StageName.index
+            and bool((run.detail or {}).get("reindex_only"))
+        )
+        run.status = StageStatus.pending if reindex_retry else StageStatus.failed
+        run.error = interruption
+        run.completed_at = None if reindex_retry else now
+        run.updated_at = now
+    session.execute(
+        update(StageAttempt)
+        .where(
+            StageAttempt.file_id.in_(interrupted_ids),
+            StageAttempt.status == StageStatus.running,
+        )
+        .values(
+            status=StageStatus.failed,
+            error=interruption,
+            completed_at=now,
+        )
+    )
+    return len(interrupted_ids)
+
+
+def recover_standalone_retries(after_id: str | None = None) -> str | None:
+    """Recover one page of current standalone claims and return the next cursor."""
+    now = datetime.now(UTC)
+    candidates = select(PlaudFile.id).where(*_standalone_retry_claims(now))
+    if after_id is not None:
+        candidates = candidates.where(PlaudFile.id > after_id)
+    with session_scope() as session:
+        ids = list(session.scalars(
+            candidates.order_by(PlaudFile.id).limit(_STANDALONE_RETRY_RECOVERY_BATCH)
+        ))
+    if not ids:
+        return None
+
+    with session_scope() as session:
+        if session.get_bind().dialect.name == "sqlite":
+            session.execute(sql_text("BEGIN IMMEDIATE"))
+        # Re-read the claim under lock. PostgreSQL can skip a busy target and
+        # revisit it on the next pass. SQLite holds its write lock before reading.
+        now = datetime.now(UTC)
+        rows = session.scalars(
+            select(PlaudFile)
+            .where(PlaudFile.id.in_(ids), *_standalone_retry_claims(now))
+            .order_by(PlaudFile.id)
+            .with_for_update(skip_locked=True)
+        )
+        processing_ids: list[str] = []
+        non_processing_ids: list[str] = []
+        _release_dead_standalone_retries(rows, processing_ids, non_processing_ids)
+        recovered = _interrupt_processing(
+            session, processing_ids, non_processing_ids, now,
+            "Standalone transcription retry interrupted; queued for retry.",
+        )
+    if recovered:
+        log.info("Recovered %d interrupted standalone transcription retry claim(s)", recovered)
+    return ids[-1] if len(ids) == _STANDALONE_RETRY_RECOVERY_BATCH else None
+
+
 def reset_inflight(*, force: bool = False, previous_owner: str | None = None) -> int:
     """Recover files stranded mid-flight by a crash/kill: ``downloading`` →
-    ``discovered`` and expired ``processing`` → ``downloaded``. A daemon startup
-    may force recovery of all in-flight rows from its previous process. Periodic
-    polls preserve live leases owned by CLI or other workers. Any affected running
-    stage and append-only attempt are closed as interrupted. Returns the number of
-    file rows reset."""
+    ``discovered`` and reclaimable ``processing`` → ``downloaded``. Besides expired
+    leases, recover claims from the previous daemon owner on startup and standalone
+    transcription retry claims whose local process is proven dead. Any affected
+    running stage and append-only attempt are closed as interrupted. Returns the
+    number of file rows reset."""
     reset = 0
     now = datetime.now(UTC)
     interruption = "Interrupted by application restart; queued for retry."
@@ -419,10 +528,8 @@ def reset_inflight(*, force: bool = False, previous_owner: str | None = None) ->
                 )
             )
         )
-        reset += len(processing_ids)
-        # Reindex-only workers deliberately retain the recording's visible status,
-        # so a non-processing row can still carry a live claim. Only clear claims
-        # whose lease is absent or expired.
+        # Apply the same expiration and daemon-owner rules to claims that
+        # retain the recording's visible status (such as reindex-only work).
         non_processing_reclaimable = or_(
             PlaudFile.processing_lease_until.is_(None),
             PlaudFile.processing_lease_until <= now,
@@ -444,35 +551,26 @@ def reset_inflight(*, force: bool = False, previous_owner: str | None = None) ->
                 .returning(PlaudFile.id)
             )
         )
-        reset += len(non_processing_ids)
-        interrupted_ids = [*processing_ids, *non_processing_ids]
-        for run in session.scalars(
-            select(StageRun).where(
-                StageRun.file_id.in_(interrupted_ids),
-                StageRun.status == StageStatus.running,
-            )
-        ):
-            reindex_retry = (
-                run.file_id in non_processing_ids
-                and run.stage == StageName.index
-                and bool((run.detail or {}).get("reindex_only"))
-            )
-            run.status = StageStatus.pending if reindex_retry else StageStatus.failed
-            run.error = interruption
-            run.completed_at = None if reindex_retry else now
-            run.updated_at = now
-        session.execute(
-            update(StageAttempt)
-            .where(
-                StageAttempt.file_id.in_(interrupted_ids),
-                StageAttempt.status == StageStatus.running,
-            )
-            .values(
-                status=StageStatus.failed,
-                error=interruption,
-                completed_at=now,
-            )
+        # Read and check the exact token, intent owner and live lease under a
+        # row lock. SQLite already holds the write lock from the updates above.
+        standalone_retries = (
+            select(PlaudFile).where(*_standalone_retry_claims(now))
+            .order_by(PlaudFile.id)
+            .with_for_update()
         )
+        _release_dead_standalone_retries(
+            session.scalars(standalone_retries), processing_ids, non_processing_ids
+        )
+        reset += _interrupt_processing(session, processing_ids, non_processing_ids, now, interruption)
+        if force and previous_owner:
+            owner_record = session.get(KeyValue, _DAEMON_OWNER_KEY)
+            if owner_record is not None and (owner_record.value or {}).get(
+                "recovering_owner"
+            ) == previous_owner:
+                owner_record.value = {
+                    key: value for key, value in owner_record.value.items()
+                    if key != "recovering_owner"
+                }
         # Older deployments could close the roll-up StageRun while leaving its
         # append-only attempt marked running. Recover those ledger orphans even
         # when the recording itself no longer carries a processing token. A
@@ -609,7 +707,11 @@ def register_daemon_owner() -> tuple[str, str | None]:
         current = row.value or {}
         if _daemon_record_is_live(current, now=now, hostname=hostname):
             raise RuntimeError("another localplaud daemon is already running")
-        previous_owner = current.get("owner") or None
+        # A replacement can die after registration but before claim recovery.
+        # No jobs start in that window, so keep the still-unrecovered owner.
+        previous_owner = current.get("recovering_owner") or current.get("owner") or None
+        if previous_owner:
+            value["recovering_owner"] = previous_owner
         row.value = value
         row.updated_at = now
     _ACTIVE_DAEMON_OWNER = owner

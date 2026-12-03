@@ -993,3 +993,257 @@ def test_summary_cost_projection_accounts_for_bounded_ollama_sections(monkeypatc
     assert autopilot['requests'] == 4  # Two 3k chunks, one reduction, one overview.
     assert autopilot['output_tokens'] >= 2 * 2400 + 800
     assert specialist['output_tokens'] >= 2 * 1200 + 3000
+
+
+@pytest.mark.parametrize(
+    "scenario", ["direct", "queued", "published", "conversion", "backoff", "stale", "historical"]
+)
+def test_workspace_retries_actual_asr_without_discarding_saved_transcript(
+    monkeypatch, tmp_path, scenario
+):
+    import importlib
+    import re
+
+    from fastapi.testclient import TestClient
+
+    from localplaud.asr.base import Segment, Transcript
+    from localplaud.db.models import (
+        ExecutionProfile,
+        PlaudFile,
+        StageAttempt,
+        StageName,
+        TranscriptRevision,
+    )
+    from localplaud.db.session import session_scope
+    from localplaud.poller.poll import reset_inflight
+    from localplaud.worker import pipeline
+
+    api = importlib.import_module("localplaud.api.app")
+    model_a, model_b = "old-model", "retry-model"
+    monkeypatch.setenv("LOCALPLAUD_ASR__MLX_WHISPER__MODEL", model_a)
+    settings = _reset(monkeypatch, tmp_path, asr_provider="mlx-whisper")
+    audio = tmp_path / "synthetic.wav"
+    audio.write_bytes(b"RIFF")
+    file_id = "workspace-retry"
+    path = f"/file/{file_id}"
+    retry_path = f"{path}/transcription-retry"
+    client = TestClient(api.app)
+    calls = []
+
+    def fake_asr(_wav, settings):
+        model = settings.asr.mlx_whisper.model
+        calls.append(model)
+        if len(calls) == 1:
+            page = client.get(f"{path}?tab=transcript").text
+            assert "data-generation-progress" in page
+            assert "data-transcription-retry " not in page
+            assert not client.get(f"/api/imports/plaud/files/{file_id}/audio/status").json()[
+                "has_local_transcript"
+            ]
+        if len(calls) >= 2:
+            body = client.get(retry_path).text
+            assert "Transcription in progress" in body and model_b in body
+            assert "Open saved raw transcript" in body
+            assert "Open corrected transcript" in body
+            assert "Retry transcription" not in body
+            assert f"raw from {model_a}" in client.get(
+                f"{path}/transcript-page?source=local&view=raw"
+            ).text
+        if len(calls) == 2:
+            raise RuntimeError("synthetic worker disconnected")
+        return Transcript(
+            segments=[Segment(start=0, end=1, text=f"raw from {model}")],
+            provider="mlx-whisper",
+            model=model,
+        )
+
+    monkeypatch.setattr(pipeline.transcribe, "run_asr", fake_asr)
+    with session_scope() as session:
+        session.add(PlaudFile(
+            id=file_id, filename="Synthetic", generated_title="Synthetic", audio_path=str(audio)
+        ))
+    pipeline.process_file(file_id, settings)
+    assert client.get(f"/api/imports/plaud/files/{file_id}/audio/status").json()[
+        "has_local_transcript"
+    ]
+    with session_scope() as session:
+        raw = session.get(PlaudFile, file_id).local_transcript
+        session.add(TranscriptRevision(
+            file_id=file_id, base_transcript_id=raw.id, revision=1, kind="user_edit",
+            text="Saved human correction",
+            segments=[{"start": 0, "end": 1, "text": "Saved human correction"}],
+        ))
+    with pytest.raises(RuntimeError, match="synthetic worker disconnected"):
+        # The second invocation fails under a different resolved model.
+        with session_scope() as session:
+            profile = session.scalar(select(ExecutionProfile).where(ExecutionProfile.is_system_default))
+            stage = next(item for item in profile.stage_selections if item.stage == "transcribe")
+            stage.model_entry.model_key = model_b
+        pipeline.process_file(file_id, settings, force=True)
+    pipeline.process_file(file_id, settings)  # A general Resume reuses the saved result.
+    if scenario in {"queued", "published", "conversion"}:
+        settings.pipeline.retry_max_attempts = 0
+        settings.pipeline.retry_exhausted_interval_seconds = 0
+
+    page = client.get(f"{path}?tab=transcript").text
+    assert "Transcription failed" in page
+    assert "Saved human correction" in client.get(f"{path}/transcript-page").text
+    assert model_a in page and model_b in page
+    assert f"raw from {model_a}" in client.get(f"{path}/transcript-page?source=local&view=raw").text
+    selection = re.search(r'name="selection" value="([a-f0-9]+)"', page)[1]
+
+    class DeferredWorker:
+        def __init__(self, *, target, args, kwargs, daemon):
+            self.work = (target, args, kwargs)
+
+        def start(self):
+            started.append(self.work)
+
+    started = []
+    monkeypatch.setattr(api, "tracked_thread", DeferredWorker)
+    monkeypatch.setattr("localplaud.poller.poll.current_daemon_owner", lambda: "retry-owner")
+    if scenario == "historical":
+        from localplaud.db.models import StageStatus
+
+        with session_scope() as session:
+            legacy = session.scalar(select(StageAttempt).where(
+                StageAttempt.file_id == file_id, StageAttempt.stage == StageName.transcribe,
+                StageAttempt.attempt == 2,
+            ))
+            legacy.status = StageStatus.running
+            legacy.model = "historical-model"
+        assert "Transcription interrupted" in client.get(retry_path).text
+    assert client.post(retry_path, data={"selection": "stale"}).status_code == 409
+    assert not started
+    assert client.post(retry_path, data={"selection": selection}).status_code == 202
+    assert client.post(retry_path, data={"selection": selection}).status_code == 409
+    assert len(started) == 1
+    during = client.get(retry_path).text
+    assert 'data-active="true"' in during and "Retry transcription" not in during
+    assert "Transcription completed" not in during
+    assert "Transcription retry queued" in during and model_b in during
+    assert "historical-model" not in during
+    if scenario == "historical":
+        # An older standalone lease can match an attempt but lack process
+        # identity. It must neither be reclaimed nor be described as live.
+        import hashlib
+        from uuid import uuid4
+
+        with session_scope() as session:
+            recording = session.get(PlaudFile, file_id)
+            claim = recording.processing_token
+            intent = recording.transcription_retry
+            old_token = uuid4().hex
+            recording.processing_token = old_token
+            recording.transcription_retry = {
+                **intent, "attempt": 2, "attempt_claim": hashlib.sha256(old_token.encode()).hexdigest(),
+            }
+        unverified = client.get(retry_path).text
+        assert "Worker status unverified" in unverified
+        assert 'data-active="false"' in unverified and 'data-poll="true"' in unverified
+        assert "Resume accepted retry" not in unverified and "Transcription in progress" not in unverified
+        with session_scope() as session:
+            recording = session.get(PlaudFile, file_id)
+            recording.processing_token = claim
+            recording.transcription_retry = intent
+    target, args, kwargs = started[0]
+    if scenario in {"conversion", "backoff"}:
+        def unavailable(*args, **kwargs):
+            raise RuntimeError("Synthetic converter unavailable")
+
+        with monkeypatch.context() as convert_patch:
+            convert_patch.setattr(pipeline.convert, "to_wav", unavailable)
+            convert_patch.setattr(settings.pipeline, "convert", True)
+            with pytest.raises(RuntimeError, match="Synthetic converter unavailable"):
+                target(*args, **kwargs)
+        failed = client.get(retry_path).text
+        assert "Synthetic converter unavailable" in failed
+        assert "Open saved raw transcript" in failed and "Open corrected transcript" in failed
+        assert pipeline.process_pending(settings, explicit_transcription_only=True) == 0
+        if scenario == "backoff":
+            from datetime import UTC, datetime, timedelta
+
+            assert "Preparation failed. Another attempt is scheduled." in failed
+            assert 'data-active="false"' in failed and 'data-poll="true"' in failed
+            assert "Retry transcription" not in failed
+            with session_scope() as session:
+                recording = session.get(PlaudFile, file_id)
+                assert recording.pipeline_retry_count == 1
+                assert recording.pipeline_next_retry_at is not None
+                recording.pipeline_next_retry_at = datetime.now(UTC) - timedelta(seconds=1)
+            assert pipeline.process_pending(settings, explicit_transcription_only=True) == 1
+        else:
+            assert "Retry stopped before speech recognition" in failed
+            assert 'data-active="false"' in failed and "Start new transcription retry" in failed
+            with session_scope() as session:
+                recording = session.get(PlaudFile, file_id)
+                retry_id = recording.transcription_retry["id"]
+                profile = session.scalar(select(ExecutionProfile).where(ExecutionProfile.is_system_default))
+                stage = next(item for item in profile.stage_selections if item.stage == "transcribe")
+                stage.model_entry.model_key = "current-model"
+            page = client.get(f"{path}?tab=transcript").text
+            assert "Resume with the active AI profile" not in page
+            assert f"Continue with the accepted model</strong> mlx-whisper · {model_b}" in page
+            assert "Retry with</strong> mlx-whisper · current-model" in page
+            assert client.post(f"{path}/reprocess?retry_id=incorrect").status_code == 409
+            assert len(started) == 1
+            assert "Synthetic converter unavailable" in client.get(retry_path).text
+            assert client.post(f"{path}/reprocess?retry_id={retry_id}").is_success
+            target, args, kwargs = started[-1]
+
+    if scenario == "published":
+        class Shutdown(BaseException):
+            pass
+
+        def before_followup(*args, **kwargs):
+            raise Shutdown()
+
+        with monkeypatch.context() as restart_patch:
+            restart_patch.setattr(pipeline, "_ensure_generated_title", before_followup)
+            with pytest.raises(Shutdown):
+                target(*args, **kwargs)
+        with session_scope() as session:
+            recording = session.get(PlaudFile, file_id)
+            assert recording.transcription_retry["asr_published"]
+            assert recording.local_transcript.model == model_b
+        assert "Transcription completed" in client.get(retry_path).text
+
+    if scenario in {"queued", "published"}:
+        assert reset_inflight(force=True, previous_owner="retry-owner") == 1
+        if scenario == "queued":
+            assert "Transcription retry queued" in client.get(retry_path).text
+        with session_scope() as session:
+            profile = session.scalar(select(ExecutionProfile).where(ExecutionProfile.is_system_default))
+            stage = next(item for item in profile.stage_selections if item.stage == "transcribe")
+            stage.model_entry.model_key = "different-active-model"
+        settings.pipeline.auto_process_untranscribed_only = True
+        settings.pipeline.untranscribed_only_retry_hours = 0
+        assert pipeline.process_pending(settings, explicit_transcription_only=True) == 1
+    elif scenario != "backoff":
+        with session_scope() as session:
+            accepted_id = session.get(PlaudFile, file_id).transcription_retry["id"]
+        target(*args, **kwargs)
+        if scenario == "stale":
+            with pytest.raises(pipeline.PipelineAlreadyRunning, match="retry .* changed"):
+                pipeline.process_file(file_id, settings, expected_retry_id=accepted_id)
+    assert calls == [model_a, model_b, model_b]
+
+    attempts = select(StageAttempt).where(
+        StageAttempt.file_id == file_id, StageAttempt.stage == StageName.transcribe
+    ).order_by(StageAttempt.attempt)
+    with session_scope() as session:
+        assert [(row.model, row.status.value) for row in session.scalars(attempts)] == [
+            (model_a, "completed"),
+            (("historical-model", "running") if scenario == "historical" else (model_b, "failed")),
+            (model_b, "completed"),
+        ]
+        recording = session.get(PlaudFile, file_id)
+        assert recording.local_transcript.model == model_b
+        assert recording.status.value == "done"
+        assert recording.transcription_retry is None
+        assert audio.read_bytes() == b"RIFF"
+    final = client.get(retry_path).text
+    assert "Transcription completed" in final and model_b in final
+    assert "Open latest raw transcript" in final
+    assert "Saved human correction" in client.get(f"{path}/transcript-page?source=local&view=corrected").text
+    assert f"raw from {model_b}" in client.get(f"{path}/transcript-page?source=local&view=raw").text

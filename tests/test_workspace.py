@@ -9,6 +9,7 @@ from pathlib import Path
 from sqlalchemy import select
 
 from localplaud.api.static_assets import static_url
+from tests.workspace import raw_edit_base
 
 STATIC = Path(__file__).parents[1] / "src/localplaud/api/static"
 
@@ -131,7 +132,7 @@ def test_word_spans_render_only_when_they_rebuild_the_text(monkeypatch, tmp_path
     # Whitespace-free word tokens are joined with single spaces when that is lossless.
     assert '<span class="w" data-s="4.5" data-e="5.0"> you</span>' in page
     # A corrected paragraph has no timed words any more and renders plain text.
-    c.post("/file/r1/transcript/segments/0", data={"text": "hello, team!", "base_revision": 0},
+    c.post("/file/r1/transcript/segments/0", data={"text": "hello, team!", **raw_edit_base(c)},
            headers={"accept": "application/json"})
     corrected = c.get("/file/r1/transcript-page?view=corrected").text
     first = corrected.split('data-idx="1"', 1)[0]
@@ -186,7 +187,7 @@ def test_merge_speakers_creates_reversible_revision_and_keeps_raw(monkeypatch, t
     c.post("/file/r1/speakers", data={"key": "SPEAKER_02", "name": "Carol"},
            headers={"accept": "application/json"})
     merged = c.post("/file/r1/speakers/merge",
-                    data={"source": "SPEAKER_01", "target": "SPEAKER_00", "base_revision": 0})
+                    data={"source": "SPEAKER_01", "target": "SPEAKER_00", **raw_edit_base(c)})
     assert merged.status_code == 200
     assert merged.json() == {"changed": True, "revision": 1, "segments": 2, "target": "SPEAKER_00"}
     with session_scope() as s:

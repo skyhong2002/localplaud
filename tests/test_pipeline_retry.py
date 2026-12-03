@@ -376,6 +376,7 @@ def test_processing_claim_migration_is_idempotent(tmp_path):
     assert set(migrate_processing_claim_schema(engine)) == {
         "plaud_files.processing_token",
         "plaud_files.processing_lease_until",
+        "plaud_files.transcription_retry",
         "plaud_files.download_token",
         "plaud_files.download_lease_until",
     }
@@ -384,6 +385,7 @@ def test_processing_claim_migration_is_idempotent(tmp_path):
     assert {
         "processing_token",
         "processing_lease_until",
+        "transcription_retry",
         "download_token",
         "download_lease_until",
     } <= columns

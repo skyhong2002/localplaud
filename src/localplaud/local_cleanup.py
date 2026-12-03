@@ -321,6 +321,7 @@ def delete_local_processing_many(file_ids: list[str]) -> dict:
                 row.pipeline_retry_count = 0
                 row.pipeline_next_retry_at = None
                 row.pipeline_last_failure_at = None
+                row.transcription_retry = None
                 has_audio = bool(row.audio_path and Path(row.audio_path).exists())
                 row.status = FileStatus.downloaded if has_audio else FileStatus.metadata_only
                 statuses[row.id] = row.status.value

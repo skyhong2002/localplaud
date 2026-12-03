@@ -442,16 +442,42 @@ default daily) rather than stopping. Newly downloaded recordings remain ahead of
 retries in each bounded daemon batch; the recording UI shows the next retry, and an
 explicit Resume bypasses the delay and resets the consecutive-failure budget.
 
+The recording workspace shows the latest transcription attempt alongside any
+saved transcript. **Retry transcription** previews the resolved model and
+configured fallbacks, checks that the selection still matches at submission,
+and reruns speech recognition before resuming dependent stages. A failed attempt
+leaves the saved transcript readable. An open retry panel also checks for
+attempts started in another tab. When a retry publishes new raw output, open
+local raw views update their segments and speaker controls in place. A user
+viewing the corrected transcript or a historical revision keeps that view.
+An accepted transcription retry stores its resolved selection in the local queue.
+The daemon retries interrupted work with that selection even if automatic
+processing of new recordings is disabled or the automatic retry budget is zero.
+A successful speech attempt commits the new raw result, attempt outcome, and a
+resume checkpoint together. If interrupted after publication, the daemon resumes
+dependent processing from the saved result without repeating speech recognition.
+If preparation fails and no automatic retry is scheduled, the workspace shows
+the error, the model saved with the accepted retry, and a separate action to
+start a new retry with today's selection. Once a first transcript is available,
+an open Transcript tab loads it and preserves focus on surviving controls.
+
 Runtime admission (2026-10-18): recording processing claims share the host's
 `pipeline.concurrency` limit across workspaces, daemon slots, CLI work, and manual
 Reprocess/Generate notes. Admission is atomic in the database. A manual request
 when full returns HTTP 409 with a retry message before changing stage artifacts;
 it is not accepted into a waiting queue. Accepted requests retain their existing
 force/profile options and stage scope. Daemon-owner recovery and expired-lease
-recovery release abandoned slots; standalone claims retain the existing 24-hour
-lease. A crashed standalone claimant can occupy shared capacity until that lease
-expires. Rejected requests must be retried by the user.
-Admission persists the claim, not a durable request payload: a crash before stage
+recovery release abandoned slots. For accepted standalone transcription retries,
+a managed worker can reclaim the current claim before the 24-hour lease expires
+when it can verify that the owning process was local and has exited. Recovery
+also runs while the managed worker is already active with Plaud sync disabled. Other
+standalone claims, or claims whose owner cannot be verified, retain their
+existing lease. Rejected requests must be retried by the user.
+After a restart, the Web-only `serve` command leaves saved recording retries for
+a managed worker (`localplaud run`). The recording workspace shows when a retry
+or its remaining stages are waiting for that worker. The remote worker API uses
+its own job queue.
+Other manual processing actions persist their claim. A crash before their stage
 setup may require resubmitting the original force/profile choice.
 
 Operator maintenance (opt-in): a private durable local request pauses new managed

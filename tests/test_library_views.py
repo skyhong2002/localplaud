@@ -654,9 +654,10 @@ def test_library_paginates_without_truncating_ask_scope(monkeypatch, tmp_path):
 
     detail = c.get("/file/a", params={"return_to": "/?page=1", "tab": "mindmap"})
     assert detail.status_code == 200
-    assert detail.text.count('data-recording-id="') == 101
-    assert 'data-recording-id="a"' in detail.text
-    assert "Selected recording" in detail.text
+    filelist = detail.text.split('id="recording-file-list"', 1)[1].split("</nav>", 1)[0]
+    assert filelist.count('data-recording-id="') == 101
+    assert 'data-recording-id="a"' in filelist
+    assert "Selected recording" in filelist
     assert 'class="card on pinned-recording"' in detail.text
     assert 'aria-label="Recording list pages"' in detail.text
     assert '<span class="fl-page-label">1 / 2</span>' in detail.text

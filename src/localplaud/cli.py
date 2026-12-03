@@ -395,9 +395,11 @@ def _process_workspace_pending(settings, *, daemon_owner: str | None = None) -> 
 
     with session_scope() as session:
         enabled = get_workspace_preferences(session)["auto_process_new_recordings"]
-    if not enabled:
-        return 0
     with processing_owner(daemon_owner):
+        if not enabled:
+            return process_pending(
+                settings, limit=settings.pipeline.files_per_cycle, explicit_transcription_only=True
+            )
         count = process_pending(settings, limit=settings.pipeline.files_per_cycle)
         if settings.pipeline.auto_process_untranscribed_only:
             # Speaker matching can invalidate a new recording after its main

@@ -1,0 +1,1 @@
+{% macro anonymous_label(value) -%}{% if value and value.startswith('Speaker ') and value[8:].isdigit() %}{{ t('Speaker {number}').replace('{number}', value[8:]) }}{% else %}{{ value }}{% endif %}{%- endmacro %}

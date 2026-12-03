@@ -1,0 +1,80 @@
+<div data-retry-body data-file-status="{{ retry.file_status or '' }}" data-file-status-label="{{ t(retry.file_status_label) if retry.file_status_label else '' }}" data-needs-attention="{{ 'true' if retry.file_needs_attention else 'false' }}" data-retry-scheduled="{{ 'true' if retry.retry_scheduled else 'false' }}" data-raw-version="{{ retry.published_raw_version or '' }}" data-active="{{ 'true' if retry.active else 'false' }}" data-poll="{{ 'true' if retry.poll else 'false' }}" data-has-intent="{{ 'true' if retry.intent_id else 'false' }}" data-has-transcript="{{ 'true' if retry.has_transcript else 'false' }}">
+  {% if retry %}
+  <div class="transcription-retry-result" data-retry-announcement>
+    {% if retry.status == 'completed' %}{{ t('Transcription completed') }}
+    {% elif retry.status == 'running' %}{{ t('Transcription in progress') }}
+    {% elif retry.status == 'unverified' %}{{ t('Worker status unverified') }}
+    {% elif retry.status == 'queued' %}{{ t('Transcription retry queued') }}
+    {% elif retry.status == 'interrupted' %}{{ t('Transcription interrupted') }}
+    {% elif retry.status == 'retry_failed' %}{{ t('Retry stopped before speech recognition') }}
+    {% else %}{{ t('Transcription failed') }}{% endif %}
+    {% if retry.number %} · {{ t('Attempt') }} {{ retry.number }}{% endif %}
+    {% if retry.status == 'completed' %}
+    · {% if retry.saved_model %}{{ [retry.saved_provider, retry.saved_model] | select | join(' · ') }}{% else %}{{ t('Result model not reported') }}{% endif %}
+    {% elif retry.provider or retry.model %} · {{ [retry.provider, retry.model] | select | join(' · ') }}{% endif %}
+    {% if retry.fallback %} · {{ t('fallback') }} {{ retry.fallback }}{% endif %}
+    {% if retry.waiting %}
+      <p class="sub">{{ t('Remaining stages are waiting for a worker.') if retry.published else t('The accepted retry is waiting for a worker.') }}</p>
+    {% elif retry.published and retry.intent_id and not retry.active and not retry.unverified_lease %}
+      <p class="sub">{{ t('Remaining processing is paused.') }}</p>
+    {% endif %}
+  </div>
+  {% if retry.active and retry.status not in ('queued', 'running') %}<p class="sub">{{ t('Recording processing is active.') }}</p>{% endif %}
+  {% if retry.has_transcript %}
+  {% if retry.status != 'completed' %}<p class="sub">
+    {% if retry.saved_model or retry.saved_provider %}{{ t('Saved raw transcript') }} · {{ [retry.saved_provider, retry.saved_model] | select | join(' · ') }}
+    {% else %}{{ t('Your saved transcript is still available.') }}{% endif %}
+  </p>{% endif %}
+  <div class="transcription-retry-links">
+    <a id="retry-open-raw" href="/file/{{ file_id }}?tab=transcript&amp;source=local&amp;view=raw&amp;return_to={{ return_to_param }}#transcript">{{ t('Open latest raw transcript') if retry.status == 'completed' else t('Open saved raw transcript') }}</a>
+    {% if retry.has_corrections %}<a id="retry-open-corrected" href="/file/{{ file_id }}?tab=transcript&amp;source=local&amp;view=corrected&amp;return_to={{ return_to_param }}#transcript">{{ t('Open corrected transcript') }}</a>{% endif %}
+  </div>
+  {% endif %}
+  {% if retry.status == 'queued' and retry.pipeline_error and not retry.problem %}
+  <p class="sub">{% if retry.speech_failed %}{{ t('The accepted retry is saved.') }}{% elif retry.retry_scheduled %}{{ t('Preparation failed. Another attempt is scheduled.') }}{% else %}{{ t('Preparation failed. The accepted retry is saved.') }}{% endif %}</p>
+  {% elif retry.failed and not retry.waiting and retry.pipeline_error %}
+  <p class="sub">{{ t('The retry could not finish. Review the details and try again.') }}</p>
+  {% endif %}
+  {% if retry.pipeline_error and retry.status == 'completed' %}<p class="sub">{{ t('Other processing needs attention.') }}</p>{% endif %}
+  {% if retry.error or retry.pipeline_error %}
+  <details class="technical-error" data-retry-details>
+    <summary id="retry-technical-details">{{ t('Technical details') }}</summary>
+    {% if retry.error %}<div>{{ retry.error }}</div>{% endif %}
+    {% if retry.pipeline_error %}<div>{{ retry.pipeline_error }}</div>{% endif %}
+  </details>
+  {% endif %}
+  {% if retry.problem %}<p class="sub">{{ t(retry.problem) }}</p>{% endif %}
+  {% if retry.recovering %}<p class="sub">{{ t('The previous worker stopped. The managed service needs to recover its lease before processing can continue.') }}</p>{% endif %}
+  {% if retry.uncleared_lease %}<p class="sub">{{ t('The previous lease is still recorded. The managed service must clear it before processing can continue.') }}</p>{% endif %}
+  {% if retry.unverified_lease %}<p class="sub">{{ t('If processing has stopped, ask your administrator to check the worker. An unverified lease may need to expire before another worker can continue.') }}</p>{% endif %}
+  {% if retry.managed_help %}
+  <details data-retry-details>
+    <summary id="retry-managed-help">{{ t('How to start the managed service') }}</summary>
+    {% set before, after = t('If you manage this installation, stop the Web-only service and run {command} with the same configuration and database. Otherwise, ask your administrator to do this.').split('{command}') %}
+    <p class="sub">{{ before }}<code>localplaud run</code>{{ after }}</p>
+  </details>
+  {% endif %}
+  {% if retry.resume_allowed %}
+  <form class="transcription-retry-form" method="post" action="/file/{{ file_id }}/reprocess?retry_id={{ retry.intent_id }}" data-retry-form data-retry-resume>
+    <p id="transcription-resume-selection">
+      {% if retry.resume_speech %}
+        <strong>{{ t('Continue with the accepted model') }}</strong> {{ [retry.resume_speech.provider_type or retry.resume_speech.connection, retry.resume_speech.model] | select | join(' · ') }}
+      {% else %}{{ t('Continue processing the saved transcript.') }}{% endif %}
+    </p>
+    <button id="retry-resume" type="submit" class="btn sec" aria-describedby="transcription-resume-selection">{{ t('Resume accepted retry') if retry.resume_speech else t('Resume remaining stages') }}</button>
+  </form>
+  {% endif %}
+  {% if retry.token %}
+  <form class="transcription-retry-form" method="post" action="/file/{{ file_id }}/transcription-retry" data-retry-form>
+    <input type="hidden" name="selection" value="{{ retry.token }}">
+    <div id="transcription-retry-selection">
+      <p><strong>{{ t('Retry with') }}</strong> {{ [retry.selection.provider_type or retry.selection.connection, retry.selection.model] | select | join(' · ') }}</p>
+      {% if retry.fallbacks %}<p class="sub">{{ t('Configured fallbacks') }} · {% for fallback in retry.fallbacks %}{{ [fallback.provider_type or fallback.connection, fallback.model] | select | join(' · ') }}{{ ', ' if not loop.last }}{% endfor %}</p>{% endif %}
+      {% if retry.selection.data_egress or retry.fallbacks | selectattr('data_egress') | list %}<p class="sub">{{ t('This profile can send audio outside this host during transcription.') }}</p>{% endif %}
+      <p class="sub">{{ t('Runs speech recognition again, then resumes dependent processing. Saved corrections are kept.') }}</p>
+    </div>
+    <button id="retry-start" type="submit" class="btn" aria-describedby="transcription-retry-selection">{{ t('Start new transcription retry') if retry.intent_id else t('Retry transcription') }}</button>
+  </form>
+  {% endif %}
+  {% endif %}
+</div>

@@ -5,12 +5,13 @@
 {% macro privacy_badge(boundary) %}<span class="ws-privacy ws-privacy-{{ boundary.privacy if boundary else 'unknown' }}">{% if not boundary or boundary.privacy == 'unknown' %}{{ t('Provider not configured') }}{% elif boundary.privacy == 'local' %}{{ t('Local') }}{% elif boundary.privacy == 'remote' %}{{ t('Remote worker') }}{% else %}{{ t('Cloud') }}{% endif %}</span>{% endmacro %}
 {% macro privacy_note(boundary) %}{% if not boundary or boundary.privacy == 'unknown' %}{{ t('No notes provider is configured for this profile.') }}{% elif boundary.privacy == 'local' %}{{ t('Runs on this host. The transcript does not leave it.') }}{% elif boundary.privacy == 'remote' %}{{ t('Runs on your remote worker. The transcript is sent to that worker.') }}{% else %}{{ t('Runs with a cloud provider. The transcript text is sent to it.') }}{% endif %}{% endmacro %}
 {% macro lineage(label) %}{% if label and label.startswith('transcript rev ') %}{{ t('transcript rev') }} {{ label[15:] }}{% else %}{{ t(label) }}{% endif %}{% endmacro %}
-{% macro anonymous_label(value) -%}{% if value and value.startswith('Speaker ') and value[8:].isdigit() %}{{ t('Speaker {number}').replace('{number}', value[8:]) }}{% else %}{{ value }}{% endif %}{%- endmacro %}
 {# Pushed screen on phones: the workspace header replaces the shell top bar. #}
 {% block mobile_topbar %}{% endblock %}
 {% block body %}
 {% set mindmaps = f.summaries | selectattr('template', 'equalto', 'mind_map') | list %}
 {% set notes = f.summaries | rejectattr('template', 'equalto', 'mind_map') | list %}
+{% set retry = f.transcription_retry %}
+{% set file_status = retry.file_status or f.status %}
 {# One shared active target keeps the highlighted tab and the initially
    visible panel in lockstep even if either list's ordering changes. #}
 {% set active_note_target = (('saved-' ~ f.selected_note_id) if f.selected_note_id else (('sum-' ~ notes[0].id) if notes else (('saved-' ~ f.user_notes[0].id) if f.user_notes else none))) %}
@@ -44,9 +45,9 @@
         {% if f.origin == 'plaud' and not f.is_trash %}<button id="refresh-plaud-cloud" data-refresh-plaud-cloud type="button">{{ icon('cloud') }}{{ t('Refresh Plaud cloud artifacts') }}</button>{% endif %}
         {% if f.local_title %}<button id="clear-local-title" type="button">{{ t('Use Plaud title') }}</button>{% endif %}
         {% if f.transcript %}<button id="menu-find-transcript" type="button">{{ icon('search') }}{{ t('Find & replace') }}</button>{% endif %}
-        {% if f.speakers %}<button id="menu-name-speakers" type="button">{{ icon('waveform') }}{{ t('Name speakers') }}</button>{% endif %}
+        {% if f.speakers or f.follow_local_raw %}<button id="menu-name-speakers" type="button"{% if not f.speakers %} hidden{% endif %}>{{ icon('waveform') }}{{ t('Name speakers') }}</button>{% endif %}
         <button id="menu-edit-recording-metadata" type="button">{{ icon('folder') }}{{ t('Folder and tags') }}</button>
-        {% if f.has_audio or f.audio_on_demand %}<button hx-post="/file/{{ f.id }}/reprocess" hx-target="#reprocess-msg" hx-swap="innerHTML" hx-confirm="Resume failed or missing processing stages?">{{ icon('rotate-cw') }}{{ t('Resume processing') }}</button><button hx-post="/file/{{ f.id }}/reprocess?force=true" hx-target="#reprocess-msg" hx-swap="innerHTML" hx-confirm="Rebuild every local artifact for this recording?">{{ icon('rotate-ccw') }}{{ t('Rebuild all') }}</button>{% endif %}
+        {% if f.has_audio or f.audio_on_demand %}<button data-general-reprocess {% if retry.intent_id %}hidden{% endif %} hx-post="/file/{{ f.id }}/reprocess" hx-target="#reprocess-msg" hx-swap="innerHTML" hx-confirm="Resume failed or missing processing stages?">{{ icon('rotate-cw') }}{{ t('Resume processing') }}</button><button data-general-reprocess {% if retry.intent_id %}hidden{% endif %} hx-post="/file/{{ f.id }}/reprocess?force=true" hx-target="#reprocess-msg" hx-swap="innerHTML" hx-confirm="Rebuild every local artifact for this recording?">{{ icon('rotate-ccw') }}{{ t('Rebuild all') }}</button>{% endif %}
         {% if f.has_audio or f.audio_on_demand %}<button id="menu-speech-settings" type="button" data-dialog-open="speech-settings-dialog">{{ icon('waveform') }}{{ t('Speech settings') }}{% if f.speech_overrides %} <span class="chip">{{ t('Custom') }}</span>{% endif %}</button>{% endif %}
         <button id="menu-processing-details" type="button">{{ icon('activity') }}{{ t('Processing details') }}</button>
       </div></details>
@@ -67,7 +68,7 @@
           <div class="recording-meta">
             <span>{{ f.start_time_ms | dt }}</span><span aria-hidden="true">·</span><span>{{ f.duration_ms | dur }}</span>
             <span aria-hidden="true">·</span><span class="ws-source">{{ t(f.scene_label) if f.origin == 'plaud' else t('Local upload') }}</span>
-            {% if f.status != 'done' %}<span aria-hidden="true">·</span><span class="st {{ f.status }}" id="recording-state-label" aria-live="polite">{{ t('Generating…') if f.status == 'processing' else t(f.status) }}</span>{% endif %}
+            <span data-recording-state-separator aria-hidden="true"{% if file_status == 'done' %} hidden{% endif %}>·</span><span class="st {{ file_status }}" id="recording-state-label" data-state="{{ file_status }}" data-needs-attention="{{ 'true' if (retry.file_needs_attention if retry else f.status in ('error', 'partial')) else 'false' }}" data-retry-scheduled="{{ 'true' if f.retry.next_at else 'false' }}" aria-live="polite"{% if file_status == 'done' %} hidden{% endif %}>{{ t(retry.file_status_label or ('Generating…' if file_status == 'processing' else file_status)) }}</span>
             {% if auto_skipped_overlong %}<span>·</span><span class="sub" style="font-size:11.5px">{{ t('Skipped automatically: recording reaches the length cap and is likely accidental. Use Import audio / Resume processing to run it anyway.') }}</span>{% endif %}
           </div>
           <div class="recording-org">
@@ -95,9 +96,17 @@
     {% if not f.is_trash and f.has_local_transcript %}<div class="ws-tab-add"><button type="button" class="note-tab note-add-tab" data-open-note-generation aria-label="{{ t('Generate AI note') }}" title="{{ t('Generate AI note') }}">{{ icon('plus', 'xs') }}</button></div>{% endif %}
     </div>
     <div id="reprocess-msg" class="sub" aria-live="polite" style="margin:6px 0; font-size:13px">{% if f.audio_on_demand %}{{ t('Processing is complete. Audio is stored in Plaud and downloads automatically when played, exported, or reprocessed.') }}{% elif not f.has_audio and f.origin == 'plaud' %}{{ t('Metadata and available Plaud artifacts are local. Import audio only when you are ready to process or play this recording.') }}{% endif %}</div>
-    {% if f.error and notes %}<details class="recording-recovery" style="margin:8px 0;color:var(--muted);font-size:12px"><summary style="cursor:pointer">{{ t('Processing details') }} · {{ t('Processing paused') }}</summary>{% endif %}
-    {% if f.error %}<div class="recording-alert">{{ icon('alert') }}<div class="recording-alert-body"><strong>{{ t('Processing paused') }}</strong><div class="sub" style="font-size:11.5px;margin-top:3px">{% if f.retry.exhausted %}{{ t('Resume with the active AI profile and a fresh retry budget.') }}{% elif f.retry.next_at %}{{ t('Automatic retry scheduled for') }} {{ f.retry.next_at }}.{% else %}{{ t('Resume the missing or failed stages when ready.') }}{% endif %}</div><details class="technical-error"><summary>{{ t('Technical details') }}</summary><div>{{ f.error }}</div></details></div>{% if f.has_audio %}<div class="recording-alert-actions"><button class="icon-action" hx-post="/file/{{ f.id }}/reprocess" hx-target="#reprocess-msg" hx-swap="innerHTML">{{ t('Resume') }}</button></div>{% endif %}</div>{% endif %}
-    {% if f.error and notes %}</details>{% endif %}
+    {% if retry %}
+    <section class="transcription-retry" data-transcription-retry data-status-url="/file/{{ f.id }}/transcription-retry?include_details=true&amp;return_to={{ return_to_param }}" aria-labelledby="transcription-retry-title">
+      <h2 id="transcription-retry-title" tabindex="-1">{{ t('Speech recognition') }}</h2>
+      {% with file_id = f.id %}{% include "_transcription_retry.html" %}{% endwith %}
+      <p class="transcription-retry-feedback" role="status" aria-atomic="true" data-retry-feedback></p>
+    </section>
+    {% endif %}
+    {% set show_processing_error = f.error and not retry.intent_id and (not retry.failed or retry.pipeline_error) %}
+    {% if show_processing_error and notes %}<details class="recording-recovery" style="margin:8px 0;color:var(--muted);font-size:12px"><summary style="cursor:pointer">{{ t('Processing details') }} · {{ t('Processing paused') }}</summary>{% endif %}
+    {% if show_processing_error %}<div class="recording-alert">{{ icon('alert') }}<div class="recording-alert-body"><strong>{{ t('Processing paused') }}</strong><div class="sub" style="font-size:11.5px;margin-top:3px">{% if f.retry.exhausted %}{{ t('Resume with the active AI profile and a fresh retry budget.') }}{% elif f.retry.next_at %}{{ t('Automatic retry scheduled for') }} {{ f.retry.next_at }}.{% else %}{{ t('Resume the missing or failed stages when ready.') }}{% endif %}</div><details class="technical-error"><summary>{{ t('Technical details') }}</summary><div>{{ f.error }}</div></details></div>{% if f.has_audio %}<div class="recording-alert-actions"><button class="icon-action" hx-post="/file/{{ f.id }}/reprocess" hx-target="#reprocess-msg" hx-swap="innerHTML">{{ t('Resume') }}</button></div>{% endif %}</div>{% endif %}
+    {% if show_processing_error and notes %}</details>{% endif %}
 
     <div class="recording-workspace-layout">
       <main class="recording-workspace-main">
@@ -151,31 +160,28 @@
           <div class="sub">{% if f.diarization.status in ('failed', 'degraded') %}{{ t('Speaker diarization failed or was unavailable, so this transcript is not separated by speaker. The text is usable; resume processing to add speakers.') }}{% elif f.diarization.status in ('pending', 'running') %}{{ t('Speaker diarization has not finished yet. Speaker labels will appear when it completes.') }}{% else %}{{ t('Speaker diarization did not run for this transcript. The text is usable, but it is not separated by speaker.') }}{% endif %}</div>
           {% if f.diarization.error %}<details class="technical-error"><summary>{{ t('Technical details') }}</summary><div>{{ f.diarization.error }}</div></details>{% endif %}
         </div>
-        {% if (f.has_audio or f.audio_on_demand) and f.diarization.status not in ('pending', 'running') %}<div class="recording-alert-actions"><button class="icon-action" hx-post="/file/{{ f.id }}/reprocess" hx-target="#reprocess-msg" hx-swap="innerHTML">{{ t('Resume') }}</button></div>{% endif %}
+        {% if (f.has_audio or f.audio_on_demand) and not retry.intent_id and not retry.failed and not retry.active and f.diarization.status not in ('pending', 'running') %}<div class="recording-alert-actions"><button class="icon-action" hx-post="/file/{{ f.id }}/reprocess" hx-target="#reprocess-msg" hx-swap="innerHTML">{{ t('Resume') }}</button></div>{% endif %}
       </div>
       {% endif %}
       <div class="transcript-toolbar">
         {% if f.has_corrected %}
         <div class="transcript-view-notice" aria-label="{{ t('Transcript view') }}">
-          {% if f.transcript.kind == 'raw ASR' %}<span>{{ t('Viewing the raw transcript.') }}</span><a href="/file/{{ f.id }}?view=corrected&amp;tab=transcript&amp;return_to={{ return_to_param }}">{{ t('Back to polished view') }}</a><span class="visually-hidden">{{ t('raw ASR') }}</span>{% else %}<span>{{ t('Transcript rechecked against audio.') if f.speech_cleanup else t('Transcript polished.') }}</span><a href="/file/{{ f.id }}?view=raw&amp;tab=transcript&amp;return_to={{ return_to_param }}">{{ t('View raw transcript') }}</a><span class="visually-hidden">{{ t('Corrected') }} (rev {{ f.corrected_revision }})</span>{% endif %}
+          {% if f.transcript.kind == 'raw ASR' %}<span>{{ t('Viewing the raw transcript.') }}</span><a href="/file/{{ f.id }}?view=corrected&amp;tab=transcript{% if f.transcript_source == 'local' %}&amp;source=local{% endif %}&amp;return_to={{ return_to_param }}">{{ t('Back to polished view') }}</a><span class="visually-hidden">{{ t('raw ASR') }}</span>{% else %}<span>{{ t('Transcript rechecked against audio.') if f.speech_cleanup else t('Transcript polished.') }}</span><a href="/file/{{ f.id }}?view=raw&amp;tab=transcript{% if f.transcript_source == 'local' %}&amp;source=local{% endif %}&amp;return_to={{ return_to_param }}">{{ t('View raw transcript') }}</a><span class="visually-hidden">{{ t('Corrected') }} (rev {{ f.corrected_revision }})</span>{% endif %}
         </div>
         {% else %}<span class="visually-hidden">{{ t('raw ASR') }}</span>
         {% endif %}
         {% if f.preview_revision %}<span class="chip">{{ t('Revision') }} {{ f.preview_revision }} {{ t('preview') }}</span>{% endif %}
         <div class="transcript-tools">
           <button class="icon-action icon-only" id="open-find-inline" type="button" aria-controls="find-popover" aria-label="{{ t('Find & replace') }}">{{ icon('search') }}</button>
-          {% if f.revisions %}<details class="transcript-tool"><summary class="icon-action icon-only" aria-label="{{ t('Revision history') }}">{{ icon('history') }}</summary><div class="transcript-popover history-popover"><button class="popover-close" type="button" data-close-popover aria-label="{{ t('Close') }}">{{ icon('x') }}</button><strong>{{ t('Revision history') }} · {{ f.revisions | length }}</strong>{% for revision in f.revisions %}<div class="revision-row"><div><a href="/file/{{ f.id }}?view=corrected&amp;revision={{ revision.revision }}&amp;tab=transcript&amp;return_to={{ return_to_param }}"><strong>{{ t('Revision') }} {{ revision.revision }}</strong></a>{% if revision.current %} <span class="chip on">{{ t('Current') }}</span>{% endif %}<div class="sub" style="font-size:11px">{% if revision.reason %}{% if revision.reason.kind == 'text_and_speaker' %}{{ t('Edited text and reassigned segment') }}{% elif revision.reason.kind == 'speaker_normalized' %}{{ t('Normalized speaker attribution for segment') }}{% elif revision.reason.kind == 'speaker_merge' %}{{ t('Merged speakers across segments') }}{% else %}{{ t('Reassigned segment') }}{% endif %} {{ revision.reason.segment }}{% if revision.reason.kind == 'speaker_normalized' %}: {{ revision.reason.to or t('No speaker') }}{% else %}: {{ revision.reason.from or t('No speaker') }} → {{ revision.reason.to or t('No speaker') }}{% endif %}{% else %}{{ t(revision.note) }}{% endif %} · {{ revision.created_at }}</div></div>{% if not revision.current %}<form method="post" action="/file/{{ f.id }}/transcript/revisions/{{ revision.revision }}/restore" onsubmit="return confirm({{ t('Restore this revision as a new revision? Current history will be preserved.')|tojson|forceescape }})"><input type="hidden" name="base_revision" value="{{ f.corrected_revision }}"><button class="icon-action" type="submit">{{ t('Restore') }}</button></form>{% endif %}</div>{% endfor %}</div></details>{% endif %}
+          {% if f.revisions %}<details class="transcript-tool"><summary class="icon-action icon-only" aria-label="{{ t('Revision history') }}">{{ icon('history') }}</summary><div class="transcript-popover history-popover"><button class="popover-close" type="button" data-close-popover aria-label="{{ t('Close') }}">{{ icon('x') }}</button><strong>{{ t('Revision history') }} · {{ f.revisions | length }}</strong>{% for revision in f.revisions %}<div class="revision-row"><div><a href="/file/{{ f.id }}?view=corrected&amp;revision={{ revision.revision }}&amp;tab=transcript{% if f.transcript_source == 'local' %}&amp;source=local{% endif %}&amp;return_to={{ return_to_param }}"><strong>{{ t('Revision') }} {{ revision.revision }}</strong></a>{% if revision.current %} <span class="chip on">{{ t('Current') }}</span>{% endif %}<div class="sub" style="font-size:11px">{% if revision.reason %}{% if revision.reason.kind == 'text_and_speaker' %}{{ t('Edited text and reassigned segment') }}{% elif revision.reason.kind == 'speaker_normalized' %}{{ t('Normalized speaker attribution for segment') }}{% elif revision.reason.kind == 'speaker_merge' %}{{ t('Merged speakers across segments') }}{% else %}{{ t('Reassigned segment') }}{% endif %} {{ revision.reason.segment }}{% if revision.reason.kind == 'speaker_normalized' %}: {{ revision.reason.to or t('No speaker') }}{% else %}: {{ revision.reason.from or t('No speaker') }} → {{ revision.reason.to or t('No speaker') }}{% endif %}{% else %}{{ t(revision.note) }}{% endif %} · {{ revision.created_at }}</div></div>{% if not revision.current %}<form method="post" action="/file/{{ f.id }}/transcript/revisions/{{ revision.revision }}/restore" onsubmit="return confirm({{ t('Restore this revision as a new revision? Current history will be preserved.')|tojson|forceescape }})"><input type="hidden" name="base_revision" value="{{ f.corrected_revision }}"><button class="icon-action" type="submit">{{ t('Restore') }}</button></form>{% endif %}</div>{% endfor %}</div></details>{% endif %}
         </div>
       </div>
-      {% if f.speakers %}
-      <div class="legend" id="legend" aria-label="{{ t('Speakers') }}">
-        {% for sp in f.speakers %}
-        <details class="speaker-pill"><summary><span class="swatch" data-spk="{{ sp.key }}"></span><span>{{ sp.name or anonymous_label(sp.display_label or sp.key) }}</span>{{ icon('pencil') }}</summary><form class="speaker-editor" method="post" action="/file/{{ f.id }}/speakers"><button class="popover-close" type="button" data-close-popover aria-label="{{ t('Close') }}">{{ icon('x') }}</button><input type="hidden" name="key" value="{{ sp.key }}"><input type="hidden" name="return_to" value="{{ return_to }}"><input type="hidden" name="t" value=""><label class="sub">{{ t('Speaker name') }}<input class="spk-name" type="text" name="name" value="{{ sp.name or '' }}" placeholder="{{ sp.name or anonymous_label(sp.display_label or sp.key) }}" aria-label="{{ t('Display name for') }} {{ sp.name or anonymous_label(sp.display_label or sp.key) }}"></label><button class="btn" type="submit">{{ t('Save') }}</button>{% if f.can_edit and f.speakers|length > 1 %}<div class="ws-merge"><label class="sub">{{ t('Merge into') }}<select class="search-input" data-merge-target aria-label="{{ t('Merge into') }}">{% for other in f.speakers if other.key != sp.key %}<option value="{{ other.key }}">{{ other.name or anonymous_label(other.display_label or other.key) }}</option>{% endfor %}</select></label><button class="btn sec" type="button" data-merge-speaker="{{ sp.key }}">{{ t('Merge') }}</button></div>{% endif %}<span class="sub" data-speaker-status role="status" aria-live="polite"></span></form></details>
-        {% endfor %}
-        {% set suggestion_count = f.speakers | selectattr('suggestion') | rejectattr('name') | list | length %}{% if suggestion_count %}<button type="button" class="ws-suggestion-hint" id="speaker-suggestion-hint" aria-haspopup="dialog" aria-controls="name-speakers-backdrop" data-count="{{ suggestion_count }}">{{ icon('users', 'sm') }}<span data-suggestion-count>{{ t('1 suggested name') if suggestion_count == 1 else t('{count} suggested names').replace('{count}', suggestion_count | string) }}</span></button>{% endif %}
+      {% if f.speakers or f.follow_local_raw %}
+      <div class="legend" id="legend" aria-label="{{ t('Speakers') }}"{% if not f.speakers %} hidden{% endif %}>
+        {% include "_recording_speaker_legend.html" %}
       </div>
       {% endif %}
-      <div id="transcript" hx-get="/file/{{ f.id }}/transcript-page?view={{ 'raw' if f.transcript.kind == 'raw ASR' else 'corrected' }}{% if f.preview_revision %}&amp;revision={{ f.preview_revision }}{% endif %}&amp;return_to={{ return_to_param }}&amp;tab={{ active_tab }}{% if playback_second %}&amp;t={{ playback_second }}{% endif %}"
+      <div id="transcript" tabindex="-1"{% if f.follow_local_raw %} data-follow-local-raw{% endif %} hx-get="/file/{{ f.id }}/transcript-page?source={{ f.transcript_source }}&amp;view={{ 'raw' if f.transcript.kind == 'raw ASR' else 'corrected' }}{% if f.preview_revision %}&amp;revision={{ f.preview_revision }}{% endif %}&amp;return_to={{ return_to_param }}&amp;tab={{ active_tab }}{% if playback_second %}&amp;t={{ playback_second }}{% endif %}"
         hx-trigger="load" hx-target="this" hx-swap="innerHTML">
         <div class="skeleton-transcript" aria-label="{{ t('Loading transcript…') }}">
           {% for width in [85,68,92,74,88] %}<div><span class="skeleton-avatar"></span><span class="skeleton-line" style="width:{{ width }}%"></span></div>{% endfor %}
@@ -215,7 +221,9 @@
       {% endif %}
       {% else %}
       {% set generation_pending = f.has_audio and (f.status == 'processing' or (request.query_params.get('queued') and f.status in ('downloaded', 'downloading', 'processing'))) %}
-      {% if generation_pending %}
+      {% if retry %}
+      <div class="empty" data-retry-empty>{{ icon('waveform', none, cls='empty-icon') }}{{ t('Transcript is not available yet.') }}</div>
+      {% elif generation_pending %}
       <div class="empty generate-empty" data-generation-progress>
         {{ icon('rotate-cw', none, cls='empty-icon generate-progress-icon') }}
         <strong class="empty-title" id="generation-progress-title">{{ t('Generating…') if f.status == 'processing' else t('Queued for generation') }}</strong>
@@ -274,7 +282,7 @@
         </div>
         {% if f.has_local_transcript and not f.is_trash %}<div class="recording-alert-actions"><button class="icon-action" type="button" data-open-note-dialog>{{ t('Try again') }}</button></div>{% endif %}
       </div>
-      {% elif f.notes_state.status in ('pending', 'running') and f.status == 'processing' %}
+      {% elif f.notes_state.status in ('pending', 'running') and file_status == 'processing' %}
       <div class="ws-progress-card" data-generation-progress data-static-title role="status">
         {{ icon('rotate-cw', none, cls='generate-progress-icon') }}
         <div><strong id="generation-progress-title">{{ t('Generating notes…') }}</strong><div class="sub" id="generation-progress-note">{{ t('This page updates automatically when results are ready.') }}</div></div>
@@ -342,7 +350,7 @@
     </div>
     {% endfor %}
       {% else %}
-      {% set notes_generating = f.notes_state.status in ('pending', 'running') and f.status == 'processing' %}
+      {% set notes_generating = f.notes_state.status in ('pending', 'running') and file_status == 'processing' %}
       <div class="empty generate-empty ws-notes-empty">
         {{ icon('note', none, cls='empty-icon') }}
         <strong class="empty-title">{{ t('No notes yet.') }}</strong>
@@ -444,7 +452,7 @@
     <details class="recording-advanced" id="recording-advanced">
       <summary>{{ t('Processing details') }}</summary>
       <div class="recording-advanced-body">
-    <details class="panel" style="margin-top:10px;padding:10px 12px">
+    <details class="panel" id="recording-local-data" style="margin-top:10px;padding:10px 12px">
       <summary style="cursor:pointer;font-weight:650">{{ t('Local data') }}</summary>
       <div class="sub" style="font-size:12px;margin-top:9px">{{ t('Audio') }} {{ (f.local_data.audio_bytes / 1048576) | round(1) }} MB · {{ f.local_data.transcripts }} {{ t('local transcript') }} · {{ f.local_data.revisions }} {{ t('corrections') }} · {{ f.local_data.notes }} {{ t('generated notes') }} · {{ f.local_data.chunks }} {{ t('search chunks') }}</div>
       <div style="display:flex;gap:7px;flex-wrap:wrap;margin-top:10px">
@@ -486,30 +494,7 @@
     </form>
     {% endif %}
 
-    {% if f.stages %}
-    <div id="processing-details" class="panel" style="margin-top:10px"{% if f.stages|selectattr('status', 'equalto', 'running')|list %} hx-get="/file/{{ f.id }}" hx-trigger="every 5s" hx-select="#processing-details" hx-target="this" hx-swap="outerHTML"{% endif %}>
-      <div style="display:flex;align-items:baseline;justify-content:space-between;gap:12px"><strong>{{ t('Processing details') }}</strong><span class="sub" style="font-size:11px">{{ f.usage.attempts|length }} {{ t('attempts') }} · {{ (f.usage.latency_ms / 1000)|round(1) }}s{% if f.usage.estimated_cost_usd %} · ~$ {{ f.usage.estimated_cost_usd }}{% endif %}</span></div>
-      <div style="display:flex;flex-direction:column;gap:8px;margin-top:10px">
-        {% for stage in f.stages %}
-        <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px">
-          <div>
-            <strong>{{ t(stage.name) }}</strong>
-            {% if stage.provider %}<span class="sub"> · {{ stage.provider }}{% if stage.model %}:{{ stage.model }}{% endif %}</span>{% endif %}
-            {% if stage.detail.transcript %}<div class="sub" style="font-size:11.5px;margin-top:2px">{{ t('Input') }}: {% if stage.detail.transcript.input_transcript_revision %}{{ t('transcript rev') }} {{ stage.detail.transcript.input_transcript_revision }}{% else %}{{ t('raw ASR') }}{% endif %} · {{ stage.detail.transcript.input_transcript_source }}</div>{% endif %}
-            {% if stage.name == 'align' and (stage.detail.strategy == 'provider-word-timestamps' or stage.detail.method == 'asr-word-timestamps') %}<div class="sub" style="font-size:11.5px;margin-top:2px">{{ t('Provider word timestamps validated') }}{% if stage.detail.word_count or stage.detail.words %} · {{ stage.detail.word_count or stage.detail.words }} {{ t('timed words') }}{% endif %}{% if not (stage.detail.forced_alignment or stage.detail.forced) %} · {{ t('Forced alignment was not used') }}{% endif %}</div>{% endif %}
-            {% if stage.name == 'correct' and stage.detail.strategy == 'contextual-segment-map' %}<div class="sub" style="font-size:11.5px;margin-top:2px">{{ t('AI-polished transcript') }}{% if stage.detail.revision is not none %} · {{ t('revision') }} {{ stage.detail.revision }}{% endif %}{% if stage.detail.segments %} · {{ stage.detail.segments }} {{ t('segments') }}{% endif %}{% if stage.detail.chunks %} / {{ stage.detail.chunks }} {{ t('chunks') }}{% endif %}{% if stage.detail.prompt_version %} · {{ t('prompt') }} {{ stage.detail.prompt_version }}{% endif %}</div>{% endif %}
-            {% if stage.name == 'correct' and stage.status == 'running' and stage.detail.progress %}<div class="sub" style="font-size:11.5px;margin-top:2px" aria-live="polite">{{ stage.detail.progress.chunks_completed }} / {{ stage.detail.progress.chunks_total }} {{ t('chunks') }} · {{ stage.detail.progress.target_segments_completed }} / {{ stage.detail.progress.target_segments_total }} {{ t('segments') }}</div>{% endif %}
-            {% if stage.detail.auto_template %}<div class="sub" style="font-size:11.5px;margin-top:2px">{{ t('Auto selected') }} {{ stage.detail.auto_template.key }} · {{ stage.detail.auto_template.confidence }} {{ t('confidence') }}</div>{% endif %}
-            {% if stage.detail.fallback and not stage.detail.fallback.primary %}<div class="sub" style="font-size:11.5px;margin-top:2px">{{ t('Used fallback') }} #{{ stage.detail.fallback.index }} · {{ t('after') }} {{ stage.detail.fallback_failures|length }} {{ t('retryable failures') }}</div>{% endif %}
-            {% if stage.error %}<div style="color:var(--red);font-size:12px;margin-top:2px">{{ stage.error }}</div>{% endif %}
-          </div>
-          <span class="st {{ stage.status }}">{{ t(stage.status) }}</span>
-        </div>
-        {% endfor %}
-      </div>
-      {% if f.usage.attempts %}<details style="margin-top:12px;border-top:1px solid var(--border);padding-top:9px"><summary class="sub" style="cursor:pointer">{{ t('Attempt usage ledger') }}</summary><div style="display:grid;gap:7px;margin-top:8px">{% for attempt in f.usage.attempts[:12] %}<div style="display:flex;justify-content:space-between;gap:10px;font-size:12px"><span>{{ t(attempt.stage) }} #{{ attempt.attempt }} · {{ attempt.provider or 'local' }}{% if attempt.model %}:{{ attempt.model }}{% endif %}{% if attempt.fallback and not attempt.fallback.primary %} · {{ t('fallback') }} {{ attempt.fallback.index }}{% endif %}</span><span class="sub">{{ ((attempt.latency_ms or 0) / 1000)|round(2) }}s{% if attempt.usage.audio_seconds %} · {{ attempt.usage.audio_seconds|round(1) }} {{ t('audio seconds') }}{% endif %}{% if attempt.usage.input_tokens %} · {{ attempt.usage.input_tokens }} {{ t('input tokens') }}{% endif %}{% if attempt.usage.output_tokens %} / {{ attempt.usage.output_tokens }} {{ t('output tokens') }}{% endif %}{% if attempt.estimated_cost_usd %} · ~$ {{ attempt.estimated_cost_usd }}{% endif %}</span></div>{% endfor %}</div></details>{% endif %}
-    </div>
-    {% endif %}
+    {% include "_processing_details.html" %}
       </div>
     </details>
 
@@ -587,7 +572,7 @@
 {# ?generate=notes (row menu / phone swipe) may open this form only when the
    recording has a canonical local transcript, is not in Trash, and notes are
    not already generating. Opening it never queues work; the user confirms. #}
-{% set note_generate_eligible = f.has_local_transcript and not f.is_trash and not (f.notes_state and f.notes_state.status in ('pending', 'running') and f.status == 'processing') %}
+{% set note_generate_eligible = f.has_local_transcript and not f.is_trash and not (f.notes_state and f.notes_state.status in ('pending', 'running') and file_status == 'processing') %}
 <dialog class="dialog sheet-on-phone ws-note-dialog" id="note-generate-backdrop" aria-labelledby="note-generate-title" data-note-generate-eligible="{{ '1' if note_generate_eligible else '0' }}">
   <div class="sheet-grabber" aria-hidden="true"></div>
   <div class="dialog-head"><h2 class="dialog-title" id="note-generate-title">{{ t('Generate notes') }}</h2><button class="icon-btn" id="note-generate-close" type="button" data-dialog-close aria-label="{{ t('Close') }}">{{ icon('x') }}</button></div>
@@ -634,20 +619,12 @@
   </div>
   <div class="dialog-foot"><button class="btn sec" type="button" id="note-generate-cancel">{{ t('Cancel') }}</button><button class="btn" type="button" id="generate-notes" {% if not f.has_local_transcript %}disabled{% endif %}>{{ icon('sparkles') }}{{ t('Generate now') }}</button></div>
 </dialog>
-{% if f.speakers %}
+{% if f.speakers or f.follow_local_raw %}
 <dialog class="dialog sheet-on-phone dialog-lg ws-name-speakers" id="name-speakers-backdrop" aria-labelledby="name-speakers-title">
   <div class="sheet-grabber" aria-hidden="true"></div>
   <div class="dialog-head"><h2 class="dialog-title" id="name-speakers-title">{{ t('Name speakers') }}</h2><button class="icon-btn" id="name-speakers-close" type="button" data-dialog-close aria-label="{{ t('Close') }}">{{ icon('x') }}</button></div>
     <form class="dialog-body ws-name-speakers-body" id="name-speakers-form">
-      {% for sp in f.speakers | sort(attribute='seconds', reverse=true) %}
-      <div class="ws-name-row" data-speaker-row="{{ sp.key }}">
-        <div class="ws-name-head"><span class="swatch" data-spk="{{ sp.key }}"></span><input class="search-input" name="{{ sp.key }}" value="{{ sp.name or '' }}" placeholder="{{ sp.name or anonymous_label(sp.display_label or sp.key) }}" maxlength="128" autocomplete="off" aria-label="{{ t('Display name for') }} {{ sp.name or anonymous_label(sp.display_label or sp.key) }}"><span class="sub">{{ t('Total duration') }} {{ ((sp.seconds or 0) * 1000) | dur }}</span></div>
-        {% if sp.automatic and sp.name %}<div class="ws-name-automatic sub" data-automatic-for="{{ sp.key }}">{{ t('Named automatically from the voice') }}{% if sp.automatic.probability is not none %} · {{ t('{percent}% likely').replace('{percent}', (sp.automatic.probability * 100) | round | int | string) }}{% endif %} · {{ t('Edit the name to correct it') }}</div>{% endif %}
-        {% if sp.suggestion and not sp.name %}<div class="ws-name-suggestion" data-suggestion-for="{{ sp.key }}" data-suggestion-name="{{ sp.suggestion.name }}"><div class="ws-name-suggestion-text"><span>{{ t('Possibly {name}').replace('{name}', sp.suggestion.name) }} · {% if sp.suggestion.probability is defined and sp.suggestion.probability is not none %}{{ t('{percent}% likely').replace('{percent}', (sp.suggestion.probability * 100) | round | int | string) }}{% else %}{{ t('voice similarity {percent}%').replace('{percent}', (sp.suggestion.score * 100) | round | int | string) }}{% endif %}</span><span class="sub">{{ t('Below the auto-naming confidence threshold') if sp.suggestion.reason == 'below_threshold' else t('Not distinct enough from other voices to name automatically') }}</span></div><button type="button" class="btn sec btn-sm" data-use-suggestion="{{ sp.key }}" aria-label="{{ t('Use suggested name {name}').replace('{name}', sp.suggestion.name) }}">{{ t('Use') }}</button></div>{% endif %}
-        {% for clip in sp.samples %}<div class="ws-clip"><button type="button" class="ws-clip-play" data-seek="{{ clip.start }}" aria-label="{{ t('Play from') }} {{ clip.start | mmss }}">{{ icon('play') }}</button><div><span class="sub">{{ clip.start | mmss }} – {{ clip.end | mmss }}</span><p>{{ clip.text }}</p></div></div>{% endfor %}
-      </div>
-      {% endfor %}
-      {% if f.speakers | selectattr('suggestion') | list %}<p class="sub ws-hint" data-suggestion-note>{{ t('Suggestions compare voices with speakers named in other recordings. They are not confirmed identities, and nothing is applied until you save.') }}</p>{% endif %}
+      <div data-speaker-name-rows>{% include "_recording_speaker_names.html" %}</div>
       <p class="sub ws-hint">{{ t('Names update this recording’s transcript and existing generated notes immediately. No note regeneration is needed. Your edited notes are preserved.') }}</p>
       <div class="ws-dialog-actions"><span class="sub" id="name-speakers-status" role="status" aria-live="polite"></span><button class="btn sec" type="button" id="name-speakers-cancel">{{ t('Cancel') }}</button><button class="btn" type="submit">{{ t('Save') }}</button></div>
     </form>
@@ -725,11 +702,31 @@
   function closeDialog(backdrop,{restoreFocus=true}={}){if(!backdrop)return;backdrop.hidden=true;recordingShell.inert=false;dialogChromeInert.forEach((wasInert,region)=>{region.inert=wasInert;});dialogChromeInert.clear();document.body.classList.remove('dialog-open');if(activeDialog===backdrop)activeDialog=null;if(restoreFocus)dialogOpener?.focus();dialogOpener=null;}
   document.addEventListener('keydown',event=>{if(!activeDialog)return;if(event.key==='Escape'){event.preventDefault();closeDialog(activeDialog);return;}if(event.key!=='Tab')return;const items=dialogFocusables(activeDialog);if(!items.length){event.preventDefault();return;}const first=items[0],last=items.at(-1);if(event.shiftKey&&document.activeElement===first){event.preventDefault();last.focus();}else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus();}},{signal:cleanupController.signal});
   cleanupController.signal.addEventListener('abort',()=>{if(activeDialog)closeDialog(activeDialog,{restoreFocus:false});},{once:true});
-  const workspacePopovers=[...document.querySelectorAll('.transcript-tool,.speaker-pill,.recording-more')];
+  const popoverSelector = '.transcript-tool,.speaker-pill,.recording-more';
+  const workspacePopovers = () => [...document.querySelectorAll(popoverSelector)];
   function closeWorkspacePopover(details,{restoreFocus=true}={}){if(!details?.open)return;details.open=false;details.querySelector('form.speaker-editor')?.reset();if(restoreFocus)details.querySelector(':scope>summary')?.focus();}
-  workspacePopovers.forEach(details=>{details.addEventListener('toggle',()=>{if(!details.open)return;workspacePopovers.forEach(other=>{if(other!==details)closeWorkspacePopover(other,{restoreFocus:false});});const panel=details.querySelector('.transcript-popover,.speaker-editor');requestAnimationFrame(()=>{(panel?.querySelector('input:not([type="hidden"]),textarea,select,button:not([data-close-popover]),a[href]')||panel?.querySelector('[data-close-popover]'))?.focus();});});details.querySelector('[data-close-popover]')?.addEventListener('click',()=>closeWorkspacePopover(details));});
-  document.addEventListener('pointerdown',event=>{workspacePopovers.forEach(details=>{if(details.open&&!details.contains(event.target))closeWorkspacePopover(details,{restoreFocus:false});});},{signal:cleanupController.signal});
-  document.addEventListener('keydown',event=>{if(activeDialog||event.key!=='Escape')return;const open=workspacePopovers.find(details=>details.open);if(open){event.preventDefault();closeWorkspacePopover(open);}},{signal:cleanupController.signal});
+  document.addEventListener('toggle', event => {
+    const details = event.target;
+    if (!details.matches?.(popoverSelector) || !details.open) return;
+    workspacePopovers().forEach(other => { if (other !== details) closeWorkspacePopover(other, {restoreFocus:false}); });
+    const panel = details.querySelector('.transcript-popover,.speaker-editor');
+    requestAnimationFrame(() => {
+      if (!details.open) return;
+      (panel?.querySelector('input:not([type="hidden"]),textarea,select,button:not([data-close-popover]),a[href]') || panel?.querySelector('[data-close-popover]'))?.focus();
+    });
+  }, {capture:true, signal:cleanupController.signal});
+  document.addEventListener('click', event => {
+    const close = event.target.closest('[data-close-popover]');
+    if (close) closeWorkspacePopover(close.closest(popoverSelector));
+  }, {signal:cleanupController.signal});
+  document.addEventListener('pointerdown', event => {
+    // The merge dialog belongs to the speaker editor that opened it.
+    if (event.target.closest('#ws-merge-confirm')) return;
+    workspacePopovers().forEach(details => {
+      if (details.open && !details.contains(event.target)) closeWorkspacePopover(details, {restoreFocus:false});
+    });
+  }, {signal:cleanupController.signal});
+  document.addEventListener('keydown',event=>{if(activeDialog||document.querySelector('#ws-merge-confirm[open]')||event.key!=='Escape')return;const open=workspacePopovers().find(details=>details.open);if(open){event.preventDefault();closeWorkspacePopover(open);}},{signal:cleanupController.signal});
   const metadataBackdrop=document.getElementById('metadata-backdrop'),currentTagIds={{ f.tags|map(attribute='id')|list|tojson }};
   document.getElementById('edit-recording-metadata').onclick=event=>openDialog(metadataBackdrop,event.currentTarget);
   document.getElementById('menu-edit-recording-metadata')?.addEventListener('click',event=>{event.currentTarget.closest('details')?.removeAttribute('open');openDialog(metadataBackdrop,event.currentTarget);});
@@ -766,7 +763,7 @@
     let matches=[],position=-1,lastQuery='',focusPending=false,drainController=null,drainPromise=null;
     const transcriptShown=()=>!document.getElementById('recording-panel-transcript')?.hidden;
     const focusMatch=(next,{reveal=true}={})=>{if(!matches.length)return;if(!transcriptShown()){if(!reveal)return;document.querySelector('.tabs>button[data-panel="transcript"]')?.click();}position=(position+next+matches.length)%matches.length;matches.forEach((segment,index)=>segment.style.outline=index===position?'2px solid #FFA64D':'');matches[position].scrollIntoView({behavior:'smooth',block:'center'});count.textContent=`${position+1} / ${matches.length}`;};
-    const updateMatches=()=>{const segments=transcriptSegments(),query=findInput.value.trim(),queryKey=`${matchCase()}:${query}`,previous=matches[position];segments.forEach(segment=>segment.style.outline='');if(queryKey!==lastQuery){position=-1;lastQuery=queryKey;}matches=query?segments.filter(segment=>occurrences(segmentText(segment),query)>0):[];if(previous&&matches.includes(previous))position=matches.indexOf(previous);count.textContent=`${matches.length} ${tr('results')}`;if(position>=0){matches[position].style.outline='2px solid #FFA64D';count.textContent=`${position+1} / ${matches.length}`;}else if(focusPending&&matches.length&&transcriptShown()){focusPending=false;focusMatch(1,{reveal:false});}renderScopes();};
+    const updateMatches=()=>{const segments=transcriptSegments(),query=findInput.value.trim(),queryKey=`${matchCase()}:${query}`,previous=matches[position];segments.forEach(segment=>segment.style.outline='');if(queryKey!==lastQuery){position=-1;lastQuery=queryKey;}matches=query?segments.filter(segment=>occurrences(segmentText(segment),query)>0):[];if(previous&&matches.includes(previous))position=matches.indexOf(previous);else if(position>=matches.length)position=matches.length-1;count.textContent=`${matches.length} ${tr('results')}`;if(position>=0){matches[position].style.outline='2px solid #FFA64D';count.textContent=`${position+1} / ${matches.length}`;}else if(focusPending&&matches.length&&transcriptShown()){focusPending=false;focusMatch(1,{reveal:false});}renderScopes();};
     const restoreLazyLoader=loader=>{if(loader?.isConnected&&loader.hasAttribute('hx-get')&&!loader.classList.contains('htmx-request'))window.htmx.process(loader);};
     const drainTranscript=()=>{
       if(drainPromise||!findInput.value.trim())return drainPromise;
@@ -818,6 +815,8 @@
       if(!query){output.textContent=tr('Enter text to find');return;}
       const replacement=document.getElementById('transcript-replace').value,caseSensitive=document.getElementById('replace-case').checked;
       const transcriptEditable=document.getElementById('replace-row').dataset.transcriptEditable==='true';
+      const base=window.localplaudWorkspaceState?.transcriptEditBase();
+      if(transcriptEditable&&!base){output.textContent=tr('Wait for the transcript to load before replacing.');return;}
       const editing=window.localplaudNoteSearch?.editing()||[];
       if(editing.length){output.textContent=`${tr('Finish editing the Markdown first')}: ${editing.join(', ')}`;return;}
       const noteHits=noteMatches(query).filter(item=>item.editable);
@@ -830,9 +829,9 @@
         if(result.failed.length){output.textContent=`${tr('Could not save')}: ${result.failed.join(', ')}`;button.disabled=false;return;}
       }
       if(transcriptEditable){
-        const body=new FormData();body.set('find',query);body.set('replace',replacement);body.set('base_revision',String(window.localplaudWorkspaceState?.revision??'{{ f.transcript.revision if f.transcript else 0 }}'));body.set('case_sensitive',caseSensitive?'true':'false');
+        const body=new FormData();body.set('find',query);body.set('replace',replacement);body.set('base_revision',String(base.revision));body.set('base_raw_version',base.rawVersion);body.set('case_sensitive',caseSensitive?'true':'false');
         const response=await fetch('/file/{{ f.id }}/transcript/replace',{method:'POST',body}),data=await response.json().catch(()=>({}));
-        if(!response.ok){const error=data.error?tr(data.error):tr('Replace failed');output.textContent=replaced?`${tr('Replaced')} ${replaced} · ${error}`:error;button.disabled=false;return;}
+        if(!response.ok){const error=data.code==='stale_revision'?tr('Transcript changed. Reload before saving.'):data.error?tr(data.error):tr('Replace failed');output.textContent=replaced?`${tr('Replaced')} ${replaced} · ${error}`:error;button.disabled=false;return;}
         replaced+=data.replacements||0;
       }
       if(replaced){output.textContent=`${tr('Replaced')} ${replaced}. ${tr('Reloading…')}`;const next=new URL(location.href);next.searchParams.set('view','corrected');next.searchParams.set('tab',document.querySelector('.tabs>button.on')?.dataset.panel||'transcript');location.href=next.href;return;}
@@ -889,6 +888,335 @@
     const button=event.currentTarget,out=button.closest('.cloud-import-empty')?.querySelector('[data-cloud-import-status]')||document.getElementById('reprocess-msg');button.disabled=true;out.textContent=tr('Refreshing Plaud cloud artifacts…');
     try{const response=await fetch('/api/files/{{ f.id }}/refresh-cloud-artifacts',{method:'POST',signal:cleanupController.signal}),data=await response.json();if(!response.ok)throw new Error(data.detail||tr('Could not refresh Plaud cloud artifacts'));if(!data.notes){out.textContent=tr('No Plaud notes are available for this recording yet.');button.disabled=false;return;}out.textContent=`${tr('Plaud cloud artifacts refreshed.')} ${data.notes} ${tr('notes')}`;setTimeout(()=>location.reload(),700);}catch(error){if(error.name!=='AbortError'){out.textContent=error.message||tr('Could not refresh Plaud cloud artifacts');button.disabled=false;}}
   }));
+  if (location.hash === '#transcript') {
+    requestAnimationFrame(() => {
+      const transcript = document.getElementById('transcript');
+      transcript?.focus({preventScroll:true});
+      transcript?.scrollIntoView({block:'start'});
+    });
+  }
+  const retryPanel = recordingShell.querySelector('[data-transcription-retry]');
+  const badge = recordingShell.querySelector('#recording-state-label');
+  const badgeSeparator = recordingShell.querySelector('[data-recording-state-separator]');
+  const activeCard = recordingShell.querySelector(
+    `[data-recording-id="${CSS.escape({{ f.id | tojson }})}"]`
+  );
+  const syncRecordingStatus = (status, label, needsAttention, retryScheduled) => {
+    const done = status === 'done';
+    const setBadge = node => {
+      if (!node) return;
+      if (node.dataset.state !== status) {
+        node.classList.replace(node.dataset.state, status);
+        node.dataset.state = status;
+      }
+      node.hidden = done;
+      if (node.textContent !== label) node.textContent = label;
+    };
+    setBadge(badge);
+    badgeSeparator.hidden = done;
+    setBadge(activeCard?.querySelector('[data-card-status]'));
+    activeCard?.querySelector('[data-card-alert]')?.toggleAttribute('hidden', !needsAttention);
+    activeCard?.querySelector('[data-card-attention]')?.toggleAttribute('hidden', !needsAttention);
+    activeCard?.querySelector('[data-card-retry]')?.toggleAttribute('hidden', needsAttention || !retryScheduled);
+    activeCard?.querySelector('[data-card-notes]')?.toggleAttribute('hidden', !done);
+  };
+  syncRecordingStatus(badge.dataset.state, badge.textContent,
+    badge.dataset.needsAttention === 'true', badge.dataset.retryScheduled === 'true');
+  if (retryPanel) {
+    const feedback = retryPanel.querySelector('[data-retry-feedback]');
+    const signal = cleanupController.signal;
+    const rawTranscript = recordingShell.querySelector('[data-follow-local-raw]');
+    let body = retryPanel.querySelector('[data-retry-body]');
+    let pending = false;
+    let statusRequest = 0;
+    let statusETag = '';
+    let idleDelay = 5000;
+    let timer;
+    let transcriptRefresh;
+    let navigation;
+    let firstDetailsOpen;
+    let firstFocusId;
+    let rawFocus;
+    const notice = (message, visual = true) => {
+      feedback.classList.toggle('visually-hidden', !visual);
+      if (feedback.textContent !== message) feedback.textContent = message;
+    };
+    // Idle retry panels keep checking at a slower cadence so a retry started
+    // elsewhere can be observed even if it starts and finishes between checks.
+    const schedule = (delay = body.dataset.active === 'true' ? 1200 : idleDelay) => {
+      clearTimeout(timer);
+      if (!signal.aborted && !pending && !document.hidden) {
+        timer = setTimeout(() => void refreshRetry(), delay);
+      }
+    };
+    const transcriptActive = () => !signal.aborted && !document.hidden && !navigation
+      && recordingShell.dataset.activePanel === 'transcript';
+    const shownRawVersion = () => rawTranscript?.querySelector('[data-local-raw-version]')?.dataset.localRawVersion;
+    const needsRawRefresh = () => rawTranscript && body.dataset.rawVersion
+      && body.dataset.rawVersion !== shownRawVersion()
+      && new URLSearchParams(location.search).get('view') !== 'corrected';
+    const canRefreshRaw = () => transcriptActive() && !activeDialog
+      && !rawTranscript.querySelector('.seg.editing, .seg.saving')
+      && !recordingShell.querySelector('.ws-find[open] #replace-row[data-transcript-editable="true"]:not([hidden])')
+      && !recordingShell.querySelector('.ws-speaker-sheet:not([hidden]), .speaker-pill[open], .speaker-editor[aria-busy="true"]')
+      && !document.querySelector('#name-speakers-backdrop:is([open], [data-busy]), #ws-merge-confirm[open]');
+    const canRevealFirst = () => transcriptActive() && !activeDialog
+      && !document.fullscreenElement && !document.body.classList.contains('ws-transcript-full')
+      && !document.activeElement.closest('input, textarea, select, [contenteditable]')
+      && !recordingShell.querySelector('[data-workspace-note-form]:not([hidden])');
+    document.addEventListener('htmx:beforeRequest', event => {
+      const {elt, target, xhr} = event.detail;
+      if (elt === retryPanel && (target === appView || target === rawTranscript)) {
+        transcriptRefresh = xhr;
+      } else if (target === appView) {
+        navigation = xhr;
+        transcriptRefresh?.abort();
+        xhr.addEventListener('loadend', () => {
+          if (navigation === xhr) navigation = null;
+        }, {once:true});
+      }
+    }, {signal});
+    const firstDetailsSelectors = ['.recording-more', '#recording-advanced', '#recording-local-data',
+      '#subscription-independence', '#note-generation-settings', '[data-attempt-ledger]',
+      'details:has(> #retry-technical-details)', 'details:has(> #retry-managed-help)'];
+    const restoreFirstDetails = event => {
+      if (event.detail.xhr !== transcriptRefresh || event.detail.target?.id !== 'app-view') return;
+      document.removeEventListener('htmx:afterSwap', restoreFirstDetails);
+      firstDetailsOpen.forEach(selector => {
+        const details = document.querySelector(selector);
+        if (details) details.open = true;
+      });
+      if (firstFocusId !== null && document.activeElement === document.body) {
+        const target = document.getElementById(firstFocusId) || document.getElementById('transcript');
+        target?.focus({preventScroll:true});
+      }
+    };
+    document.addEventListener('htmx:beforeSwap', event => {
+      if (event.detail.xhr !== transcriptRefresh) return;
+      if (event.detail.target === appView) {
+        if (!canRevealFirst()) {
+          event.preventDefault();
+          return;
+        }
+        firstDetailsOpen = firstDetailsSelectors.filter(selector => recordingShell.querySelector(selector)?.open);
+        firstFocusId = appView.contains(document.activeElement) ? document.activeElement.id : null;
+        // The old workspace cleans up its listeners during the swap.
+        document.addEventListener('htmx:afterSwap', restoreFirstDetails);
+        transcriptRefresh.addEventListener('loadend', () => {
+          document.removeEventListener('htmx:afterSwap', restoreFirstDetails);
+        }, {once:true});
+        return;
+      }
+      const version = event.detail.xhr.getResponseHeader('X-Localplaud-Raw-Version');
+      if (!event.detail.shouldSwap || !needsRawRefresh() || !canRefreshRaw()
+          || version !== body.dataset.rawVersion) {
+        event.preventDefault();
+        return;
+      }
+      const focused = document.activeElement;
+      const segment = focused.closest('.seg');
+      rawFocus = rawTranscript.contains(segment) ? {
+        start: segment.dataset.start, end: segment.dataset.end,
+        control: ['.ts', '.who', '.seg-copy', '.editbtn'].find(selector => focused.matches(selector))
+      } : null;
+    }, {signal});
+    rawTranscript?.addEventListener('htmx:afterSwap', event => {
+      if (event.detail.xhr !== transcriptRefresh) return;
+      const template = rawTranscript.querySelector('template[data-raw-speaker-controls]');
+      if (template) {
+        const content = template.content;
+        const legend = document.getElementById('legend');
+        const focused = legend.contains(document.activeElement) ? document.activeElement : null;
+        const speakerKey = focused?.closest('.speaker-pill')?.querySelector('.swatch').dataset.spk;
+        legend.replaceChildren(...content.querySelector('[data-legend]').childNodes);
+        document.querySelector('[data-speaker-name-rows]').replaceChildren(
+          ...content.querySelector('[data-name-rows]').childNodes
+        );
+        const speakers = JSON.parse(content.querySelector('script').textContent);
+        legend.hidden = !speakers.speakers.length;
+        const menu = document.getElementById('menu-name-speakers');
+        if (legend.hidden && menu === document.activeElement) menu.closest('details').querySelector('summary').focus();
+        menu.hidden = legend.hidden;
+        template.remove();
+        document.dispatchEvent(new CustomEvent('localplaud:raw-speakers', {detail:speakers}));
+        if (focused) {
+          const replacement = speakerKey
+            ? legend.querySelector(`.swatch[data-spk="${CSS.escape(speakerKey)}"]`)?.closest('summary')
+            : legend.querySelector('#speaker-suggestion-hint');
+          (replacement || rawTranscript).focus({preventScroll:true});
+        }
+      }
+      if (!rawFocus) return;
+      const {start, end, control} = rawFocus;
+      const match = [...rawTranscript.querySelectorAll('.seg')].find(
+        segment => segment.dataset.start === start && segment.dataset.end === end
+      );
+      ((control && match?.querySelector(control)) || rawTranscript).focus({preventScroll:true});
+      rawFocus = null;
+    }, {signal});
+    const revealTranscript = async () => {
+      if (transcriptRefresh || !transcriptActive()) return;
+      const replaceRaw = needsRawRefresh();
+      const revealFirst = {{ f.reveal_first_transcript | tojson }}
+        && !!recordingShell.querySelector('[data-retry-empty]') && !!body.dataset.rawVersion;
+      if (!replaceRaw && !revealFirst) return;
+      if (replaceRaw ? (!canRefreshRaw() || rawTranscript.classList.contains('htmx-request'))
+                     : !canRevealFirst()) {
+        return;
+      }
+      try {
+        if (replaceRaw) {
+          const url = new URL(rawTranscript.getAttribute('hx-get'), location.href);
+          url.searchParams.set('source', 'local');
+          url.searchParams.set('tab', 'transcript');
+          url.searchParams.set('include_speakers', 'true');
+          await window.htmx.ajax('GET', url.pathname + url.search, {
+            source: retryPanel, target: rawTranscript, swap: 'innerHTML focus-scroll:false'
+          });
+        } else {
+          // First publication needs the workspace controls that did not exist
+          // in the empty view, including the player tools and transcript editor.
+          const url = new URL(location.href);
+          url.searchParams.set('workspace', 'true');
+          url.searchParams.set('preserve_filelist', 'true');
+          await window.htmx.ajax('GET', url.pathname + url.search, {
+            source: retryPanel, target: appView, select: '#app-view',
+            swap: 'outerHTML transition:false focus-scroll:false'
+          });
+        }
+      } catch {
+        // Recheck only while this workspace is still mounted.
+      } finally {
+        transcriptRefresh = null;
+        if (!signal.aborted && (revealFirst || needsRawRefresh())) schedule(2500);
+      }
+    };
+    retryPanel.addEventListener('localplaud:transcript-open', revealTranscript, {signal});
+    const refreshRetry = async (message = '') => {
+      const request = ++statusRequest;
+      const headers = statusETag ? {'If-None-Match': statusETag} : {};
+      try {
+        const response = await fetch(retryPanel.dataset.statusUrl, {signal, headers, cache:'no-store'});
+        if (signal.aborted || request !== statusRequest) return;
+        if (response.status === 304) {
+          idleDelay = Math.min(30000, idleDelay * 2);
+          pending = false;
+          if (message) notice(message);
+          else if (feedback.dataset.unavailable) {
+            notice(body.querySelector('[data-retry-announcement]')?.textContent.replace(/\s+/g, ' ').trim() || '', false);
+          }
+          delete feedback.dataset.unavailable;
+          schedule();
+          void revealTranscript();
+          return;
+        }
+        if (!response.ok) throw new Error();
+        const page = new DOMParser().parseFromString(await response.text(), 'text/html');
+        const updated = page.querySelector('[data-retry-body]');
+        if (!updated) throw new Error();
+        if (signal.aborted || request !== statusRequest) return;
+        idleDelay = 5000;
+        statusETag = response.headers.get('ETag') || '';
+        const announcement = updated.querySelector('[data-retry-announcement]')?.textContent.replace(/\s+/g, ' ').trim();
+        const previous = body.querySelector('[data-retry-announcement]')?.textContent.replace(/\s+/g, ' ').trim();
+        for (const details of updated.querySelectorAll('[data-retry-details]')) {
+          const id = CSS.escape(details.querySelector('summary').id);
+          details.open = !!body.querySelector('#' + id)?.parentElement.open;
+        }
+        if (!body.isEqualNode(updated)) {
+          const focused = body.contains(document.activeElement) ? document.activeElement : null;
+          const replacement = focused?.id && updated.querySelector('#' + CSS.escape(focused.id));
+          body.replaceWith(updated);
+          body = updated;
+          if (focused) (replacement || retryPanel.querySelector('h2')).focus({preventScroll:true});
+        }
+        const details = recordingShell.querySelector('#processing-details');
+        const updatedDetails = page.querySelector('#processing-details');
+        if (updatedDetails) {
+          const ledger = details?.querySelector('[data-attempt-ledger]');
+          const updatedLedger = updatedDetails.querySelector('[data-attempt-ledger]');
+          if (updatedLedger && ledger) updatedLedger.open = ledger.open;
+          if (!details) {
+            recordingShell.querySelector('#recording-advanced .recording-advanced-body').append(updatedDetails);
+          } else if (!details.isEqualNode(updatedDetails)) {
+            const ledgerFocused = ledger?.contains(document.activeElement);
+            details.before(updatedDetails);
+            window.htmx.remove(details);
+            if (ledgerFocused) {
+              (updatedLedger?.querySelector('summary') ||
+                recordingShell.querySelector('#recording-advanced > summary')).focus({preventScroll:true});
+            }
+          }
+        }
+        if (body.dataset.fileStatus) {
+          syncRecordingStatus(body.dataset.fileStatus, body.dataset.fileStatusLabel,
+            body.dataset.needsAttention === 'true', body.dataset.retryScheduled === 'true');
+          const hasIntent = body.dataset.hasIntent === 'true';
+          recordingShell.querySelectorAll('[data-general-reprocess]').forEach(button => {
+            if (hasIntent && button === document.activeElement) {
+              button.closest('details').querySelector('summary').focus({preventScroll:true});
+            }
+            button.hidden = hasIntent;
+          });
+          if (hasIntent) {
+            const showProgress = body.dataset.fileStatus === 'processing';
+            recordingShell.querySelectorAll('[data-generation-progress]').forEach(card => {
+              card.hidden = !showProgress;
+            });
+          }
+        }
+        pending = false;
+        if (message) notice(message);
+        else if (announcement !== previous || feedback.dataset.unavailable) notice(announcement || '', false);
+        delete feedback.dataset.unavailable;
+        schedule();
+        void revealTranscript();
+      } catch {
+        if (signal.aborted || request !== statusRequest) return;
+        pending = false;
+        feedback.dataset.unavailable = 'true';
+        notice(tr('Could not check transcription status. Checking again shortly.'));
+        schedule(5000);
+      }
+    };
+    document.addEventListener('visibilitychange', () => {
+      clearTimeout(timer);
+      if (!document.hidden && !pending) void refreshRetry();
+    }, {signal});
+    signal.addEventListener('abort', () => clearTimeout(timer), {once:true});
+    retryPanel.addEventListener('submit', async event => {
+      const form = event.target.closest('[data-retry-form]');
+      if (!form) return;
+      event.preventDefault();
+      if (pending || body.dataset.active === 'true') return;
+      pending = true;
+      statusRequest++;
+      clearTimeout(timer);
+      const button = form.querySelector('button');
+      const resume = form.hasAttribute('data-retry-resume');
+      button.setAttribute('aria-disabled', 'true');
+      retryPanel.querySelector('h2').focus({preventScroll:true});
+      notice(tr(resume ? 'Resuming processing…' : 'Starting transcription retry…'));
+      try {
+        const response = await fetch(form.action, {method:'POST', body:new FormData(form), signal});
+        if (response.redirected || (resume ? !response.ok : response.status !== 202)) {
+          const data = await response.json().catch(() => ({}));
+          button.removeAttribute('aria-disabled');
+          await refreshRetry(tr(typeof data.detail === 'string' ? data.detail : 'Could not start the transcription retry.'));
+          return;
+        }
+        button.removeAttribute('aria-disabled');
+        notice(tr(resume ? 'Resume request accepted.' : 'Transcription retry accepted.'));
+        await refreshRetry();
+      } catch {
+        if (signal.aborted) return;
+        button.removeAttribute('aria-disabled');
+        await refreshRetry(tr('Could not confirm the request. Check the latest status before trying again.'));
+      }
+    }, {signal});
+    schedule();
+    void revealTranscript();
+  }
   // Friendly generation progress: reuse the read-only per-recording status
   // endpoint. The empty state reloads once work reaches a terminal state;
   // when usable content is already on screen only the header label updates.
@@ -898,12 +1226,14 @@
     const pendingStates=['processing','downloaded','downloading'];
     const terminalStates=['done','partial','error'];
     const initiallyProcessing={{ (f.status == 'processing') | tojson }};
-    if(!progressEmpty&&!initiallyProcessing)return;
+    const initiallyHasLocalTranscript={{ f.has_local_transcript | tojson }};
+    const retryOwnsProgress = () => retryPanel?.querySelector('[data-has-intent="true"], [data-active="true"]');
+    if(retryOwnsProgress()||(!progressEmpty&&!initiallyProcessing))return;
     let statusTimer=null;
     cleanupController.signal.addEventListener('abort',()=>{if(statusTimer)clearTimeout(statusTimer);},{once:true});
     const friendly=status=>status==='processing'?tr('Generating…'):tr('Queued for generation');
     const tick=async()=>{
-      if(cleanupController.signal.aborted)return;
+      if(cleanupController.signal.aborted||retryOwnsProgress())return;
       let data=null;
       try{
         const response=await fetch('/api/imports/plaud/files/{{ f.id }}/audio/status',{signal:cleanupController.signal});
@@ -911,8 +1241,12 @@
       }catch(error){if(error.name==='AbortError')return;}
       // An HTMX navigation may have torn this workspace down while the fetch
       // or JSON body was resolving: never touch the DOM or refresh after that.
-      if(cleanupController.signal.aborted)return;
+      if(cleanupController.signal.aborted||retryOwnsProgress())return;
       const status=typeof data?.status==='string'?data.status:null;
+      if(!initiallyHasLocalTranscript&&data?.has_local_transcript&&recordingShell.dataset.activePanel==='transcript'){
+        location.reload();
+        return;
+      }
       if(status&&pendingStates.includes(status)){
         if(progressEmpty&&!progressEmpty.hasAttribute('data-static-title'))document.getElementById('generation-progress-title').textContent=friendly(status);
         if(stateLabel)stateLabel.textContent=friendly(status);
@@ -960,7 +1294,7 @@
   };
   const syncFilelistTab=name=>document.querySelectorAll('#recording-file-list [data-recording-id]').forEach(link=>{for(const attribute of ['href','hx-get']){const raw=link.getAttribute(attribute);if(raw)link.setAttribute(attribute,workspacePathForTab(raw,name));}});
   const activePanelName=()=>document.querySelector('.tabs>button.on')?.dataset.panel||'transcript';
-  const activatePanel=(requested,push=false)=>{if(requested==='ask'&&!askDock)requested='notes';const previous=activePanelName();if(requested==='ask'&&previous!=='ask')askDockLayout.dataset.previousPanel=previous;const dockRequest=requested==='ask'&&askDockMedia.matches,name=dockRequest?'transcript':requested,button=(name==='notes'&&document.querySelector('.tabs>button[data-note-target].on'))||document.querySelector(`.tabs>button[data-panel="${name}"]`);if(!button)return;recordingShell.dataset.activePanel=name;if(dockRequest)setAskDock(true);document.querySelectorAll('.tabs>button').forEach(item=>{const active=item===button;item.classList.toggle('on',active);item.setAttribute('aria-selected',String(active));item.tabIndex=active?0:-1;});panels.forEach(panel=>{if(panel===askDock&&askDockMedia.matches)panel.hidden=!askDockLayout.classList.contains('ask-dock-open');else panel.hidden=panel.dataset.panel!==name;});syncFilelistTab(name);if(push){const url=new URL(location.href);url.searchParams.set('tab',requested);if(requested!=='notes'){url.searchParams.delete('note');url.searchParams.delete('note_id');}pushWorkspaceUrl(url,{localplaudTab:requested});}};
+  const activatePanel=(requested,push=false)=>{if(requested==='ask'&&!askDock)requested='notes';const previous=activePanelName();if(requested==='ask'&&previous!=='ask')askDockLayout.dataset.previousPanel=previous;const dockRequest=requested==='ask'&&askDockMedia.matches,name=dockRequest?'transcript':requested,button=(name==='notes'&&document.querySelector('.tabs>button[data-note-target].on'))||document.querySelector(`.tabs>button[data-panel="${name}"]`);if(!button)return;recordingShell.dataset.activePanel=name;if(dockRequest)setAskDock(true);document.querySelectorAll('.tabs>button').forEach(item=>{const active=item===button;item.classList.toggle('on',active);item.setAttribute('aria-selected',String(active));item.tabIndex=active?0:-1;});panels.forEach(panel=>{if(panel===askDock&&askDockMedia.matches)panel.hidden=!askDockLayout.classList.contains('ask-dock-open');else panel.hidden=panel.dataset.panel!==name;});syncFilelistTab(name);if(push){const url=new URL(location.href);url.searchParams.set('tab',requested);if(requested!=='notes'){url.searchParams.delete('note');url.searchParams.delete('note_id');}pushWorkspaceUrl(url,{localplaudTab:requested});}if(name==='transcript')retryPanel?.dispatchEvent(new Event('localplaud:transcript-open'));};
   document.querySelectorAll('.tabs>button').forEach(button=>button.onclick=()=>{if(!button.dataset.noteTarget)activatePanel(button.dataset.panel,true);});
   const mindmapPreview = recordingShell.querySelector('[data-mindmap-preview]');
   if (mindmapPreview) {
@@ -1017,8 +1351,11 @@
   // the server-rendered legend swatches share the same mapping
   colorSegments(document);
   document.addEventListener('htmx:afterSwap',event=>colorSegments(event.target),{signal:cleanupController.signal});
-  document.querySelectorAll('.legend .swatch[data-spk]').forEach(sw=>{ const i=window.spkColor(sw.dataset.spk);
-    sw.style.background=`var(${vars[i]})`; });
+  const colorLegend = () => document.querySelectorAll('.legend .swatch[data-spk]').forEach(sw => {
+    sw.style.background = `var(${vars[window.spkColor(sw.dataset.spk)]})`;
+  });
+  colorLegend();
+  document.addEventListener('localplaud:raw-speakers', colorLegend, {signal:cleanupController.signal});
   // single-file Ask: suggested-question chips fill the input (grounded, non-mutating)
   document.querySelectorAll('.ask-chip').forEach(chip=>chip.onclick=()=>{
     const q=document.getElementById('ask-q'); if(!q)return; q.value=chip.dataset.q; if(q.form?.dataset.askBusy==='true'){q.focus();return;} q.form?.requestSubmit(); });
@@ -1030,6 +1367,7 @@
   "durationSeconds": (f.duration_ms or 0) / 1000,
   "canEdit": f.can_edit,
   "revision": f.corrected_revision or 0,
+  "editRawVersion": f.edit_raw_version,
   "view": ('raw' if f.transcript and f.transcript.kind == 'raw ASR' else 'corrected'),
   "speakers": f.speakers,
   "fallback_names": f.speaker_fallback_names | default({}),

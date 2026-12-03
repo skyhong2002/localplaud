@@ -820,7 +820,10 @@ def test_processing_recording_shows_friendly_progress(monkeypatch, tmp_path):
         assert term not in progress_block
     # No Generate CTA while work is pending, and the header label is live.
     assert 'data-open-generate><svg' not in r.text
-    assert 'id="recording-state-label" aria-live="polite">Generating…' in r_assets
+    state_label = re.search(r'<span\b[^>]*\bid="recording-state-label"[^>]*>([^<]*)</span>', r.text)
+    assert state_label is not None
+    assert 'aria-live="polite"' in state_label[0]
+    assert state_label[1] == "Generating…"
     # The poller reuses the existing read-only status endpoint with cleanup.
     assert "/api/imports/plaud/files/r7/audio/status" in r_assets
     assert "if(statusTimer)clearTimeout(statusTimer)" in r_assets
@@ -835,7 +838,11 @@ def test_processing_recording_shows_friendly_progress(monkeypatch, tmp_path):
     # re-check: it cannot race an HTMX navigation that detached #app-view the
     # way an in-flight htmx.ajax swap could, and the URL keeps tab context.
     assert "htmx.ajax" not in r.text.split("terminalStates.includes(status)", 1)[1].split("}", 3)[0]
-    assert r.text.index("if(cleanupController.signal.aborted)return;") < r.text.index("terminalStates.includes(status)")
+    poller = r.text.split("const pendingStates=", 1)[1].split("const noteTemplateSelect=", 1)[0]
+    assert poller.index("if(response.ok)data=await response.json();") < poller.index(
+        "if(cleanupController.signal.aborted||retryOwnsProgress())return;",
+        poller.index("if(response.ok)data=await response.json();"),
+    ) < poller.index("terminalStates.includes(status)")
     assert "location.reload();" in r.text.split("terminalStates.includes(status)", 1)[1][:400]
     assert ".generate-progress-icon { animation: generate-spin" in r_assets
     assert "@media (prefers-reduced-motion: no-preference)" in r_assets
@@ -1089,7 +1096,7 @@ def test_detail_page_renders(monkeypatch, tmp_path):
     assert "dialogOpener?.focus()" in r_assets
     assert "body.dialog-open { overflow: hidden; }" in r_assets
     assert 'data-close-popover aria-label="Close"' in r_assets
-    assert "const workspacePopovers=" in r_assets
+    assert ".transcript-tool,.speaker-pill,.recording-more" in r_assets
     assert "closeWorkspacePopover(open)" in r_assets
     assert ".md table { display: block; width: 100%; max-width: 100%; margin: .8em 0; border-collapse: collapse; font-size: 13px; overflow-x: auto; }" in r_assets
     # Mirrored note images must never exceed the note column or the viewport.
