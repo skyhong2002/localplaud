@@ -344,7 +344,7 @@ wheels = [
 
 [[package]]
 name = "assemblyai"
-version = "0.64.26"
+version = "1.10.11"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx" },
@@ -353,9 +353,9 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "websockets" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/46/e2/1312ed899cc6f8690bba3159c0bdf1cacc6127052cdbb1e9a5947e052c41/assemblyai-0.64.26.tar.gz", hash = "sha256:7ca174b09f8505f4e565c8de4855486e6dc5511b3db24a4cc02f798db9dca16e", size = 94610, upload-time = "2026-07-07T22:51:54.288Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/58/d0/262686da336618947072b56151faed3ed75d88a1b3aedd966f82f34b9b10/assemblyai-1.10.11.tar.gz", hash = "sha256:f522354b68208811686e7280d867b715d53904387281ad456212fb687e8592da", size = 213902, upload-time = "2026-11-17T01:41:08.467Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/3b/9d/192cb56f4d58a6d22b3fb42d9342ae1080b3d3d0efd2ed5a29a1b9fcbd62/assemblyai-0.64.26-py3-none-any.whl", hash = "sha256:9f98a28695eea93455f0902130eec90efde27b5cf018643f39c4f3d1df1718ce", size = 83498, upload-time = "2026-07-07T22:51:53.321Z" },
+    { url = "https://files.pythonhosted.org/packages/c0/b8/d4fdeee2dd3f1b7a0ed5a2c79f796a07312facf2378c4d8755843733dcee/assemblyai-1.10.11-py3-none-any.whl", hash = "sha256:0762f197a7209aa4e474f3f7c4416addc89ca953362ed535a2d7319b8d2be7fb", size = 208991, upload-time = "2026-11-17T01:41:06.844Z" },
 ]
 
 [[package]]
