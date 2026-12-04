@@ -622,6 +622,8 @@ def get_settings(reload: bool = False) -> Settings:
         # secret references (provider connections, the OpenAI budget gate)
         # resolve through os.environ, so export the same .env into the process
         # without overriding variables set by the service manager.
-        load_dotenv(override=False)
+        env_file = Settings.model_config["env_file"]
+        if env_file is not None:
+            load_dotenv(dotenv_path=env_file, override=False)
         _settings = Settings()
     return _settings
