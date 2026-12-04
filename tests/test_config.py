@@ -3,6 +3,7 @@
 import os
 
 import pytest
+from dotenv import load_dotenv
 from pydantic import ValidationError
 
 from localplaud.config import Settings
@@ -105,3 +106,21 @@ def test_get_settings_reload(monkeypatch, tmp_path):
     # at teardown, but the cached object would not be).
     monkeypatch.delenv("LOCALPLAUD_ASR__PROVIDER")
     assert config.get_settings(reload=True).asr.provider == "faster-whisper"
+
+
+def test_get_settings_loads_provider_secrets_from_working_directory(monkeypatch, tmp_path):
+    _isolate(monkeypatch, tmp_path)
+    import localplaud.config as config
+
+    monkeypatch.setattr(config, "_settings", None)
+    monkeypatch.setattr(config, "load_dotenv", load_dotenv)
+    monkeypatch.setitem(config.Settings.model_config, "env_file", ".env")
+    monkeypatch.setenv("LOCALPLAUD_WORKER_TOKEN", "")
+    monkeypatch.delenv("LOCALPLAUD_WORKER_TOKEN")
+    monkeypatch.setenv("LOCALPLAUD_ASR__PROVIDER", "openai")
+    (tmp_path / ".env").write_text(
+        "LOCALPLAUD_WORKER_TOKEN=test-worker-token\nLOCALPLAUD_ASR__PROVIDER=deepgram\n"
+    )
+
+    assert config.get_settings().asr.provider == "openai"
+    assert os.environ["LOCALPLAUD_WORKER_TOKEN"] == "test-worker-token"
