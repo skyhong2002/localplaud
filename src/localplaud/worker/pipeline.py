@@ -47,7 +47,7 @@ from ..db.models import Summary as SummaryRow
 from ..db.models import Transcript as TranscriptRow
 from ..db.session import session_scope
 from ..db.tenancy import scoped_to_file
-from ..llm.base import capture_resolved_models
+from ..llm.base import build_llm, capture_resolved_models
 from ..note_speakers import SPEAKER_ATTRIBUTION_PROMPT_VERSION, anonymous_summary_content
 from ..providers.fallback import candidate_snapshots, is_retryable_fallback_error
 from ..providers.service import lock_library_profile_resolution, resolve_recording_profile
@@ -1221,7 +1221,10 @@ def _llm_projected_usage(
             "projection": True,
         }
     chunk_chars = settings.pipeline.summary_chunk_chars
-    if settings.llm.provider in {"ollama", "localplaud-worker"}:
+    reasoning_tokens = summarize.note_reasoning_tokens(settings) if stage == "summarize" else 0
+    if reasoning_tokens:
+        chunk_chars = summarize._note_chunk_chars(settings, build_llm(settings.llm))
+    elif settings.llm.provider in {"ollama", "localplaud-worker"}:
         chunk_chars = min(chunk_chars, settings.llm.ollama.summary_chunk_chars)
     elif settings.pipeline.note_quality == "standard":
         # Hosted providers take the whole transcript in one request.
@@ -1250,7 +1253,7 @@ def _llm_projected_usage(
     )
     return {
         "input_chars": math.ceil(chars * (1.5 if chunks > 1 else 1.0)),
-        "output_tokens": max_output_tokens,
+        "output_tokens": max_output_tokens + requests * reasoning_tokens,
         "requests": requests,
         "projection": True,
     }

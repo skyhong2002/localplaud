@@ -671,3 +671,19 @@ def test_standard_is_split_only_beyond_the_single_pass_budget(monkeypatch):
     assert result["coverage"]["chunks"] > 1
     joined = "\n".join(llm.prompts)
     assert "第0段內容" in joined and "第199段內容" in joined
+
+
+def test_note_reasoning_tokens_reserve_budget_for_reasoning_providers():
+    from localplaud.config import Settings
+    from localplaud.worker.summarize import note_reasoning_tokens
+
+    # Local providers spend no hidden reasoning tokens.
+    assert note_reasoning_tokens(Settings(llm={"provider": "ollama"})) == 0
+    # The AI gateway defaults to high effort and needs a separate reasoning reserve.
+    assert note_reasoning_tokens(Settings(llm={"provider": "ai-gateway"})) == 24_000
+    gateway_low = {"provider": "ai-gateway", "ai_gateway": {"reasoning_effort": "low"}}
+    assert note_reasoning_tokens(Settings(llm=gateway_low)) == 4_000
+    # OpenAI only reserves when a reasoning effort is configured.
+    assert note_reasoning_tokens(Settings(llm={"provider": "openai"})) == 0
+    openai_medium = {"provider": "openai", "openai": {"reasoning_effort": "medium"}}
+    assert note_reasoning_tokens(Settings(llm=openai_medium)) == 8_000

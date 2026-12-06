@@ -120,6 +120,17 @@ def _summary_chunk_chars(settings: Settings, llm) -> int:
     return settings.pipeline.summary_chunk_chars
 
 
+def note_reasoning_tokens(settings: Settings) -> int:
+    """Reserve reasoning tokens separately from the intended note text budget."""
+    provider = settings.llm.provider
+    if provider not in {"openai", "ai-gateway"}:
+        return 0
+    config = getattr(settings.llm, provider.replace("-", "_"))
+    return {"low": 4_000, "medium": 8_000, "high": 24_000, "xhigh": 24_000}.get(
+        config.reasoning_effort, 0
+    )
+
+
 _COVERAGE_PROMPT = """\
 Extract faithful coverage notes from transcript part {part} of {total}.
 Preserve decisions, facts, names, numbers, questions, and action items. Keep the
@@ -300,7 +311,7 @@ Transcript evidence:
             "with Taiwan wording for Chinese recordings."
         ),
         temperature=0.1,
-        max_tokens=120,
+        max_tokens=120 + note_reasoning_tokens(settings),
         json_schema=_TITLE_REPAIR_SCHEMA,
     )
     try:
@@ -340,7 +351,7 @@ Transcript evidence:
             "recordings. Return no note or explanation."
         ),
         temperature=0.1,
-        max_tokens=120,
+        max_tokens=120 + note_reasoning_tokens(settings),
         json_schema=_TITLE_REPAIR_SCHEMA,
     )
     try:
@@ -408,6 +419,7 @@ def _prepare_source(
             lines.append(f"{seg.speaker}: {text}" if seg.speaker else text)
         transcript_text = "\n".join(lines)
     chunk_chars = _note_chunk_chars(settings, llm)
+    reasoning_tokens = note_reasoning_tokens(settings)
     chunks = _chunk_text(transcript_text, chunk_chars)
     map_calls = 0
     reduce_calls = 0
@@ -417,6 +429,7 @@ def _prepare_source(
     else:
         strategy = "hierarchical"
         notes = []
+        map_tokens = 240 if title_only else (2400 if detail_sections is not None else 1200)
         for idx, chunk in enumerate(chunks, start=1):
             prompt = _COVERAGE_PROMPT.format(part=idx, total=len(chunks), text=chunk)
             if title_only:
@@ -441,9 +454,7 @@ def _prepare_source(
                         "long transcript. Never invent facts. Reply in the source language."
                     ),
                     temperature=0.1,
-                    max_tokens=240
-                    if title_only
-                    else (2400 if detail_sections is not None else 1200),
+                    max_tokens=map_tokens + reasoning_tokens,
                 )
             )
             map_calls += 1
@@ -467,7 +478,7 @@ def _prepare_source(
                 prompt,
                 system="Preserve coverage while consolidating notes. Never invent facts.",
                 temperature=0.1,
-                max_tokens=reduction_max_tokens,
+                max_tokens=reduction_max_tokens + reasoning_tokens,
             )
 
         notes, reduction = reduce_notes(notes, chunk_chars, reduce)
@@ -565,7 +576,8 @@ def summarize(
             "from the whole recording's evidence."
         )
     system = "\n\n".join(filter(None, [system, body_policy, TITLE_INSTRUCTIONS]))
-    output_tokens = 800 if sections else 3000
+    reasoning_tokens = note_reasoning_tokens(settings)
+    output_tokens = (800 if sections else 3000) + reasoning_tokens
     raw_content = llm.complete(
         prompt,
         system=system,
@@ -584,7 +596,7 @@ def summarize(
         "instructions": body_policy,
         "section_instructions": SECTION_INSTRUCTIONS if sections else None,
         "output_tokens": output_tokens,
-        "section_output_tokens": 2400 if sections else None,
+        "section_output_tokens": 2400 + reasoning_tokens if sections else None,
         "chunk_chars": _note_chunk_chars(settings, llm),
         "context_tokens": getattr(getattr(llm, "cfg", None), "context_tokens", None),
     }
@@ -598,7 +610,7 @@ def summarize(
                 f"\nTranscript evidence:\n---\n{source_text}\n---\n",
                 system="Name the recording from the evidence, never from template instructions.",
                 temperature=0.1,
-                max_tokens=120,
+                max_tokens=120 + reasoning_tokens,
                 json_schema=_TITLE_REPAIR_SCHEMA,
             )
             try:
