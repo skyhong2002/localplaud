@@ -182,11 +182,15 @@ starting CPU inference on the shared host.
   real client addresses.
 - The Plaud MCP gets a dedicated `HOME`, so its rotating OAuth refresh token is
   not shared with any other Plaud client on the host.
-- HTTPS ingress is a separate host for now: the previous controller's Caddy keeps
-  terminating TLS for `plaud.observe.tw` (DNS unchanged) and proxies to the
-  controller over Tailscale. The controller host cannot accept inbound 80/443 from
-  the internet, so moving ingress onto it means a Cloudflare Tunnel, whose free
-  plan caps request bodies at 100 MB and waits at most 100 seconds for a response.
+- HTTPS ingress (since 2026-12-07): `plaud.observe.tw` is a proxied Cloudflare DNS
+  record pointing at the controller host's Cloudflare Tunnel, whose ingress rule
+  targets the app's tailnet address. The host cannot accept inbound 80/443 from
+  the internet. Zone rules for this hostname redirect HTTP to HTTPS with 308,
+  bypass the edge cache and disable email obfuscation (it rewrites HTML). On the
+  Free plan Cloudflare rejects request bodies over 100 MB and waits at most 100
+  seconds for a response, so very large manual uploads must be split or
+  compressed first. Plaud recordings are unaffected because the server downloads
+  them itself.
 
 ### Mac mini (Apple Silicon) — previous production controller
 
