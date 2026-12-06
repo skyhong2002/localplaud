@@ -190,9 +190,10 @@ The production deployment is one controller plus one worker. Since 2026-08-19,
 the system default sends ASR to the WSL CUDA worker after a clean
 `large-v3-turbo` validation run:
 
-- **Controller**: the M4 Mac mini runs the Web App, polling, durable scheduler,
-  WhisperX word alignment, transcript correction, and library Ask. Mac MLX ASR
-  remains an explicit alternate profile, not the production default.
+- **Controller**: since 2026-12-07 a Linux server (previously the M4 Mac mini)
+  runs the Web App, polling, durable scheduler, transcript correction, and
+  library Ask. It runs no model locally; Mac MLX ASR profiles no longer apply to
+  production.
 - **Worker**: a WSL2 host with an RTX 5060, running the pinned CUDA image
   (PyTorch 2.8 / CUDA 12.8 / TorchCodec 0.7 / pyannote 4), reached over
   Tailscale at its tailnet address on port 8081. The execution profile

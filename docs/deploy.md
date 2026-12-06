@@ -145,7 +145,8 @@ offline deployments.
 ## The reference deployment
 
 > **Decision (2026-07-31):** multi-host *web* deployments were dropped. There is
-> exactly one production instance — the Mac mini below — plus one private WSL
+> exactly one production instance — since 2026-12-07 the Linux controller on
+> `sky-server` described below (previously the Mac mini) — plus one private WSL
 > CUDA worker it dispatches GPU stages to (see
 > [remote-worker.md](remote-worker.md)). The former NVIDIA
 > (`nvplaud.observe.tw`) and Oracle (`plaud.skyhong.tw`) standalone instances
@@ -160,7 +161,34 @@ and installed as `/etc/dokploy/traefik/dynamic/localplaud-legacy.yml`.
 Traefik watches that directory and reloads changes automatically. This route needs
 no application container on Oracle. The production controller still enforces login.
 
-### 1. Mac mini (Apple Silicon) → `plaud.observe.tw` (production controller)
+### 1. Linux controller → `plaud.observe.tw` (production, since 2026-12-07)
+
+The controller only stores and serves: the Web App, SQLite database, recordings,
+Plaud polling, durable scheduler and the voice-identity watcher. It runs no model
+locally. Transcription, diarization, embeddings and local notes go to the WSL
+CUDA worker; voice embeddings run in the worker's container over SSH; cloud note
+and correction stages go through the AI gateway. Keep the legacy ASR fallback empty
+(`[asr] fallback = []`) so an unavailable worker fails the stage instead of
+starting CPU inference on the shared host.
+
+- Native install from the release's lockfile (Python 3.12):
+  `uv sync --frozen --no-dev --extra faster-whisper --extra diarize --extra forced-align --extra vad --extra local-llm --extra cloud`.
+- Two systemd units run as the service user: `localplaud run` and
+  `python -m localplaud.voice_service --watch`. Stop the main unit with
+  `KillMode=mixed`, so only the main process receives SIGTERM and drains its
+  workers (see [maintenance](maintenance.md)).
+- The app listens on the host's tailnet address only. Set `FORWARDED_ALLOW_IPS`
+  to exactly the reverse proxies in front of it, so per-client login limits see
+  real client addresses.
+- The Plaud MCP gets a dedicated `HOME`, so its rotating OAuth refresh token is
+  not shared with any other Plaud client on the host.
+- HTTPS ingress is a separate host for now: the previous controller's Caddy keeps
+  terminating TLS for `plaud.observe.tw` (DNS unchanged) and proxies to the
+  controller over Tailscale. The controller host cannot accept inbound 80/443 from
+  the internet, so moving ingress onto it means a Cloudflare Tunnel, whose free
+  plan caps request bodies at 100 MB and waits at most 100 seconds for a response.
+
+### Mac mini (Apple Silicon) — previous production controller
 
 Docker on macOS **cannot** pass the Metal GPU into a container, so on-device
 Whisper must run on the host. Two options:
@@ -183,7 +211,7 @@ Whisper must run on the host. Two options:
 ### 2. NVIDIA / CUDA host (generic `gpu` profile)
 
 In the reference deployment this hardware runs only as a **remote worker**
-behind the Mac mini controller, not as its own web instance — but the `gpu`
+behind the production controller, not as its own web instance — but the `gpu`
 profile still brings up a full standalone app if that is what you want:
 
 ```bash
