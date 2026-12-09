@@ -239,6 +239,17 @@
   const player = window.lp?.player?.attach
     ? window.lp.player.attach(pagePlayer, { fileId: cfg.fileId, title: cfg.title, href: `/file/${encodeURIComponent(cfg.fileId)}?tab=transcript` })
     : pagePlayer;
+  // Sheets that sit above the player use its real height (it grows with text size).
+  const playerBar = document.getElementById('persistent-player');
+  const recordingRoot = document.querySelector('.recording-shell');
+  if (playerBar && recordingRoot && 'ResizeObserver' in window) {
+    const measure = new ResizeObserver(() => {
+      const height = playerBar.getClientRects().length ? Math.ceil(playerBar.getBoundingClientRect().height) : 0;
+      recordingRoot.style.setProperty('--ws-player-live', `${height}px`);
+    });
+    measure.observe(playerBar);
+    signal.addEventListener('abort', () => measure.disconnect(), { once: true });
+  }
   const followPill = document.getElementById('ws-follow');
   let following = true, activeSegment = null, activeWord = null, lastProgrammaticScroll = 0;
 
@@ -260,7 +271,10 @@
     const top = seg.getBoundingClientRect().top;
     if (!force && Math.abs(top - margin) < 24) return;
     lastProgrammaticScroll = Date.now();
-    seg.scrollIntoView({ block: 'start', behavior: scrollBehavior() });
+    // Far jumps (a citation, a search hit) land at once: a long glide through
+    // an hour of transcript reads as the page sliding away.
+    const far = Math.abs(top) > 2 * (window.visualViewport?.height || window.innerHeight);
+    seg.scrollIntoView({ block: 'start', behavior: far ? 'auto' : scrollBehavior() });
   }
   function updateActive(seconds) {
     const segs = segmentsInOrder();
@@ -587,6 +601,18 @@
         seekTo(seconds, { play: true });
         const reopen = $('[data-open-ask-sheet]:not([hidden])');
         toast(tr('Playing from {time}').replace('{time}', stamp(seconds)), reopen ? { action: { label: tr('Back to Ask'), onClick: () => reopen.click() } } : {});
+        // The offer belongs to this transcript view; leaving it retires it.
+        const recordingShell = document.querySelector('.recording-shell');
+        if (recordingShell) {
+          const watcher = new MutationObserver(() => {
+            if (recordingShell.dataset.activePanel === 'transcript') return;
+            watcher.disconnect();
+            clearToasts();
+          });
+          watcher.observe(recordingShell, { attributes: true, attributeFilter: ['data-active-panel'] });
+          setTimeout(() => watcher.disconnect(), 8000);
+          signal.addEventListener('abort', () => watcher.disconnect(), { once: true });
+        }
         return;
       }
       seekTo(seconds, { play: true });
@@ -616,8 +642,14 @@
     $$('.seg .segedit:not([hidden])').forEach(other => { if (other !== form) resetSegmentEditor(other); });
     form.hidden = false;
     seg.classList.add('editing');
-    // Playback keeps going, but the transcript stops following it so the
-    // paragraph being corrected stays put (the follow pill resumes it).
+    // One live region per open editor, not one per paragraph on the page.
+    const status = form.querySelector('[data-segment-status]');
+    status?.setAttribute('role', 'status');
+    status?.setAttribute('aria-live', 'polite');
+    // Playback pauses so the highlight does not run on to the next paragraph
+    // while this one is being corrected; play resumes from the same spot.
+    // The transcript also stops following (the follow pill resumes it).
+    if (player && !player.paused) player.pause();
     following = false;
     updateFollowPill();
     const area = form.querySelector('textarea');
@@ -1178,6 +1210,16 @@
     return { text: rootLabel, children: roots };
   }
   const mindmapSource = document.getElementById('mindmap-src');
+  // Phones clamp a long root title; a tap on it shows or folds the rest.
+  on(document, 'click', event => {
+    // The map viewport captures the pointer for panning, so the click may
+    // land on the viewport; resolve the label under the pointer instead.
+    const viaViewport = event.target.id === 'mindmap-viewport';
+    const under = viaViewport ? document.elementFromPoint(event.clientX, event.clientY) : event.target;
+    const root = under?.closest?.('.mm-root > .mm-label');
+    if (!root || under.closest('.mm-toggle')) return;
+    root.classList.toggle('mm-root-open');
+  });
   if (mindmapSource) {
     const render = (node, depth = 0) => {
       const wrap = document.createElement('div');
@@ -1186,6 +1228,7 @@
       const label = document.createElement('div');
       label.className = 'mm-label';
       label.textContent = node.text;
+      if (depth === 0) label.title = node.text;
       wrap.append(label);
       if (node.children.length) {
         const toggle = document.createElement('button');
@@ -1976,11 +2019,11 @@
     const active = panel === 'mindmap' ? document.getElementById('recording-tab-mindmap') : currentNoteTab();
     const label = $('[data-note-picker-label]');
     if (label && active) label.textContent = active.textContent.trim();
-    // Phones: the header names the note being read, so it stays visible
-    // however far down the note the reader is.
+    // Phones: the header names the note being read (or the one the reader
+    // returns to from the transcript), so the control keeps one name.
     const notesSwitch = $('[data-m-switch="notes"]');
     if (notesSwitch) {
-      const name = panel !== 'transcript' && noteTabs().length > 1 && active ? active.textContent.trim() : '';
+      const name = noteTabs().length > 1 && active ? active.textContent.trim() : '';
       let text = $('.ws-m-switch-name', notesSwitch);
       if (!text) {
         notesSwitch.dataset.label = notesSwitch.textContent.trim();
@@ -2231,12 +2274,25 @@
     copy.querySelectorAll('ul, ol, input, .ws-source-hint').forEach(node => node.remove());
     return copy.textContent.replace(/\s+/g, ' ').trim();
   };
+  // The passage being pointed at (tap, click or arrow keys) is marked with a
+  // CSS highlight, so the note's own markup never changes.
+  const readMarks = window.CSS?.highlights && typeof Highlight === 'function' ? CSS.highlights : null;
+  const readBlocks = body => [...body.querySelectorAll(NOTE_BLOCKS)]
+    .filter(block => !block.querySelector(':scope > p, :scope > blockquote') && blockText(block).length >= 4 && block.getClientRects().length);
+  const markRead = block => {
+    if (!readMarks) return;
+    if (!block) { readMarks.delete('note-read-cursor'); return; }
+    const range = document.createRange();
+    range.selectNodeContents(block);
+    readMarks.set('note-read-cursor', new Highlight(range));
+  };
   function hideSourceHint() {
     if (!sourceHint || sourceHint.hidden) return;
     // Keep it while its dialog is open: closing the dialog returns focus here.
     if (sourceHint.contains(document.activeElement) || sourceDialog?.open) return;
     sourceHint.hidden = true;
     hintBlock = null;
+    markRead(null);
   }
   const visibleBottom = () => {
     const viewport = window.visualViewport;
@@ -2292,7 +2348,7 @@
       if (event.target.closest?.('[data-source-hint]')) { hintHovered = true; return; }
       hintHovered = false;
       const block = noteBlockFrom(event.target);
-      if (block) { if (block !== hintBlock) placeSourceHint(block); return; }
+      if (block) { if (block !== hintBlock) { placeSourceHint(block); markRead(null); } return; }
       if (!event.target.closest?.('#recording-panel-notes .md') && !document.getSelection()?.anchorNode?.parentElement?.closest?.('#recording-panel-notes .md[contenteditable="true"]:focus')) hideSourceHint();
     });
     // Keyboard and touch: the block that holds the caret.
@@ -2311,20 +2367,10 @@
       if (!block || block.closest('.md')?.isContentEditable) return;
       tappedAt = performance.now();
       placeSourceHint(block);
+      markRead(block);
     });
     // Keyboard reading: with a note focused (not editing), Up/Down step
     // through its passages and Enter finds the current one in the transcript.
-    // The mark is a CSS highlight, so the note's own markup never changes.
-    const readMarks = window.CSS?.highlights && typeof Highlight === 'function' ? CSS.highlights : null;
-    const readBlocks = body => [...body.querySelectorAll(NOTE_BLOCKS)]
-      .filter(block => !block.querySelector(':scope > p, :scope > blockquote') && blockText(block).length >= 4 && block.getClientRects().length);
-    const markRead = block => {
-      if (!readMarks) return;
-      if (!block) { readMarks.delete('note-read-cursor'); return; }
-      const range = document.createRange();
-      range.selectNodeContents(block);
-      readMarks.set('note-read-cursor', new Highlight(range));
-    };
     on(document, 'keydown', event => {
       const body = event.target.closest?.('#recording-panel-notes .md');
       if (!body || body.isContentEditable || event.target !== body || event.altKey || event.ctrlKey || event.metaKey) return;
@@ -2345,10 +2391,20 @@
       next.scrollIntoView({ block: 'nearest' });
       const box = next.getBoundingClientRect();
       if (box.top < readingTop()) scroller().scrollBy(0, box.top - readingTop() - 8);
-      else if (box.bottom > visibleBottom()) scroller().scrollBy(0, box.bottom - visibleBottom() + 8);
+      else if (box.bottom > visibleBottom() - 24) scroller().scrollBy(0, box.bottom - visibleBottom() + 32);
       tappedAt = performance.now();
       placeSourceHint(next);
       markRead(next);
+      // Focus stays on the note, so name the passage for screen readers.
+      let live = document.getElementById('note-read-live');
+      if (!live) {
+        live = document.createElement('span');
+        live.id = 'note-read-live';
+        live.className = 'visually-hidden';
+        live.setAttribute('aria-live', 'polite');
+        document.getElementById('recording-panel-notes')?.append(live);
+      }
+      live.textContent = blockText(next);
     });
     on(document, 'focusout', event => {
       if (event.target.closest?.('#recording-panel-notes .md') && !event.relatedTarget?.closest?.('[data-source-hint]')) markRead(null);
@@ -2596,12 +2652,11 @@
     if (!returnButton) return;
     returnButton.hidden = !origin;
     $('[data-return-name]', returnButton).textContent = origin?.name ? `「${origin.name}」` : '';
-    returnButton.title = origin?.name ? `${sourceStrings.back_to}「${origin.name}」` : '';
+    returnButton.title = origin?.name ? `${sourceStrings.back_to}「${origin.name}」 (Esc)` : '';
   }
-  on(returnButton, 'click', () => {
+  const returnToNote = fromKeyboard => {
     const origin = returnTarget;
     if (!origin) return;
-    const fromKeyboard = returnButton.matches(':focus-visible');
     const tab = $(`.tabs > button[data-note-target="${CSS.escape(origin.target || '')}"]`);
     if (!tab) { setReturnTarget(null); return; }
     tab.click();
@@ -2612,14 +2667,30 @@
         recordPosition();
         // Keyboard users land beside the passage they left; touch and mouse
         // users just see it highlighted.
+        // The note itself takes focus with that passage current, so the
+        // arrow keys carry on reading from there.
         if (fromKeyboard) {
           placeSourceHint(origin.block);
+          markRead(origin.block);
+          const body = origin.block.closest('.md');
+          if (body?.tabIndex === 0) { body.focus({ preventScroll: true }); return; }
           if (sourceHint && !sourceHint.hidden) { sourceHint.focus({ preventScroll: true }); return; }
         }
       }
       const shown = item => item?.getClientRects().length && getComputedStyle(item).visibility !== 'hidden';
       [tab, $('[data-m-switch="notes"]')].find(shown)?.focus({ preventScroll: true });
     });
+  };
+  on(returnButton, 'click', () => returnToNote(returnButton.matches(':focus-visible')));
+  // Escape from anywhere in the transcript (outside an editor or dialog)
+  // goes back to the note passage, however deep the reader went.
+  returnButton?.setAttribute('aria-keyshortcuts', 'Escape');
+  on(document, 'keydown', event => {
+    if (event.key !== 'Escape' || event.defaultPrevented || !returnTarget || !transcriptVisible() || returnButton.hidden) return;
+    if (isTyping(event.target) || event.target.closest?.('dialog, [role="dialog"], .ask-dock, .segedit, [role="menu"]') || document.querySelector('dialog[open]')) return;
+    if (document.body.classList.contains('dialog-open') || document.body.classList.contains('ws-sheet-open')) return;
+    event.preventDefault();
+    returnToNote(true);
   });
 
   // Phones: the global top bar is replaced by the workspace's own header.

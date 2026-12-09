@@ -679,7 +679,9 @@ def test_segment_editor_lists_stable_speakers_and_restores_focus_contract(
     transcript = c.get("/file/r1/transcript-page?view=raw")
     assert transcript.status_code == 200
     assert 'aria-label="Edit segment text and speaker"' in transcript.text
-    assert '<select class="search-input" name="speaker" aria-label="Speaker">' in transcript.text
+    # The inline select changes only this paragraph; the label says so
+    # (renaming or merging speakers lives in the speaker sheet).
+    assert '<select class="search-input" name="speaker" aria-label="Speaker for this paragraph">' in transcript.text
     assert '<option value="__none__"' in transcript.text
     assert '<option value="SPEAKER_00" selected>Speaker 1</option>' in transcript.text
     assert '<option value="SPEAKER_01" >Facilitator</option>' in transcript.text

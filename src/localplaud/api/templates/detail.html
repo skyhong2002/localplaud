@@ -119,7 +119,7 @@
     {% endif %}
     {% set show_processing_error = f.error and not retry.intent_id and (not retry.failed or retry.pipeline_error) %}
     {% if show_processing_error and (notes or retry) %}<details class="recording-recovery" style="margin:8px 0;color:var(--muted);font-size:12px"><summary style="cursor:pointer">{{ t('Processing details') }} · {{ t('Processing paused') }}</summary>{% endif %}
-    {% if show_processing_error %}<div class="recording-alert">{{ icon('alert') }}<div class="recording-alert-body"><strong>{{ t('Processing paused') }}</strong><div class="sub" style="font-size:11.5px;margin-top:3px">{% if f.retry.exhausted %}{{ t('Resume with the active AI profile and a fresh retry budget.') }}{% elif f.retry.next_at %}{{ t('Automatic retry scheduled for') }} {{ f.retry.next_at }}.{% else %}{{ t('Resume the missing or failed stages when ready.') }}{% endif %}</div><details class="technical-error"><summary>{{ t('Technical details') }}</summary><div>{{ f.error }}</div></details></div>{% if f.has_audio %}<div class="recording-alert-actions"><button class="icon-action" hx-post="/file/{{ f.id }}/reprocess" hx-target="#reprocess-msg" hx-swap="innerHTML">{{ t('Resume') }}</button></div>{% endif %}</div>{% endif %}
+    {% if show_processing_error %}<div class="recording-alert">{{ icon('alert') }}<div class="recording-alert-body"><strong>{{ t('Processing paused') }}</strong>{% set paused_reason = failure_reason(f.error) %}{% if paused_reason %}<div class="sub">{{ t(paused_reason) }}</div>{% endif %}<div class="sub" style="font-size:11.5px;margin-top:3px">{% if f.retry.exhausted %}{{ t('Resume with the active AI profile and a fresh retry budget.') }}{% elif f.retry.next_at %}{{ t('Automatic retry scheduled for') }} {{ f.retry.next_at }}.{% else %}{{ t('Resume the missing or failed stages when ready.') }}{% endif %}</div><details class="technical-error"><summary>{{ t('Technical details') }}</summary><div>{{ f.error }}</div></details></div>{% if f.has_audio %}<div class="recording-alert-actions"><button class="icon-action" hx-post="/file/{{ f.id }}/reprocess" hx-target="#reprocess-msg" hx-swap="innerHTML">{{ t('Resume') }}</button></div>{% endif %}</div>{% endif %}
     {% if show_processing_error and (notes or retry) %}</details>{% endif %}
 
     <div class="recording-workspace-layout">
@@ -306,7 +306,7 @@
       </div>
       {% endif %}
       {% if notes or f.user_notes %}
-      {% if f.transcript %}<p class="ws-source-tip" data-source-tip hidden>{{ icon('search') }}<span class="ws-tip-fine">{{ t('Tip: click any line of a note, or move with ↑ ↓ and press Enter, to find where it was said in the transcript and play it. Use Edit to change the note.') }}</span><span class="ws-tip-touch">{{ t('Tip: select any line of a note to find where it was said in the transcript and play it.') }}</span><button type="button" class="popover-close" data-source-tip-close aria-label="{{ t('Dismiss') }}">{{ icon('x') }}</button></p>{% endif %}
+      {% if f.transcript %}<p class="ws-source-tip" data-source-tip hidden>{{ icon('search') }}<span class="ws-tip-fine">{{ t('Tip: click any line of a note (or use ↑ ↓ and Enter) to find where it was said in the transcript and play it.') }}</span><span class="ws-tip-touch">{{ t('Tip: select any line of a note to find where it was said in the transcript and play it.') }}</span><button type="button" class="popover-close" data-source-tip-close aria-label="{{ t('Dismiss') }}">{{ icon('x') }}</button></p>{% endif %}
     {% for s in notes %}
     <div class="note-panel" data-note-panel="sum-{{ s.id }}" {% if ('sum-' ~ s.id) != active_note_target %}hidden{% endif %}>
       <p class="ws-note-stale" data-note-stale role="status" {% if not s.stale %}hidden{% endif %}>{{ t('This note is out of date. You can still read it; regenerate it to include transcript changes.') }}{% if f.has_local_transcript and not f.is_trash %} <button type="button" class="ws-link-button" data-open-note-generation>{{ t('Regenerate notes…') }}</button>{% endif %}</p>
@@ -326,7 +326,7 @@
       {% if s.source in ('cloud', 'plaud') and ('plaud://image?' in s.content_md or s.unavailable_images) %}<p class="sub cloud-image-notice" role="note">{{ t('A Plaud image is unavailable through the official interface or its link has expired. The original text is shown below.') }}</p>{% endif %}
       {% set edited_copy = f.user_notes | selectattr('source_summary_id', 'equalto', s.id) | rejectattr('content_md', 'equalto', s.content_md) | first %}
       {% if edited_copy %}<p class="sub ws-edited-copy" role="note">{{ t('You edited a copy of this note.') }} <a href="/file/{{ f.id }}?tab=notes&amp;note_id={{ edited_copy.id }}">{{ t('Open it') }}</a></p>{% endif %}
-      {% if s.source == 'local' and not f.is_trash and not edited_copy %}<div class="md note-editable" data-generated-note-prose data-summary-editable="{{ s.id }}" aria-label="{{ s.title or s.template_name }}">{{ s.content_md | markdown_blocks }}</div><script type="application/json" data-note-markdown>{{ s.content_md | tojson }}</script>{% else %}<div class="md" data-generated-note-prose>{{ s.content_md | markdown }}</div>{% endif %}
+      {% if s.source == 'local' and not f.is_trash and not edited_copy %}<div class="md note-editable" data-generated-note-prose data-summary-editable="{{ s.id }}" aria-label="{{ s.template_name or s.title }}">{{ s.content_md | markdown_blocks }}</div><script type="application/json" data-note-markdown>{{ s.content_md | tojson }}</script>{% else %}<div class="md" data-generated-note-prose>{{ s.content_md | markdown }}</div>{% endif %}
       <script>
       document.currentScript.parentElement.querySelector('[data-generated-note-prose]').querySelectorAll('a[href]').forEach(link=>{
         const href=link.getAttribute('href');
@@ -370,17 +370,23 @@
       {% set notes_generating = f.notes_state.status in ('pending', 'running') and file_status == 'processing' %}
       {# While notes are being generated the progress card above is the whole
          story; an empty "No notes yet" card beneath it read as a contradiction. #}
-      {% if not notes_generating %}<div class="empty generate-empty ws-notes-empty">
-        {{ icon('note', none, cls='empty-icon') }}
+      {% set transcribing = not f.has_local_transcript and f.processing_active and not retry.failed %}
+      {% if not notes_generating %}<div class="empty generate-empty ws-notes-empty"{% if transcribing %} data-transcribing{% endif %}>
+        {% if transcribing %}{{ icon('rotate-cw', none, cls='empty-icon generate-progress-icon') }}
+        <strong class="empty-title">{{ t('Transcribing…') }}</strong>
+        <span class="sub empty-sub">{{ t('Notes are generated automatically once the transcript is ready. This page updates by itself.') }}</span>
+        {% else %}{{ icon('note', none, cls='empty-icon') }}
         <strong class="empty-title">{{ t('No notes yet.') }}</strong>
-        <span class="sub empty-sub">{% if f.has_local_transcript %}{{ t('Choose a template to generate a note from the transcript.') }}{% else %}{{ t('Notes can be generated after a local transcript exists.') }}{% endif %}</span>
+        <span class="sub empty-sub">{% if f.has_local_transcript %}{{ t('Choose a template to generate a note from the transcript.') }}{% else %}{{ t('Notes can be generated after a local transcript exists.') }}{% endif %}</span>{% endif %}
         {% if not f.is_trash %}
         {# One primary entry: the Generate sheet (auto/custom, template, AI
            profile and privacy). Plaud import is secondary. #}
         {% if f.has_local_transcript and not notes_generating %}<button class="btn generate-cta ws-generate-primary" type="button" data-open-note-dialog>{{ icon('sparkles') }}{{ t('Generate') }}</button>
         {% elif not f.has_audio and f.origin == 'plaud' and not f.audio_on_demand %}<button class="btn generate-cta ws-generate-primary" type="button" data-import-audio>{{ icon('cloud') }}<span class="action-label">{{ t('Import audio') }}</span></button>{% endif %}
         <div class="ws-empty-secondary">
-        {% if f.origin == 'plaud' %}<details class="cloud-import-empty"><summary>{{ t('Migrating from Plaud?') }}</summary><p class="sub">{{ t('Already generated notes in Plaud? Import them here with their original content and Plaud source label.') }}</p><button class="text-action" type="button" data-refresh-plaud-cloud>{{ t('Import Plaud notes') }}</button><p class="sub" data-cloud-import-status role="status" aria-live="polite"></p></details>{% endif %}</div>
+        {# Optional migration only: never offered beside a failed or running
+           transcription, where it would read as the fix. #}
+        {% if f.origin == 'plaud' and (f.has_local_transcript or not f.has_audio) %}<details class="cloud-import-empty"><summary>{{ t('Migrating from Plaud?') }}</summary><p class="sub">{{ t('Already generated notes in Plaud? Import them here with their original content and Plaud source label.') }}</p><button class="text-action" type="button" data-refresh-plaud-cloud>{{ t('Import Plaud notes') }}</button><p class="sub" data-cloud-import-status role="status" aria-live="polite"></p></details>{% endif %}</div>
         {% endif %}
       </div>{% endif %}
       {% endif %}
@@ -1367,7 +1373,7 @@
   document.querySelector('details:has([data-imported-transcript-loader])')?.addEventListener('toggle',event=>{if(event.currentTarget.open){const loader=event.currentTarget.querySelector('[data-imported-transcript-loader]');if(loader)window.htmx.trigger(loader,'load-imported');}});
   const defaultNoteTarget=document.querySelector('[data-note-target].on')?.dataset.noteTarget||document.querySelector('[data-note-target]')?.dataset.noteTarget||null;
   const noteTargetFromLocation=()=>{const params=new URLSearchParams(location.search),saved=params.get('note_id');return saved?`saved-${saved}`:params.get('note');};
-  const activateNoteTarget=(target,push=false)=>{const button=target?document.querySelector(`[data-note-target="${CSS.escape(target)}"]`):null;if(!button)return false;document.querySelectorAll('[data-note-target]').forEach(item=>item.classList.toggle('on',item===button));document.querySelectorAll('[data-note-panel]').forEach(panel=>panel.hidden=panel.dataset.notePanel!==target);if(push){activatePanel('notes');const url=new URL(location.href);url.searchParams.set('tab','notes');if(target.startsWith('saved-')){url.searchParams.set('note_id',target.slice(6));url.searchParams.delete('note');}else{url.searchParams.set('note',target);url.searchParams.delete('note_id');}pushWorkspaceUrl(url,{localplaudTab:'notes',localplaudNote:target});}return true;};
+  const activateNoteTarget=(target,push=false)=>{const button=target?document.querySelector(`[data-note-target="${CSS.escape(target)}"]`):null;if(!button)return false;document.querySelectorAll('[data-note-target]').forEach(item=>item.classList.toggle('on',item===button));document.querySelectorAll('[data-note-panel]').forEach(panel=>panel.hidden=panel.dataset.notePanel!==target);const notesPanel=document.getElementById('recording-panel-notes');if(notesPanel&&button.id)notesPanel.setAttribute('aria-labelledby',button.id);if(push){activatePanel('notes');const url=new URL(location.href);url.searchParams.set('tab','notes');if(target.startsWith('saved-')){url.searchParams.set('note_id',target.slice(6));url.searchParams.delete('note');}else{url.searchParams.set('note',target);url.searchParams.delete('note_id');}pushWorkspaceUrl(url,{localplaudTab:'notes',localplaudNote:target});}return true;};{const initialNote=currentNoteButton(),notesPanel=document.getElementById('recording-panel-notes');if(initialNote?.id&&notesPanel)notesPanel.setAttribute('aria-labelledby',initialNote.id);}
   document.querySelectorAll('[data-note-target]').forEach(button=>button.addEventListener('click',()=>activateNoteTarget(button.dataset.noteTarget,true)));
   const syncWorkspaceLocation=()=>{const params=new URLSearchParams(location.search),requested=params.get('tab')||'notes',panel=['transcript','notes','mindmap','ask'].includes(requested)?requested:'notes';activatePanel(panel);if(panel==='notes')activateNoteTarget(noteTargetFromLocation()||defaultNoteTarget);};
   if(askDockMedia.matches&&new URLSearchParams(location.search).get('tab')!=='ask')setAskDock(storedAskDockOpen(),{remember:false});

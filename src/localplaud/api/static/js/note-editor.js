@@ -142,6 +142,17 @@
   /* ---------- In-place editor ---------- */
 
   const editors = new Map();
+  const readHelp = () => {
+    let help = document.getElementById('note-read-help');
+    if (!help) {
+      help = document.createElement('span');
+      help.id = 'note-read-help';
+      help.className = 'visually-hidden';
+      help.textContent = tr('Up and Down move between passages; Enter finds the current one in the transcript; Edit changes the note.');
+      document.body.append(help);
+    }
+    return help;
+  };
   const panelOf = body => body.closest('.note-panel');
 
   // A generated note is never changed in place: its first edit creates (once)
@@ -464,10 +475,13 @@
         body.setAttribute('role', 'textbox');
         body.setAttribute('aria-multiline', 'true');
         body.removeAttribute('tabindex');
+        body.removeAttribute('aria-describedby');
       } else {
-        body.removeAttribute('role');
+        // Read mode: a named article the keyboard can enter and step through.
+        body.setAttribute('role', 'article');
         body.removeAttribute('aria-multiline');
         body.tabIndex = 0;
+        body.setAttribute('aria-describedby', readHelp().id);
       }
       if (conflict) body.setAttribute('aria-readonly', 'true');
       else body.removeAttribute('aria-readonly');

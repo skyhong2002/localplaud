@@ -552,7 +552,30 @@ def _mmss(seconds) -> str:
     return f"{s // 60}:{s % 60:02d}"
 
 
+# Plain-language causes for common stage failures. The raw error stays in the
+# technical details; this only names what the reader can act on.
+_FAILURE_REASONS = (
+    (re.compile(r"out of memory|\bOOM\b|cannot allocate|CUDA error: out", re.I),
+     "The speech model ran out of memory on this machine. Try again, or choose a smaller model in Settings → Speech."),
+    (re.compile(r"model[^.]*(not found|could not be found|missing|not installed)|no such model", re.I),
+     "The selected model is not installed. Install it or choose another model in Settings → Speech."),
+    (re.compile(r"ffmpeg|could not decode|invalid data found|corrupt", re.I),
+     "The audio file could not be read. Check the original recording, then try again."),
+    (re.compile(r"timed? ?out|connection (refused|reset|error)|unreachable|name resolution", re.I),
+     "The processing service could not be reached. Check that it is running, then try again."),
+)
+
+
+def _failure_reason(*errors) -> str:
+    text = " ".join(str(error) for error in errors if error)
+    for pattern, reason in _FAILURE_REASONS:
+        if pattern.search(text):
+            return reason
+    return ""
+
+
 templates.env.filters["dt"] = _fmt_dt
+templates.env.globals["failure_reason"] = _failure_reason
 templates.env.filters["dur"] = _fmt_dur
 templates.env.filters["mmss"] = _mmss
 templates.env.filters["markdown"] = _render_markdown
@@ -3934,6 +3957,8 @@ def file_detail(
         }
         f["diarization"] = _diarization_state(r.stage_runs, transcript, f["speakers"])
         f["notes_state"] = _notes_stage_state(r.stage_runs)
+        # A worker holds this recording now (not merely "processing" in the DB).
+        f["processing_active"] = _recording_edit_blocked(r)
         profile_rows = list(
             session.scalars(
                 select(ExecutionProfile).order_by(

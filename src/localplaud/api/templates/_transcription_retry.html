@@ -34,7 +34,8 @@
   {% if retry.status == 'queued' and retry.pipeline_error and not retry.problem %}
   <p class="sub">{% if retry.speech_failed %}{{ t('The accepted retry is saved.') }}{% elif retry.retry_scheduled %}{{ t('Preparation failed. Another attempt is scheduled.') }}{% else %}{{ t('Preparation failed. The accepted retry is saved.') }}{% endif %}</p>
   {% elif retry.failed and not retry.waiting and retry.pipeline_error %}
-  <p class="sub">{{ t('The retry could not finish. Review the details and try again.') }}</p>
+  {% set reason = failure_reason(retry.error, retry.pipeline_error) %}
+  <p class="sub">{{ t(reason) if reason else t('The retry could not finish. Review the details and try again.') }}</p>
   {% endif %}
   {% if retry.pipeline_error and retry.status == 'completed' %}<p class="sub">{{ t('Other processing needs attention.') }}</p>{% endif %}
   {% if retry.error or retry.pipeline_error %}
