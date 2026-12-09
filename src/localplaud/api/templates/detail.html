@@ -301,7 +301,7 @@
       {% elif f.notes_state.status in ('pending', 'running') and file_status == 'processing' %}
       <div class="ws-progress-card" data-generation-progress data-static-title role="status">
         {{ icon('rotate-cw', none, cls='generate-progress-icon') }}
-        <div><strong id="generation-progress-title">{{ t('Generating notes…') }}</strong><div class="sub" id="generation-progress-note">{{ t('This page updates automatically when results are ready.') }}</div></div>
+        <div><strong id="generation-progress-title">{{ t('Generating notes…') }}</strong><div class="sub" id="generation-progress-note">{{ t('This page updates automatically when results are ready.') }}</div>{% if f.notes_state.started_ms %}<div class="sub ws-elapsed" data-elapsed-since="{{ f.notes_state.started_ms }}"></div>{% endif %}</div>
         <span class="ws-progress-bar" aria-hidden="true"><span></span></span>
       </div>
       {% endif %}
@@ -375,6 +375,7 @@
         {% if transcribing %}{{ icon('rotate-cw', none, cls='empty-icon generate-progress-icon') }}
         <strong class="empty-title">{{ t('Transcribing…') }}</strong>
         <span class="sub empty-sub">{{ t('Notes are generated automatically once the transcript is ready. This page updates by itself.') }}</span>
+        {% if f.transcribe_started_ms %}<span class="sub ws-elapsed" data-elapsed-since="{{ f.transcribe_started_ms }}"></span>{% endif %}
         {% else %}{{ icon('note', none, cls='empty-icon') }}
         <strong class="empty-title">{{ t('No notes yet.') }}</strong>
         <span class="sub empty-sub">{% if f.has_local_transcript %}{{ t('Choose a template to generate a note from the transcript.') }}{% else %}{{ t('Notes can be generated after a local transcript exists.') }}{% endif %}</span>{% endif %}
@@ -798,7 +799,7 @@
   const focusTitle=()=>{const node=titleNodes.find(item=>item.offsetParent!==null);if(!node)return;if(touchTitle)makeEditable(node);node.focus();const range=document.createRange();range.selectNodeContents(node);const selection=getSelection();selection.removeAllRanges();selection.addRange(range);};
   document.getElementById('menu-edit-title')?.addEventListener('click',event=>{event.currentTarget.closest('details').open=false;focusTitle();});
   titleNodes.forEach(titleNode=>{
-    if(touchTitle){titleNode.contentEditable='false';titleNode.addEventListener('click',()=>{if(!titleNode.isContentEditable)titleNode.classList.toggle('ws-title-open');});titleNode.addEventListener('blur',()=>{titleNode.contentEditable='false';});}
+    if(touchTitle){titleNode.contentEditable='false';const toggleTitle=()=>{if(titleNode.isContentEditable)return;const open=titleNode.classList.toggle('ws-title-open');titleNode.setAttribute('aria-description',open?'':t_title_more);};const t_title_more={{ t('Tap to show the full title') | tojson }};titleNode.tabIndex=0;titleNode.setAttribute('aria-description',t_title_more);titleNode.addEventListener('click',toggleTitle);titleNode.addEventListener('keydown',event=>{if(!titleNode.isContentEditable&&(event.key==='Enter'||event.key===' ')){event.preventDefault();toggleTitle();}});titleNode.addEventListener('blur',()=>{titleNode.contentEditable='false';});}
     else if(titleNode.contentEditable!=='plaintext-only')titleNode.contentEditable='true';
     const saveTitle=async()=>{const value=titleNode.textContent.replace(/\s+/g,' ').trim(),saved=titleNode.dataset.titleSaved;titleNode.textContent=value||saved;if(!value||value===saved)return;const response=await fetch('/api/files/{{ f.id }}/title',{method:'PATCH',headers:{'content-type':'application/json'},body:JSON.stringify({title:value})}),data=await response.json().catch(()=>({}));if(!response.ok){titleNode.textContent=saved;document.getElementById('reprocess-msg').textContent=typeof data.detail==='string'?data.detail:tr('Save failed');return;}const title=data.title||value;document.title=`${title} — localplaud`;titleNodes.forEach(node=>{node.dataset.titleSaved=title;});document.querySelectorAll(`#recording-title-display, .ws-crumb-title, .card[data-recording-id=${JSON.stringify('{{ f.id }}')}] .ct`).forEach(node=>{if(node!==document.activeElement)node.textContent=title;node.title=title;});};
     titleNode.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();titleNode.blur();}else if(event.key==='Escape'){event.preventDefault();titleNode.textContent=titleNode.dataset.titleSaved;titleNode.blur();}});

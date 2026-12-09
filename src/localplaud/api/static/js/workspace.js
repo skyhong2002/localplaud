@@ -593,15 +593,26 @@
       event.preventDefault();
       if (!player) return;
       const seconds = parseFloat(seekButton.dataset.seek) || 0;
-      // Phones: Ask covers the page, so a played citation is shown in the
-      // transcript, with a way straight back to the conversation.
-      if (seekButton.closest('#recording-panel-ask') && phone.matches && transcriptPanel) {
-        document.getElementById('close-ask-dock')?.click();
+      // A played Ask citation is always shown in the transcript, with a way
+      // straight back: to the conversation on phones (Ask covers the page),
+      // to the note passage on wider screens where Ask stays docked.
+      if (seekButton.closest('#recording-panel-ask') && transcriptPanel && (phone.matches || transcriptPanel.hidden)) {
+        const key = viewKey();
+        const anchor = !phone.matches && key.startsWith('notes:') ? anchorFor(key) : null;
+        const noteTarget = visibleNote()?.dataset.notePanel, noteName = currentNoteTab()?.textContent.trim() || '';
+        if (phone.matches) document.getElementById('close-ask-dock')?.click();
         document.getElementById('recording-tab-transcript')?.click();
         seekTo(seconds, { play: true });
-        const reopen = $('[data-open-ask-sheet]:not([hidden])');
-        toast(tr('Playing from {time}').replace('{time}', stamp(seconds)), reopen ? { action: { label: tr('Back to Ask'), onClick: () => reopen.click() } } : {});
-        // The offer belongs to this transcript view; leaving it retires it.
+        if (phone.matches) setReturnTarget({ ask: true });
+        else if (anchor) setReturnTarget({ block: anchor.block, offset: anchor.offset, target: noteTarget, name: noteName });
+        toast(tr('Playing from {time}').replace('{time}', stamp(seconds)));
+        // Focus follows the passage being played, so the keyboard continues there.
+        setTimeout(() => {
+          if (!activeSegment || signal.aborted) return;
+          activeSegment.tabIndex = -1;
+          activeSegment.focus({ preventScroll: true });
+        }, 350);
+        // The message belongs to this transcript view; leaving it retires it.
         const recordingShell = document.querySelector('.recording-shell');
         if (recordingShell) {
           const watcher = new MutationObserver(() => {
@@ -680,6 +691,17 @@
     openSegmentEditor(seg);
   });
   on(document, 'input', event => { if (event.target.matches?.('.segedit textarea')) autosize(event.target); });
+  // The inline field changes one paragraph; renaming a speaker or applying a
+  // change to all their paragraphs lives in the speaker sheet.
+  on(document, 'click', event => {
+    const link = event.target.closest('.seg .segedit [data-segedit-speakers]');
+    if (!link) return;
+    event.stopPropagation();
+    const seg = link.closest('.seg');
+    resetSegmentEditor(link.closest('.segedit'));
+    // After this click finishes, so no outside-click handler closes the sheet.
+    setTimeout(() => seg?.querySelector('[data-speaker-menu]')?.click(), 0);
+  });
   on(document, 'click', event => {
     const cancel = event.target.closest('.seg .segedit [data-cancel]');
     if (!cancel) return;
@@ -806,6 +828,17 @@
       // The editor may have scrolled the page to fit; keep the paragraph in view.
       seg.scrollIntoView({ block: 'nearest', behavior: scrollBehavior() });
       seg.querySelector('.editbtn')?.focus({ preventScroll: true });
+      // On short screens the confirmation toast can sit on the corrected
+      // paragraph; lift the paragraph above it once the scroll settles.
+      if (result.changed) setTimeout(() => {
+        const note = [...document.querySelectorAll('.toast-region .toast, #ws-toast.show')].pop();
+        if (!note || !seg.isConnected) return;
+        const box = seg.getBoundingClientRect(), cover = note.getBoundingClientRect();
+        if (box.bottom > cover.top - 8 && box.top < cover.bottom) {
+          lastProgrammaticScroll = Date.now();
+          seg.scrollIntoView({ block: 'center', behavior: scrollBehavior() });
+        }
+      }, 400);
     } catch (error) {
       if (error.name === 'AbortError') return;
       paragraph.innerHTML = before.html;
@@ -1496,6 +1529,39 @@
     if (url.searchParams.has('ask_thread')) { url.searchParams.delete('ask_thread'); history.replaceState(history.state, '', url); }
     document.getElementById('ask-q')?.focus();
   });
+  // Running stages say how long they have been running, so slow and stalled
+  // work can be told apart.
+  const elapsedNodes = $$('[data-elapsed-since]');
+  if (elapsedNodes.length) {
+    const paintElapsed = () => elapsedNodes.forEach(node => {
+      const since = Number(node.dataset.elapsedSince);
+      if (!since) return;
+      const minutes = Math.max(0, Math.floor((Date.now() - since) / 60000));
+      node.textContent = minutes < 1 ? tr('Started less than a minute ago')
+        : minutes < 60 ? tr('Running for {minutes} min').replace('{minutes}', String(minutes))
+        : tr('Running for {hours} h {minutes} min').replace('{hours}', String(Math.floor(minutes / 60))).replace('{minutes}', String(minutes % 60));
+    });
+    paintElapsed();
+    const elapsedTimer = setInterval(paintElapsed, 30000);
+    signal.addEventListener('abort', () => clearInterval(elapsedTimer), { once: true });
+  }
+  // Wide screens: Escape inside the docked Ask closes it and returns focus to
+  // the Ask button, as on phones.
+  on(document, 'keydown', event => {
+    if (event.key !== 'Escape' || event.defaultPrevented || phone.matches || !askPanel || askPanel.hidden) return;
+    if (!askPanel.contains(document.activeElement) || document.querySelector('dialog[open]') || document.body.classList.contains('dialog-open')) return;
+    event.preventDefault();
+    document.getElementById('close-ask-dock')?.click();
+    document.getElementById('open-ask-dock')?.focus({ preventScroll: true });
+  });
+  // Transcript paragraphs: Enter or Space on a focused paragraph plays from it.
+  on(document, 'keydown', event => {
+    if ((event.key !== 'Enter' && event.key !== ' ') || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+    const seg = event.target.matches?.('#transcript .seg[data-start]') ? event.target : null;
+    if (!seg || !player) return;
+    event.preventDefault();
+    seekTo(parseFloat(seg.dataset.start) || 0, { play: true });
+  });
   // On phones Ask is a sheet over the page: Escape closes it and Tab stays in
   // the sheet and the player that remains above the scrim.
   on(document, 'keydown', event => {
@@ -2130,6 +2196,8 @@
         pickerMenu.append(item);
       }
     }
+    // Arrow keys move between items; Tab leaves the menu (and closes it).
+    $$('button', pickerMenu).forEach(item => { item.tabIndex = -1; });
     pickerMenu.hidden = !open;
     pickerButton.setAttribute('aria-expanded', String(open && !top));
     if (!open) pickerOpener = null;
@@ -2141,6 +2209,13 @@
     const items = $$('button', pickerMenu), index = items.indexOf(document.activeElement);
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); items[(index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus(); }
     else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); const back = pickerReturn(); setPicker(false); back?.focus(); }
+  });
+  // Tabbing out of the open menu closes it, like any other menu. (A pointer
+  // that drops focus has no relatedTarget; the document click handler covers it.)
+  on(pickerMenu, 'focusout', event => {
+    const next = event.relatedTarget;
+    if (pickerMenu.hidden || !next || pickerMenu.contains(next) || next.closest('.ws-note-picker, [data-m-switch="notes"]')) return;
+    setPicker(false);
   });
   syncSwitch();
 
@@ -2323,6 +2398,14 @@
       sourceHint.classList.remove('ws-source-hint-gutter');
       Object.assign(sourceHint.style, { top: '', left: '', right: '' });
       dockSourceHint();
+      // The bar must not cover the passage it names: lift the passage clear
+      // of it (short screens, large text), never under the sticky header.
+      requestAnimationFrame(() => {
+        if (sourceHint.hidden || hintBlock !== block) return;
+        const barTop = sourceHint.getBoundingClientRect().top, box = block.getBoundingClientRect();
+        const overlap = box.bottom - (barTop - 8);
+        if (overlap > 0) scroller().scrollBy(0, Math.min(overlap, Math.max(0, box.top - readingTop() - 8)));
+      });
       return;
     }
     sourceHint.style.bottom = '';
@@ -2651,12 +2734,21 @@
     returnTarget = origin;
     if (!returnButton) return;
     returnButton.hidden = !origin;
-    $('[data-return-name]', returnButton).textContent = origin?.name ? `「${origin.name}」` : '';
-    returnButton.title = origin?.name ? `${sourceStrings.back_to}「${origin.name}」 (Esc)` : '';
+    // The same pill returns to a note passage or, after a phone citation, to Ask.
+    const label = $('.ws-return-label', returnButton);
+    if (label && !label.dataset.noteLabel) label.dataset.noteLabel = label.textContent;
+    if (label) label.textContent = origin?.ask ? tr('Back to Ask') : label.dataset.noteLabel;
+    $('[data-return-name]', returnButton).textContent = !origin?.ask && origin?.name ? `「${origin.name}」` : '';
+    returnButton.title = origin?.ask ? `${tr('Back to Ask')} (Esc)` : origin?.name ? `${sourceStrings.back_to}「${origin.name}」 (Esc)` : '';
   }
   const returnToNote = fromKeyboard => {
     const origin = returnTarget;
     if (!origin) return;
+    if (origin.ask) {
+      setReturnTarget(null);
+      ($('[data-open-ask-sheet]:not([hidden])') || document.getElementById('open-ask-dock'))?.click();
+      return;
+    }
     const tab = $(`.tabs > button[data-note-target="${CSS.escape(origin.target || '')}"]`);
     if (!tab) { setReturnTarget(null); return; }
     tab.click();
@@ -2665,6 +2757,13 @@
         scrollBlockTo(origin.block, origin.offset);
         flashNoteBlock(origin.block);
         recordPosition();
+        // The note's "out of date" notice sits at its top, off screen here:
+        // say it where the reader is, with the way to regenerate.
+        const stale = origin.block.closest('.note-panel')?.querySelector('[data-note-stale]:not([hidden])');
+        if (stale && stale.getBoundingClientRect().bottom < readingTop()) {
+          const regenerate = stale.querySelector('[data-open-note-generation]');
+          toast(tr('The transcript changed since this note was generated.'), regenerate ? { action: { label: tr('Regenerate notes…'), onClick: () => regenerate.click() } } : {});
+        }
         // Keyboard users land beside the passage they left; touch and mouse
         // users just see it highlighted.
         // The note itself takes focus with that passage current, so the

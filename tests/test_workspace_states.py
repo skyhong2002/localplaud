@@ -2,7 +2,7 @@
 
 - A recording whose transcription a worker is holding right now shows
   "Transcribing…" on the notes tab; the same recording without a live lease
-  does not claim progress.
+  does not claim progress. The live state says how long the run has been going.
 - Common stage failures get a plain-language cause beside the raw error.
 """
 
@@ -41,7 +41,13 @@ def _seed(*, leased: bool):
                 start_time_ms=1000,
                 processing_token="daemon:test" if leased else None,
                 processing_lease_until=(datetime.now(UTC) + timedelta(hours=1)) if leased else None,
-                stage_runs=[StageRun(stage=StageName.transcribe, status=StageStatus.running)],
+                stage_runs=[
+                    StageRun(
+                        stage=StageName.transcribe,
+                        status=StageStatus.running,
+                        started_at=datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC),
+                    )
+                ],
             )
         )
 
@@ -53,6 +59,9 @@ def test_live_transcription_says_transcribing_on_notes(monkeypatch, tmp_path):
     assert "data-transcribing" in html
     assert "Transcribing…" in html
     assert "No notes yet." not in html
+    # The running stage's start time is there for the elapsed-time line.
+    started = int(datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC).timestamp() * 1000)
+    assert f'data-elapsed-since="{started}"' in html
 
 
 def test_without_a_worker_lease_no_progress_is_claimed(monkeypatch, tmp_path):
@@ -60,6 +69,7 @@ def test_without_a_worker_lease_no_progress_is_claimed(monkeypatch, tmp_path):
     _seed(leased=False)
     html = c.get("/file/asr?tab=notes").text
     assert "data-transcribing" not in html
+    assert "data-elapsed-since" not in html
     assert "No notes yet." in html
 
 

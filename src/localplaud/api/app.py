@@ -3319,6 +3319,7 @@ def _notes_stage_state(stage_runs) -> dict:
         "error": sanitize_error(run.error, max_length=500) if run.error else None,
         "provider": run.provider,
         "model": run.model,
+        "started_ms": _epoch_ms(run.started_at) if run.status == StageStatus.running else None,
     }
 
 
@@ -3959,6 +3960,12 @@ def file_detail(
         f["notes_state"] = _notes_stage_state(r.stage_runs)
         # A worker holds this recording now (not merely "processing" in the DB).
         f["processing_active"] = _recording_edit_blocked(r)
+        transcribe_run = next((run for run in r.stage_runs if run.stage == StageName.transcribe), None)
+        f["transcribe_started_ms"] = (
+            _epoch_ms(transcribe_run.started_at)
+            if transcribe_run is not None and transcribe_run.status == StageStatus.running
+            else None
+        )
         profile_rows = list(
             session.scalars(
                 select(ExecutionProfile).order_by(
