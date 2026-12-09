@@ -3140,6 +3140,13 @@ def _fmt_history_time(value: datetime | None) -> str | None:
     return value.strftime("%b %d, %Y · %H:%M") if value else None
 
 
+def _epoch_ms(value: datetime | None) -> int | None:
+    """Stored timestamps are UTC; SQLite hands them back without a zone."""
+    if value is None:
+        return None
+    return int((value if value.tzinfo else value.replace(tzinfo=UTC)).timestamp() * 1000)
+
+
 _NOTE_HISTORY_PREVIEW_LIMIT = 20
 
 
@@ -3724,6 +3731,7 @@ def file_detail(
                     or s.template.replace("-", " ").title(),
                     "template_version": s.template_version,
                     "created_at": _fmt_history_time(s.created_at),
+                    "created_ms": _epoch_ms(s.created_at),
                     "source": s.source,
                     "provider": s.llm_provider,
                     "model": s.model,
@@ -4701,6 +4709,22 @@ def ask(
             retrieval_scope=fallback_scope,
         )
     return _library_ask_response(request, thread, ui)
+
+
+@app.get("/file/{file_id}/ask/threads/{thread_id}", response_class=HTMLResponse)
+def file_ask_thread_fragment(request: Request, file_id: str, thread_id: str):
+    """One saved single-recording conversation as the Ask panel fragment, so the
+    workspace can open it in place without reloading the note being read."""
+    with session_scope() as session:
+        thread = session.get(AskThread, thread_id)
+        if thread is None or thread.file_id != file_id:
+            return HTMLResponse("Not found", status_code=404)
+        data = thread_to_dict(thread)
+    return templates.TemplateResponse(
+        request=request,
+        name="_ask_thread.html",
+        context=_ask_fragment_context(request, data, file_id, "file-answer"),
+    )
 
 
 @app.post("/file/{file_id}/ask", response_class=HTMLResponse)

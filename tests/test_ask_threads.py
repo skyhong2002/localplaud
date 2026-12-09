@@ -282,6 +282,41 @@ def test_ask_history_api_and_accessible_drawer_contract(monkeypatch, tmp_path):
         assert note.content_md == "The beta shipped"
 
 
+def test_saved_recording_thread_opens_as_fragment_without_page_reload(monkeypatch, tmp_path):
+    """The workspace opens a saved conversation inside the Ask panel; the fragment
+    is scoped to its own recording and carries its follow-up composer."""
+    client = _client(monkeypatch, tmp_path)
+    set_ask_enabled(client)
+    _seed()
+    from localplaud.db.models import AskMessage, AskThread
+    from localplaud.db.session import session_scope
+
+    with session_scope() as session:
+        session.add_all(
+            [
+                AskThread(id="recording-thread", file_id="r1", title="Weekly follow-up"),
+                AskThread(id="library-thread", file_id=None, title="Library"),
+            ]
+        )
+        session.flush()
+        session.add_all(
+            [
+                AskMessage(thread_id="recording-thread", role="user", content="What shipped?"),
+                AskMessage(thread_id="recording-thread", role="assistant", content="The beta shipped"),
+            ]
+        )
+
+    fragment = client.get("/file/r1/ask/threads/recording-thread")
+    assert fragment.status_code == 200
+    assert 'data-thread-id="recording-thread"' in fragment.text
+    assert "The beta shipped" in fragment.text
+    assert 'name="thread_id" value="recording-thread"' in fragment.text
+    assert "<html" not in fragment.text
+    # Another recording's or the library's threads are not served here.
+    assert client.get("/file/r1/ask/threads/library-thread").status_code == 404
+    assert client.get("/file/r1/ask/threads/missing").status_code == 404
+
+
 def test_single_recording_followup_persists_history_and_sources(monkeypatch, tmp_path):
     client = _client(monkeypatch, tmp_path)
     set_ask_enabled(client)

@@ -142,6 +142,7 @@
   /* ---------- In-place editor ---------- */
 
   const editors = new Map();
+  const touchOnly = window.matchMedia('(hover: none) and (pointer: coarse)');
   const panelOf = body => body.closest('.note-panel');
 
   // A generated note is never changed in place: its first edit creates (once)
@@ -218,6 +219,7 @@
       const draft = contentOf(serialize());
       body.contentEditable = 'false';
       body.setAttribute('aria-readonly', 'true');
+      editors.get(body)?.setMode?.(false);
       closeFind();
       setStatus(tr(existing ? 'This note already has an edited copy. Your draft is still here.' : 'This note changed elsewhere. Your draft is still here.'), 'error');
 
@@ -454,6 +456,28 @@
       // A version conflict or an existing edited copy stops saving for good.
       get blocked() { return conflict; },
     };
+    // Touch screens read first: a tap must not raise the keyboard, so editing
+    // is a mode entered and left with one button.
+    if (touchOnly.matches) {
+      const toggle = document.createElement('button');
+      toggle.type = 'button';
+      toggle.className = 'btn sec note-edit-toggle';
+      const setMode = editing => {
+        editing = editing && !conflict;
+        body.contentEditable = editing ? 'true' : 'false';
+        body.setAttribute('aria-readonly', String(!editing));
+        toggle.textContent = tr(editing ? 'Done' : 'Edit');
+        toggle.setAttribute('aria-pressed', String(editing));
+        toggle.disabled = conflict;
+        panel.classList.toggle('note-editing', editing);
+        if (editing) body.focus();
+        else if (!conflict) save();
+      };
+      on(toggle, 'click', () => setMode(body.contentEditable !== 'true'));
+      panel.querySelector('[data-note-find]')?.before(toggle);
+      setMode(false);
+      editor.setMode = setMode;
+    }
     editors.set(body, editor);
     return editor;
   };

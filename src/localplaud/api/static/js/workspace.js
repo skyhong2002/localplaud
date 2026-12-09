@@ -245,7 +245,11 @@
   const transcriptVisible = () => transcriptPanel && !transcriptPanel.hidden;
   function updateFollowPill() {
     if (!followPill) return;
-    const show = !following && transcriptVisible() && player && !player.paused;
+    // Only while the playing paragraph is out of view: next to it, the pill
+    // would just cover the text being read or corrected.
+    const box = activeSegment?.getBoundingClientRect();
+    const offscreen = !box || box.bottom < 120 || box.top > (window.visualViewport?.height || window.innerHeight) - 80;
+    const show = !following && transcriptVisible() && player && !player.paused && offscreen;
     followPill.hidden = !show;
   }
   // Plaud parity: the active paragraph is brought to the top of the reading
@@ -717,11 +721,12 @@
       const result = await postSegment(form, { text, speaker });
       area.defaultValue = text;
       seg.classList.remove('saving');
+      seg.classList.remove('ws-source-target');
       seg.classList.add('saved');
       setTimeout(() => seg.classList.remove('saved'), 1600);
       save.disabled = false;
       status.textContent = '';
-      if (result.changed) toast(tr('Correction saved'));
+      if (result.changed) toast(tr('Correction saved. The original transcript is kept.'));
       // The editor may have scrolled the page to fit; keep the paragraph in view.
       seg.scrollIntoView({ block: 'nearest', behavior: scrollBehavior() });
       seg.querySelector('.editbtn')?.focus({ preventScroll: true });
@@ -942,7 +947,8 @@
     list.className = 'ws-speaker-choices'; list.dataset.recentNameList = '';
     list.setAttribute('role', 'group'); list.setAttribute('aria-labelledby', heading.id);
     section.append(heading, list);
-    $('#ws-speaker-name', sheet)?.after(section);
+    // After this recording's speakers: the people already here come first.
+    ($('[data-sheet-choices]', sheet)?.closest('.ws-sheet-section') || $('#ws-speaker-name', sheet))?.after(section);
     return section;
   }
   async function renderRecentNames() {
@@ -995,10 +1001,13 @@
       return chip;
     }));
     renderRecentNames();
-    const scope = sheet.querySelector('input[name="scope"][value="all"]');
-    if (scope) scope.checked = true;
+    // Opened from one paragraph, a change applies to that paragraph unless the
+    // reader widens it; opened from the speaker list, it renames the speaker.
     const segmentScope = sheet.querySelector('input[name="scope"][value="segment"]');
-    if (segmentScope) segmentScope.disabled = !seg?.querySelector('.segedit');
+    const paragraphOnly = Boolean(seg?.querySelector('.segedit'));
+    if (segmentScope) segmentScope.disabled = !paragraphOnly;
+    const scope = sheet.querySelector(`input[name="scope"][value="${paragraphOnly ? 'segment' : 'all'}"]`);
+    if (scope) scope.checked = true;
     clearToasts();
     sheet.hidden = false;
     document.body.classList.add('ws-sheet-open');
@@ -1338,6 +1347,53 @@
     details.scrollIntoView({ block: 'start', behavior: scrollBehavior() });
     details.querySelector('summary')?.focus({ preventScroll: true });
   });
+  // Arriving on a saved conversation (Recent threads, History) starts at its
+  // answer, not on the page body.
+  if (askPanel && !askPanel.hidden && new URLSearchParams(location.search).has('ask_thread') && askThreadOpen()) {
+    requestAnimationFrame(() => { const answer = document.getElementById('file-answer'); answer.tabIndex = -1; answer.focus({ preventScroll: true }); });
+  }
+  // Saved conversations (Recent threads, History) open inside the Ask panel.
+  // Following their link reloaded the page, which reset the note being read
+  // and its position — and on desktop switched the main column away.
+  async function openAskThreadInPlace(threadId) {
+    const answer = document.getElementById('file-answer');
+    if (!answer) return false;
+    answer.setAttribute('aria-busy', 'true');
+    try {
+      const response = await fetch(`/file/${encodeURIComponent(cfg.fileId)}/ask/threads/${encodeURIComponent(threadId)}`, { signal, credentials: 'same-origin' });
+      if (!response.ok) throw new Error(String(response.status));
+      const html = await response.text();
+      const parsed = new DOMParser().parseFromString(html, 'text/html');
+      answer.replaceChildren(...parsed.body.childNodes);
+      // The fragment's helper script (Save as note) does not run when parsed.
+      answer.querySelectorAll('script').forEach(old => { const script = document.createElement('script'); script.textContent = old.textContent; old.replaceWith(script); });
+      window.htmx?.process(answer);
+      $$('.ask-recent .chip').forEach(chip => chip.classList.toggle('on', new URL(chip.href, location.href).searchParams.get('ask_thread') === threadId));
+      answer.tabIndex = -1;
+      answer.focus({ preventScroll: true });
+      askPanel.scrollTop = 0;
+      return true;
+    } catch (error) {
+      if (error.name !== 'AbortError') toast(tr('Could not open this conversation.'), { error: true });
+      return false;
+    } finally {
+      answer.removeAttribute('aria-busy');
+    }
+  }
+  // On window, in capture: ahead of the app's link router, which would
+  // otherwise follow the link and switch the main column to Ask's tab.
+  on(window, 'click', event => {
+    const link = event.target.closest?.('a[href]');
+    if (!link || !askPanel || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const url = new URL(link.href, location.href);
+    const threadId = url.searchParams.get('ask_thread');
+    if (!threadId || url.pathname !== location.pathname) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (link.closest('#ask-history-backdrop:not([hidden])')) document.getElementById('ask-history-close')?.click();
+    if (askPanel.hidden) document.getElementById('open-ask-dock')?.click();
+    openAskThreadInPlace(threadId);
+  }, { capture: true });
   // "New question" steps out of the open conversation (it stays in History).
   on(document, 'click', event => {
     if (!event.target.closest('[data-ask-new]')) return;
@@ -1870,6 +1926,22 @@
     const active = panel === 'mindmap' ? document.getElementById('recording-tab-mindmap') : currentNoteTab();
     const label = $('[data-note-picker-label]');
     if (label && active) label.textContent = active.textContent.trim();
+    // Phones: the header names the note being read, so it stays visible
+    // however far down the note the reader is.
+    const notesSwitch = $('[data-m-switch="notes"]');
+    if (notesSwitch) {
+      const name = panel !== 'transcript' && noteTabs().length > 1 && active ? active.textContent.trim() : '';
+      let text = $('.ws-m-switch-name', notesSwitch);
+      if (!text) {
+        notesSwitch.dataset.label = notesSwitch.textContent.trim();
+        text = document.createElement('span');
+        text.className = 'ws-m-switch-name';
+        notesSwitch.replaceChildren(text);
+      }
+      text.textContent = name || notesSwitch.dataset.label;
+      if (name) notesSwitch.setAttribute('aria-label', `${notesSwitch.dataset.label}: ${name}`);
+      else notesSwitch.removeAttribute('aria-label');
+    }
     if (panel !== 'transcript') setTranscriptFull(false);
   };
   if (shell) {
@@ -1923,6 +1995,31 @@
         item.addEventListener('click', () => { tab.click(); const back = pickerOpener || pickerButton; setPicker(false); back.focus(); });
         return item;
       }));
+      // Sections of the open note: phones have no outline rail beside it.
+      const headings = shell?.dataset.activePanel === 'notes' ? $$('h2, h3', $('#recording-panel-notes [data-note-panel]:not([hidden]) .md') || document.createElement('div')) : [];
+      if (headings.length > 1) {
+        const caption = document.createElement('div');
+        caption.className = 'ws-note-picker-caption';
+        caption.setAttribute('role', 'presentation');
+        caption.textContent = tr('Sections');
+        pickerMenu.append(caption, ...headings.map(heading => {
+          const item = document.createElement('button');
+          item.type = 'button';
+          item.setAttribute('role', 'menuitem');
+          item.className = `ws-note-picker-section ws-note-picker-${heading.tagName.toLowerCase()}`;
+          item.textContent = heading.textContent.trim();
+          // Note blocks are never given attributes (the editor compares their
+          // HTML), so focus returns to the opener rather than the heading.
+          item.addEventListener('click', () => {
+            const back = pickerOpener || pickerButton;
+            setPicker(false);
+            back?.focus({ preventScroll: true });
+            scrollBlockTo(heading, 12);
+            recordPosition();
+          });
+          return item;
+        }));
+      }
     }
     pickerMenu.hidden = !open;
     pickerButton.setAttribute('aria-expanded', String(open && !top));
@@ -2133,11 +2230,21 @@
       if (!event.target.closest?.('#recording-panel-notes .md') && !document.getSelection()?.anchorNode?.parentElement?.closest?.('#recording-panel-notes .md[contenteditable="true"]:focus')) hideSourceHint();
     });
     // Keyboard and touch: the block that holds the caret.
+    let tappedAt = 0;
     on(document, 'selectionchange', () => {
       const selection = document.getSelection();
       const block = selection?.rangeCount ? noteBlockFrom(selection.anchorNode) : null;
       if (block) { if (block !== hintBlock) placeSourceHint(block); return; }
-      if (!hintHovered && !sourceHint.matches(':focus')) hideSourceHint();
+      if (!hintHovered && !sourceHint.matches(':focus') && performance.now() - tappedAt > 600) hideSourceHint();
+    });
+    // Touch notes are read-only until Edit: a tap leaves no caret, so the
+    // tapped block itself is the passage to find.
+    on(document, 'click', event => {
+      if (finePointer.matches || event.target.closest?.('a[href], button, input, [data-source-hint]')) return;
+      const block = noteBlockFrom(event.target);
+      if (!block || block.closest('.md')?.isContentEditable) return;
+      tappedAt = performance.now();
+      placeSourceHint(block);
     });
     on(sourceHint, 'blur', () => setTimeout(() => {
       const selection = document.getSelection();
@@ -2164,6 +2271,15 @@
     }, { passive: true });
   }
 
+  // One-time tip so "Find in transcript" is discoverable before the first
+  // hover or tap; it retires once dismissed or once the reader has used it.
+  const sourceTip = $('[data-source-tip]');
+  const TIP_KEY = 'localplaud:source-tip-done';
+  const tipDone = () => { try { return localStorage.getItem(TIP_KEY) === '1'; } catch (_error) { return false; } };
+  const retireTip = () => { if (sourceTip) sourceTip.hidden = true; try { localStorage.setItem(TIP_KEY, '1'); } catch (_error) { /* private mode */ } };
+  if (sourceTip && sourceHint && !tipDone()) sourceTip.hidden = false;
+  on($('[data-source-tip-close]'), 'click', retireTip);
+
   const sourceModal = {
     open(opener) { if (window.lp?.openDialog) window.lp.openDialog(sourceDialog, opener); else sourceDialog.showModal(); },
     close() { if (window.lp?.closeDialog) window.lp.closeDialog(sourceDialog); else sourceDialog.close(); },
@@ -2176,6 +2292,7 @@
     const tab = currentNoteTab();
     const origin = { block, offset: block.getBoundingClientRect().top - readingTop(), target: notePanel?.dataset.notePanel, name: tab?.textContent.trim() || '' };
     $('[data-source-quote]', sourceDialog).textContent = text;
+    retireTip();
     sourceModal.open(sourceHint);
     // On phones the caret opened the keyboard; reading results does not need it.
     if (document.activeElement?.closest?.('.md')) document.activeElement.blur();
@@ -2324,6 +2441,8 @@
       || segs.find(item => Math.abs((parseFloat(item.dataset.start) || 0) - match.start) < 0.6);
     if (!seg) { toast(sourceStrings.not_loaded, { error: true }); return; }
     following = false;
+    // Play then starts at the passage, without interrupting what is playing.
+    if (player?.paused) seekTo(match.start, { follow: false });
     updateFollowPill();
     $$('.seg.ws-source-target').forEach(item => item.classList.remove('ws-source-target'));
     seg.classList.add('ws-source-target');

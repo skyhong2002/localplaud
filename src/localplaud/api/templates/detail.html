@@ -57,11 +57,11 @@
   </header>
   <div class="detail-body">
   {% include "_filelist.html" %}
-  <section class="pane recording-pane{% if f.has_audio or f.audio_on_demand %} has-player{% endif %}"><div class="pane-inner">
+  <section class="pane recording-pane{% if f.has_audio or f.audio_on_demand %} has-player{% endif %}{% if retry or (f.error and not notes) %} ws-has-state{% endif %}"><div class="pane-inner">
     <div class="recording-header ws-head">
       <div class="recording-heading">
         <div class="recording-title-row" id="recording-title-display-row">
-          <h1 id="recording-title-display" class="{% if not f.is_trash %}title-editable{% endif %}" title="{{ f.filename }}"{% if not f.is_trash %} contenteditable="plaintext-only" role="textbox" aria-label="{{ t('Recording title') }}" spellcheck="false" data-title-saved="{{ f.filename }}"{% endif %}>{{ f.filename }}</h1>
+          <h1 id="recording-title-display" class="{% if not f.is_trash %}title-editable{% endif %}" title="{{ f.filename }}"{% if not f.is_trash %} contenteditable="plaintext-only" spellcheck="false" data-title-saved="{{ f.filename }}"{% endif %}>{{ f.filename }}</h1>
         </div>
         {% if f.local_title %}<div class="sub ws-cloud-title">{{ t('Plaud title') }}: {{ f.cloud_filename or t('Untitled') }}</div>{% endif %}
         <div class="recording-context">
@@ -116,9 +116,9 @@
     </section>
     {% endif %}
     {% set show_processing_error = f.error and not retry.intent_id and (not retry.failed or retry.pipeline_error) %}
-    {% if show_processing_error and notes %}<details class="recording-recovery" style="margin:8px 0;color:var(--muted);font-size:12px"><summary style="cursor:pointer">{{ t('Processing details') }} · {{ t('Processing paused') }}</summary>{% endif %}
+    {% if show_processing_error and (notes or retry) %}<details class="recording-recovery" style="margin:8px 0;color:var(--muted);font-size:12px"><summary style="cursor:pointer">{{ t('Processing details') }} · {{ t('Processing paused') }}</summary>{% endif %}
     {% if show_processing_error %}<div class="recording-alert">{{ icon('alert') }}<div class="recording-alert-body"><strong>{{ t('Processing paused') }}</strong><div class="sub" style="font-size:11.5px;margin-top:3px">{% if f.retry.exhausted %}{{ t('Resume with the active AI profile and a fresh retry budget.') }}{% elif f.retry.next_at %}{{ t('Automatic retry scheduled for') }} {{ f.retry.next_at }}.{% else %}{{ t('Resume the missing or failed stages when ready.') }}{% endif %}</div><details class="technical-error"><summary>{{ t('Technical details') }}</summary><div>{{ f.error }}</div></details></div>{% if f.has_audio %}<div class="recording-alert-actions"><button class="icon-action" hx-post="/file/{{ f.id }}/reprocess" hx-target="#reprocess-msg" hx-swap="innerHTML">{{ t('Resume') }}</button></div>{% endif %}</div>{% endif %}
-    {% if show_processing_error and notes %}</details>{% endif %}
+    {% if show_processing_error and (notes or retry) %}</details>{% endif %}
 
     <div class="recording-workspace-layout">
       <main class="recording-workspace-main">
@@ -207,10 +207,6 @@
         <div class="ws-sheet-head"><strong id="ws-speaker-sheet-title">{{ t('Name this speaker') }}</strong><button class="popover-close" type="button" data-sheet-close aria-label="{{ t('Close') }}">{{ icon('x') }}</button></div>
         <form class="ws-sheet-form" data-sheet-form>
           <input class="search-input" id="ws-speaker-name" name="name" maxlength="128" autocomplete="off" aria-label="{{ t('Speaker name') }}">
-          <div class="ws-sheet-section">
-            <span class="sub">{{ t('Speakers in this recording') }}</span>
-            <div class="ws-speaker-choices" data-sheet-choices role="group" aria-label="{{ t('Speakers in this recording') }}"></div>
-          </div>
           {% if f.can_edit %}
           <fieldset class="ws-sheet-scope">
             <legend class="visually-hidden">{{ t('Apply to') }}</legend>
@@ -218,6 +214,10 @@
             <label><input type="radio" name="scope" value="all" checked>{{ t('Apply to all paragraphs from this speaker') }}</label>
           </fieldset>
           {% endif %}
+          <div class="ws-sheet-section">
+            <span class="sub">{{ t('Speakers in this recording') }}</span>
+            <div class="ws-speaker-choices" data-sheet-choices role="group" aria-label="{{ t('Speakers in this recording') }}"></div>
+          </div>
           <span class="sub ws-hint">{{ t('Using another speaker name for all paragraphs merges the two speakers as a new transcript revision. Search and Ask re-index automatically; regenerate notes to update them.') }}</span>
           <div class="ws-dialog-actions"><button class="btn sec" type="button" data-sheet-close>{{ t('Cancel') }}</button><button class="btn ws-sheet-save" type="submit">{{ t('Save') }}</button></div>
           <span class="sub" data-sheet-status role="status" aria-live="polite"></span>
@@ -275,7 +275,7 @@
       {% endif %}
       {% if f.transcript and (notes or f.user_notes) %}<button type="button" class="ws-source-hint" data-source-hint hidden>{{ icon("search") }}<span class="ws-source-hint-label">{{ t('Find in transcript') }}</span><span class="ws-source-hint-quote" data-source-hint-quote aria-hidden="true"></span></button>{% endif %}
       <p class="ws-note-stale" data-speaker-note-warning role="status" {% if not f.speaker_note_unresolved %}hidden{% endif %}>{{ t('Some older notes contain names that could not be linked safely. Review them before relying on speaker attribution.') }}</p>
-      <h2 class="recording-reading-title{% if not f.is_trash %} title-editable{% endif %}" title="{{ f.filename }}"{% if not f.is_trash %} contenteditable="plaintext-only" role="textbox" aria-label="{{ t('Recording title') }}" spellcheck="false" data-title-saved="{{ f.filename }}"{% endif %}>{{ f.filename }}</h2>
+      <h1 class="recording-reading-title{% if not f.is_trash %} title-editable{% endif %}" title="{{ f.filename }}"{% if not f.is_trash %} contenteditable="plaintext-only" spellcheck="false" data-title-saved="{{ f.filename }}"{% endif %}>{{ f.filename }}</h1>
       {# QA W2: generation lives in the tab row's + menu (and the empty-state CTA);
          this disclosure only hosts the dialog trigger, so it never renders as a
          second navigation level above the note. #}
@@ -305,11 +305,12 @@
       </div>
       {% endif %}
       {% if notes or f.user_notes %}
+      {% if f.transcript %}<p class="ws-source-tip" data-source-tip hidden>{{ icon('search') }}<span>{{ t('Tip: select any line of a note to find where it was said in the transcript and play it.') }}</span><button type="button" class="popover-close" data-source-tip-close aria-label="{{ t('Dismiss') }}">{{ icon('x') }}</button></p>{% endif %}
     {% for s in notes %}
     <div class="note-panel" data-note-panel="sum-{{ s.id }}" {% if ('sum-' ~ s.id) != active_note_target %}hidden{% endif %}>
       <p class="ws-note-stale" data-note-stale role="status" {% if not s.stale %}hidden{% endif %}>{{ t('This note is out of date. You can still read it; regenerate it to include transcript changes.') }}</p>
       <div class="ws-note-head">
-        <div class="ws-provenance sub" data-note-provenance>{% if s.source in ('cloud', 'plaud') %}<span class="chip plaud-note-chip">Plaud</span> · {{ t('Read-only') }}{% else %}<span class="ws-prov-template">{{ icon('template') }}{{ s.template_name }}{% if s.template_version %} · v{{ s.template_version }}{% endif %}</span>{% if s.provider %}<span class="ws-prov-model" title="{{ t('Generated by') }}">{{ icon('sparkles') }}{{ s.provider }}{% if s.model %}:{{ s.model }}{% endif %}</span>{% endif %}{% if s.created_at %}<span>{{ s.created_at }}</span>{% endif %}<span>{{ t('Generated from') }} {{ lineage(s.lineage_label) }}{% if s.input_transcript_source %} · {{ s.input_transcript_source }}{% endif %}</span>{% if s.restored_from_revision %}<span>{{ t('restored from version') }} {{ s.restored_from_revision }}</span>{% endif %}{% endif %}</div>
+        <div class="ws-provenance sub" data-note-provenance>{% if s.source in ('cloud', 'plaud') %}<span class="chip plaud-note-chip">Plaud</span> · {{ t('Read-only') }}{% else %}<span class="ws-prov-template">{{ icon('template') }}{{ s.template_name }}{% if s.template_version %} · v{{ s.template_version }}{% endif %}</span>{% if s.provider %}<span class="ws-prov-model" title="{{ t('Generated by') }}">{{ icon('sparkles') }}{{ s.provider }}{% if s.model %}:{{ s.model }}{% endif %}</span>{% endif %}{% if s.created_at %}<span>{{ s.created_ms | dt if s.created_ms else s.created_at }}</span>{% endif %}<span>{{ t('Generated from') }} {{ lineage(s.lineage_label) }}{% if s.input_transcript_source %} · {{ s.input_transcript_source }}{% endif %}</span>{% if s.restored_from_revision %}<span>{{ t('restored from version') }} {{ s.restored_from_revision }}</span>{% endif %}{% endif %}</div>
         <div style="display:flex;gap:6px;align-items:center;flex:none">
           {% if s.source == 'local' %}
           <span class="sub note-save-state" data-note-save-state role="status" aria-live="polite"></span>
@@ -378,7 +379,7 @@
         {% if f.has_local_transcript and not notes_generating %}<button class="btn generate-cta ws-generate-primary" type="button" data-open-note-dialog>{{ icon('sparkles') }}{{ t('Generate') }}</button>
         {% elif not f.has_audio and f.origin == 'plaud' and not f.audio_on_demand %}<button class="btn generate-cta ws-generate-primary" type="button" data-import-audio>{{ icon('cloud') }}<span class="action-label">{{ t('Import audio') }}</span></button>{% endif %}
         <div class="ws-empty-secondary">
-        {% if f.origin == 'plaud' %}<div class="cloud-import-empty"><p class="sub">{{ t('Already generated notes in Plaud? Import them here with their original content and Plaud source label.') }}</p><button class="text-action" type="button" data-refresh-plaud-cloud>{{ t('Import Plaud notes') }}</button><p class="sub" data-cloud-import-status role="status" aria-live="polite"></p></div>{% endif %}</div>
+        {% if f.origin == 'plaud' %}<details class="cloud-import-empty"><summary>{{ t('Migrating from Plaud?') }}</summary><p class="sub">{{ t('Already generated notes in Plaud? Import them here with their original content and Plaud source label.') }}</p><button class="text-action" type="button" data-refresh-plaud-cloud>{{ t('Import Plaud notes') }}</button><p class="sub" data-cloud-import-status role="status" aria-live="polite"></p></details>{% endif %}</div>
         {% endif %}
       </div>{% endif %}
       {% endif %}
@@ -447,6 +448,7 @@
         <button class="btn" type="submit" {% if not f.has_local_transcript %}disabled{% endif %}>{{ t('Ask') }}</button>
       </form>
       <div id="file-ask-spin" class="htmx-indicator sub" style="margin:-6px 2px 8px"{% if f.has_local_transcript %} data-busy-only{% endif %}>{% if not f.has_local_transcript %}{{ t('A local transcript is required first.') }}{% else %}{{ t('thinking…') }}{% endif %}</div>
+      {% if not f.has_local_transcript %}<p class="ws-ask-unavailable" role="note">{{ icon('info') }}<span>{{ t('Ask answers from the transcript of this recording. It becomes available once a local transcript exists.') }}</span></p>{% endif %}
       <div id="file-ask-status" class="ask-request-status" role="status" aria-live="polite"></div>
       <div id="ask-chips" style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:11px">
         {% for chip in ["What was decided?", "List action items with owners", "What are the key topics?"] %}

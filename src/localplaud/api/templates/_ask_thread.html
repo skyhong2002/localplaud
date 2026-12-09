@@ -31,16 +31,16 @@
         <div class="sub" style="font-size:11px;font-weight:700;margin-bottom:5px">{{ t('Sources') }}</div>
         {% for source in message.sources[:6] %}
           {% if source.target in ('generated_note', 'saved_note') %}
-          <a class="seg" href="{{ source.url }}" style="padding:5px 8px">
+          <a class="seg" data-cite="{{ loop.index }}" href="{{ source.url }}" style="padding:5px 8px">
             <div class="ts"><span class="nav-icon" style="--nav-icon:url('/static/lucide/sticky-note.svg');width:13px;height:13px"></span></div>
             <div class="txt"><strong>{{ source.artifact_title or source.filename }}</strong> <span class="sub">· {{ source.label or t('Note') }} · {{ source.text | truncate(110) }}</span></div>
           </a>
           {% elif file_id %}
-          <button type="button" class="seg ask-cite" data-seek="{{ source.start or 0 }}" style="width:100%;text-align:left;background:none;border:0;padding:5px 8px">
+          <button type="button" class="seg ask-cite" data-cite="{{ loop.index }}" data-seek="{{ source.start or 0 }}" style="width:100%;text-align:left;background:none;border:0;padding:5px 8px">
             <div class="ts"><svg class="i ask-cite-play" aria-hidden="true"><use href="#i-play"></use></svg><span class="visually-hidden">{{ t('Play from') }} </span>{{ source.start | mmss }}</div><div class="txt">{% if source.speaker %}<strong>{{ source.speaker }}</strong> {% endif %}{{ source.text | truncate(140) }}</div>
           </button>
           {% else %}
-          <a class="seg" href="{{ source.url or ('/file/' ~ source.file_id) }}" style="padding:5px 8px">
+          <a class="seg" data-cite="{{ loop.index }}" href="{{ source.url or ('/file/' ~ source.file_id) }}" style="padding:5px 8px">
             <div class="ts">{{ source.start | mmss }}</div><div class="txt"><strong>{{ source.filename }}</strong> <span class="sub">· {{ source.text | truncate(110) }}</span></div>
           </a>
           {% endif %}
@@ -62,6 +62,31 @@
     <button class="btn" type="submit">{{ t('Follow up') }}</button>
   </form>
   {% endif %}
+  <script>
+  // Inline [n] markers become links to source n of the same answer.
+  (()=>{const tr=window.localplaudT||(message=>message);
+  document.currentScript.closest('.ask-thread').querySelectorAll(':scope > .panel').forEach(panel=>{
+    const md=panel.querySelector('.md');if(!md)return;
+    const walker=document.createTreeWalker(md,NodeFilter.SHOW_TEXT),nodes=[];
+    while(walker.nextNode()){const node=walker.currentNode;if(/\[\d+(?:\s*[,，、]\s*\d+)*\]/.test(node.nodeValue)&&!node.parentElement.closest('a,code,pre'))nodes.push(node);}
+    nodes.forEach(node=>{
+      const fragment=document.createDocumentFragment();
+      node.nodeValue.split(/(\[\d+(?:\s*[,，、]\s*\d+)*\])/).forEach(part=>{
+        const numbers=/^\[[\d\s,，、]+\]$/.test(part)?part.match(/\d+/g):null;
+        const sources=numbers&&numbers.map(n=>panel.querySelector(`[data-cite="${n}"]`));
+        if(!sources||sources.some(source=>!source)){if(part)fragment.append(part);return;}
+        sources.forEach((source,index)=>{
+          const ref=document.createElement(source.tagName==='A'?'a':'button');
+          if(ref.tagName==='A')ref.href=source.getAttribute('href');else{ref.type='button';ref.dataset.seek=source.dataset.seek;}
+          ref.className='ask-cite-ref';ref.textContent=numbers[index];
+          const stampText=source.querySelector('.ts')?.textContent.trim();ref.setAttribute('aria-label',`${tr('Source')} ${numbers[index]}${stampText?` · ${stampText}`:''}`);
+          fragment.append(ref);
+        });
+      });
+      node.replaceWith(fragment);
+    });
+  });})();
+  </script>
 </div>
 <script>
 window.saveAskNote=async function(messageId,button){

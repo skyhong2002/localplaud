@@ -1130,7 +1130,9 @@ def test_detail_page_renders(monkeypatch, tmp_path):
     assert 'id="generate-backdrop"' not in r.text  # transcript exists — no pre-generation dialog
     assert '<details class="speaker-pill">' in r_assets
     assert '<form class="speaker-editor" method="post" action="/file/r1/speakers">' in r_assets
-    assert '<h1 id="recording-title-display" class="title-editable" title="Weekly Sync" contenteditable="plaintext-only" role="textbox" aria-label="Recording title" spellcheck="false" data-title-saved="Weekly Sync">Weekly Sync</h1>' in r_assets
+    # An editable heading stays a heading: no textbox role or label replaces
+    # its name and level for assistive tech.
+    assert '<h1 id="recording-title-display" class="title-editable" title="Weekly Sync" contenteditable="plaintext-only" spellcheck="false" data-title-saved="Weekly Sync">Weekly Sync</h1>' in r_assets
     # The title is edited in place; there is no separate edit button or form.
     assert 'id="edit-recording-title"' not in r_assets and 'id="recording-title-form"' not in r_assets
     assert "Transcript polished." in r_assets and "View raw transcript" in r_assets
@@ -2036,7 +2038,7 @@ def test_recording_reading_and_share_entrypoints(monkeypatch, tmp_path):
     page = client.get("/file/r1")
     assert page.status_code == 200
     html = page.text
-    assert re.search(r'<h2 class="recording-reading-title[^"]*"[^>]*>Weekly Sync</h2>', html)
+    assert re.search(r'<h1 class="recording-reading-title[^"]*"[^>]*>Weekly Sync</h1>', html)
     assert 'class="recording-reading-title title-editable" title="Weekly Sync" contenteditable="plaintext-only"' in html
     disclosure = re.search(r'<details[^>]+id="note-generation-settings"[^>]*>', html)
     assert disclosure and 'open' not in disclosure.group()
