@@ -126,4 +126,12 @@ ZH_HANT_TW = {
     "Partial match": "部分相近",
     "Find this passage in the transcript": "在逐字稿中找這段",
     "This passage is not in the loaded transcript.": "已載入的逐字稿中找不到這個段落。",
+    "New question": "新問題",
+    "Regenerate notes…": "重新產生筆記…",
+    "Word alignment failed: word timings may be approximate.": "字詞對齊失敗：逐字時間可能不精確。",
+    "Search index failed: Ask and search may not find this recording.": "搜尋索引失敗：詢問與搜尋可能找不到這份錄音。",
+    "Notes failed to generate.": "筆記產生失敗。",
+    "Mind map failed to generate.": "心智圖產生失敗。",
+    "Chapters failed to generate.": "章節產生失敗。",
+    "Speaker labels unavailable: the transcript is not separated by speaker.": "沒有講者標籤：逐字稿未區分講者。",
 }

@@ -28,7 +28,7 @@
       <span class="ws-crumb-title" aria-hidden="true">{{ f.filename }}</span>
     </div>
     <div class="ws-m-switch" role="group" aria-label="{{ t('Recording workspace') }}">
-      <button type="button" data-m-switch="transcript" aria-pressed="{{ 'true' if active_tab == 'transcript' else 'false' }}">{{ t('Sources') }}</button>
+      <button type="button" data-m-switch="transcript" aria-pressed="{{ 'true' if active_tab == 'transcript' else 'false' }}">{{ t('Transcript') }}</button>
       <button type="button" data-m-switch="notes" aria-pressed="{{ 'false' if active_tab == 'transcript' else 'true' }}">{{ t('Notes') }}</button>
     </div>
     <div class="recording-actions">
@@ -71,6 +71,18 @@
             <span data-recording-state-separator aria-hidden="true"{% if file_status == 'done' %} hidden{% endif %}>·</span><span class="st {{ file_status }}" id="recording-state-label" data-state="{{ file_status }}" data-needs-attention="{{ 'true' if (retry.file_needs_attention if retry else f.status in ('error', 'partial')) else 'false' }}" data-retry-scheduled="{{ 'true' if f.retry.next_at else 'false' }}" aria-live="polite"{% if file_status == 'done' %} hidden{% endif %}>{{ t(retry.file_status_label or ('Generating…' if file_status == 'processing' else file_status)) }}</span>
             {% if auto_skipped_overlong %}<span>·</span><span class="sub" style="font-size:11.5px">{{ t('Skipped automatically: recording reaches the length cap and is likely accidental. Use Import audio / Resume processing to run it anyway.') }}</span>{% endif %}
           </div>
+          {# Name what a partial result is missing and what that means, instead of a bare "partially complete". #}
+          {% set stage_notices = {'align': 'Word alignment failed: word timings may be approximate.', 'index': 'Search index failed: Ask and search may not find this recording.', 'summarize': 'Notes failed to generate.', 'mind_map': 'Mind map failed to generate.', 'outline': 'Chapters failed to generate.'} %}
+          {% set notices = [] %}
+          {% if f.transcript and f.diarization and f.diarization.degraded and f.diarization.status not in ('pending', 'running') %}{% set _ = notices.append('Speaker labels unavailable: the transcript is not separated by speaker.') %}{% endif %}
+          {% for stage in (f.stages or []) %}{% if stage.status in ('failed', 'degraded') and stage.name in stage_notices %}{% set _ = notices.append(stage_notices[stage.name]) %}{% endif %}{% endfor %}
+          {% if notices and file_status != 'processing' %}
+          <div class="ws-stage-notice" role="note">
+            {{ icon('alert') }}
+            <span>{% for notice in notices %}{{ t(notice) }}{% if not loop.last %} {% endif %}{% endfor %}</span>
+            <button type="button" class="ws-link-button" data-open-processing>{{ t('Processing details') }}</button>
+          </div>
+          {% endif %}
           <div class="recording-org">
             {% if f.folder %}<a class="chip on" href="/?folder={{ f.folder.id }}">{{ f.folder.name }}</a>{% endif %}
             {% for tag in f.tags %}<a class="chip" href="/?tag={{ tag.id }}">{{ tag.name }}</a>{% endfor %}
@@ -129,6 +141,7 @@
       <section class="ws-outline" data-outline aria-labelledby="ws-outline-title">
         <div class="ws-outline-head"><h3 id="ws-outline-title">{{ t('Outline') }}</h3><span class="sub ws-outline-prov" data-outline-provenance></span></div>
         <p data-outline-status role="status">{{ t('Loading outline…') }}</p>
+        <button type="button" class="btn sec ws-outline-reveal" data-outline-reveal aria-expanded="false">{{ t('Generate outline') }}</button>
         <ol class="ws-outline-list" data-outline-list></ol>
         <div class="ws-outline-controls">
           <label>{{ t('Outline method') }}
@@ -189,7 +202,7 @@
         </div>
       </div>
       <button class="ws-follow-pill" id="ws-follow" type="button" hidden>{{ icon('waveform') }}{{ t('Back to current') }}</button>
-      <div class="ws-speaker-sheet" id="ws-speaker-sheet" role="dialog" aria-modal="false" aria-labelledby="ws-speaker-sheet-title" hidden>
+      <div class="ws-speaker-sheet" id="ws-speaker-sheet" role="dialog" aria-modal="true" aria-labelledby="ws-speaker-sheet-title" hidden>
         <div class="ws-sheet-grip" aria-hidden="true"></div>
         <div class="ws-sheet-head"><strong id="ws-speaker-sheet-title">{{ t('Name this speaker') }}</strong><button class="popover-close" type="button" data-sheet-close aria-label="{{ t('Close') }}">{{ icon('x') }}</button></div>
         <form class="ws-sheet-form" data-sheet-form>
@@ -260,7 +273,7 @@
         {% if not f.is_trash and f.has_local_transcript %}<div class="ws-m-add"><button type="button" class="note-add-tab" data-open-note-generation aria-label="{{ t('Generate AI note') }}" title="{{ t('Generate AI note') }}">{{ icon('plus', 'xs') }}</button></div>{% endif %}
       </div>
       {% endif %}
-      {% if f.transcript and (notes or f.user_notes) %}<button type="button" class="ws-source-hint" data-source-hint hidden>{{ icon("search") }}<span class="ws-source-hint-label">{{ t('Find in transcript') }}</span></button>{% endif %}
+      {% if f.transcript and (notes or f.user_notes) %}<button type="button" class="ws-source-hint" data-source-hint hidden>{{ icon("search") }}<span class="ws-source-hint-label">{{ t('Find in transcript') }}</span><span class="ws-source-hint-quote" data-source-hint-quote aria-hidden="true"></span></button>{% endif %}
       <p class="ws-note-stale" data-speaker-note-warning role="status" {% if not f.speaker_note_unresolved %}hidden{% endif %}>{{ t('Some older notes contain names that could not be linked safely. Review them before relying on speaker attribution.') }}</p>
       <h2 class="recording-reading-title{% if not f.is_trash %} title-editable{% endif %}" title="{{ f.filename }}"{% if not f.is_trash %} contenteditable="plaintext-only" role="textbox" aria-label="{{ t('Recording title') }}" spellcheck="false" data-title-saved="{{ f.filename }}"{% endif %}>{{ f.filename }}</h2>
       {# QA W2: generation lives in the tab row's + menu (and the empty-state CTA);
@@ -362,7 +375,8 @@
         {% if not f.is_trash %}
         {# One primary entry: the Generate sheet (auto/custom, template, AI
            profile and privacy). Plaud import is secondary. #}
-        {% if f.has_local_transcript and not notes_generating %}<button class="btn generate-cta ws-generate-primary" type="button" data-open-note-dialog>{{ icon('sparkles') }}{{ t('Generate') }}</button>{% endif %}
+        {% if f.has_local_transcript and not notes_generating %}<button class="btn generate-cta ws-generate-primary" type="button" data-open-note-dialog>{{ icon('sparkles') }}{{ t('Generate') }}</button>
+        {% elif not f.has_audio and f.origin == 'plaud' and not f.audio_on_demand %}<button class="btn generate-cta ws-generate-primary" type="button" data-import-audio>{{ icon('cloud') }}<span class="action-label">{{ t('Import audio') }}</span></button>{% endif %}
         <div class="ws-empty-secondary">
         {% if f.origin == 'plaud' %}<div class="cloud-import-empty"><p class="sub">{{ t('Already generated notes in Plaud? Import them here with their original content and Plaud source label.') }}</p><button class="text-action" type="button" data-refresh-plaud-cloud>{{ t('Import Plaud notes') }}</button><p class="sub" data-cloud-import-status role="status" aria-live="polite"></p></div>{% endif %}</div>
         {% endif %}
@@ -414,6 +428,7 @@
         {{ icon('rotate-cw', none, cls='empty-icon') }}
         <strong class="empty-title">{{ t('Mind map is out of date.') }}</strong>
         <span class="sub empty-sub">{{ t('The notes or transcript it was built from have changed. Regenerate notes to rebuild it; the previous mind map stays in version history.') }}</span>
+        {% if f.has_local_transcript and not f.is_trash %}<button class="btn sec generate-cta" type="button" data-open-note-generation>{{ icon('sparkles') }}{{ t('Regenerate notes…') }}</button>{% endif %}
       </div>
       {% endif %}
       {% else %}
@@ -424,14 +439,14 @@
       </main>
     {% if ask_enabled %}
     <aside class="tabpanel ask-dock" id="recording-panel-ask" role="tabpanel" aria-labelledby="recording-tab-ask" data-panel="ask" {% if active_tab != 'ask' %}hidden{% endif %}>
-      <div class="ask-dock-header"><strong class="ask-dock-title">{{ t('Ask') }}</strong><div class="ask-dock-actions"><button class="icon-action" type="button" data-open-ask-history>{{ icon('history') }}{{ t('History') }}</button><button class="icon-action icon-only ask-dock-close" id="close-ask-dock" type="button" aria-label="{{ t('Close') }}">{{ icon('x') }}</button></div></div>
+      <div class="ask-dock-header"><strong class="ask-dock-title">{{ t('Ask') }}</strong><div class="ask-dock-actions"><button class="icon-action ask-new" type="button" data-ask-new>{{ icon('plus') }}<span class="ask-action-label">{{ t('New question') }}</span></button><button class="icon-action" type="button" data-open-ask-history>{{ icon('history') }}<span class="ask-action-label">{{ t('History') }}</span></button><button class="icon-action icon-only ask-dock-close" id="close-ask-dock" type="button" aria-label="{{ t('Close') }}">{{ icon('x') }}</button></div></div>
       <form class="ask" data-ask-request data-ask-status="file-ask-status" hx-post="/file/{{ f.id }}/ask" hx-target="#file-answer" hx-sync="#file-answer:drop" hx-swap="innerHTML"
             hx-indicator="#file-ask-spin">
         <input type="text" data-ask-question name="q" id="ask-q" placeholder="{{ t('Ask a question about this recording…') }}"
           autocomplete="off" required {% if not f.has_local_transcript %}disabled{% endif %}>
         <button class="btn" type="submit" {% if not f.has_local_transcript %}disabled{% endif %}>{{ t('Ask') }}</button>
       </form>
-      <div id="file-ask-spin" class="htmx-indicator sub" style="margin:-6px 2px 8px">{% if not f.has_local_transcript %}{{ t('A local transcript is required first.') }}{% else %}{{ t('thinking…') }}{% endif %}</div>
+      <div id="file-ask-spin" class="htmx-indicator sub" style="margin:-6px 2px 8px"{% if f.has_local_transcript %} data-busy-only{% endif %}>{% if not f.has_local_transcript %}{{ t('A local transcript is required first.') }}{% else %}{{ t('thinking…') }}{% endif %}</div>
       <div id="file-ask-status" class="ask-request-status" role="status" aria-live="polite"></div>
       <div id="ask-chips" style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:11px">
         {% for chip in ["What was decided?", "List action items with owners", "What are the key topics?"] %}
@@ -439,7 +454,7 @@
           style="padding:5px 11px; font-size:12px" {% if not f.has_local_transcript %}disabled{% endif %}>{{ t(chip) }}</button>
         {% endfor %}
       </div>
-      <div style="display:flex;flex-wrap:wrap;gap:7px;margin-bottom:11px">
+      <div class="ask-skills" style="display:flex;flex-wrap:wrap;gap:7px;margin-bottom:11px">
         {% for skill in f.ask_skills %}
         <form data-ask-request data-ask-status="file-ask-status" hx-post="/file/{{ f.id }}/ask/skill" hx-target="#file-answer" hx-sync="#file-answer:drop" hx-swap="innerHTML" hx-indicator="#file-ask-spin">
           <input type="hidden" name="skill_key" value="{{ skill.key }}">
@@ -447,7 +462,7 @@
         </form>
         {% endfor %}
       </div>
-      {% if f.ask_threads %}<div style="display:flex;gap:6px;flex-wrap:wrap;margin:-4px 0 10px"><span class="sub" style="font-size:11px">{{ t('Recent threads') }}</span>{% for thread in f.ask_threads %}<a class="chip {% if f.selected_ask_thread and f.selected_ask_thread.thread_id == thread.id %}on{% endif %}" href="/file/{{ f.id }}?tab=ask&amp;ask_thread={{ thread.id }}&amp;return_to={{ return_to_param }}">{{ thread.title | truncate(34) }}</a>{% endfor %}</div>{% endif %}
+      {% if f.ask_threads %}<div class="ask-recent" style="display:flex;gap:6px;flex-wrap:wrap;margin:-4px 0 10px"><span class="sub" style="font-size:11px">{{ t('Recent threads') }}</span>{% for thread in f.ask_threads %}<a class="chip {% if f.selected_ask_thread and f.selected_ask_thread.thread_id == thread.id %}on{% endif %}" href="/file/{{ f.id }}?tab=ask&amp;ask_thread={{ thread.id }}&amp;return_to={{ return_to_param }}">{{ thread.title | truncate(34) }}</a>{% endfor %}</div>{% endif %}
       <div id="file-answer" role="region" aria-label="{{ t('Answer') }}">{% if f.selected_ask_thread %}{% set thread=f.selected_ask_thread %}{% set file_id=f.id %}{% set target='file-answer' %}{% include '_ask_thread.html' %}{% endif %}</div>
     </aside>
     {% endif %}
@@ -524,6 +539,7 @@
             {% for rate in ['0.75', '1', '1.25', '1.5', '1.75', '2'] %}<button type="button" role="menuitemradio" aria-checked="{{ 'true' if rate == '1' else 'false' }}" data-rate="{{ rate }}">{{ rate }}×</button>{% endfor %}
           </div>
         </div>
+        {% if ask_enabled and f.has_local_transcript %}<button class="ws-player-ask" type="button" data-open-ask-sheet aria-label="{{ t('Ask about this recording…') }}">{{ icon('sparkles') }}<span aria-hidden="true">{{ t('Ask') }}</span></button>{% endif %}
         <button class="icon-action icon-only ws-shortcuts-btn" type="button" id="player-shortcuts" aria-label="{{ t('Keyboard shortcuts') }}" data-tooltip="{{ t('Keyboard shortcuts') }} (?)">{{ icon('keyboard') }}</button>
       </div>
     </section>
@@ -1339,7 +1355,7 @@
     }, {signal:cleanupController.signal});
   }
   askDockButton?.addEventListener('click',()=>{if(askDockMedia.matches){setAskDock(true,{focus:true});syncFilelistTab(activePanelName());}else activatePanel('ask',true);});
-  document.getElementById('close-ask-dock')?.addEventListener('click',()=>{if(!askDockMedia.matches){const back=askDockLayout.dataset.previousPanel||'notes';activatePanel(back,true);document.querySelector(`.tabs>button[data-panel="${back}"]`)?.focus();return;}setAskDock(false);const url=new URL(location.href);if(url.searchParams.get('tab')==='ask'){url.searchParams.delete('tab');history.replaceState({localplaudTab:'transcript'},'',url);}syncFilelistTab(document.querySelector('.tabs>button.on')?.dataset.panel||'transcript');askDockButton.focus();});
+  document.getElementById('close-ask-dock')?.addEventListener('click',()=>{if(!askDockMedia.matches){const back=askDockLayout.dataset.previousPanel||'notes';activatePanel(back,true);const shown=item=>item?.isConnected&&item.getClientRects().length&&getComputedStyle(item).visibility!=='hidden';[document.querySelector(`.tabs>button[data-panel="${back}"]`),window.localplaudAskOpener,document.querySelector(`[data-m-switch="${back==='transcript'?'transcript':'notes'}"]`)].find(shown)?.focus();return;}setAskDock(false);const url=new URL(location.href);if(url.searchParams.get('tab')==='ask'){url.searchParams.delete('tab');history.replaceState({localplaudTab:'transcript'},'',url);}syncFilelistTab(document.querySelector('.tabs>button.on')?.dataset.panel||'transcript');askDockButton.focus();});
   document.addEventListener('htmx:configRequest',event=>{if(event.detail.elt?.closest?.('#recording-file-list [data-recording-id]'))event.detail.path=workspacePathForTab(event.detail.path,activePanelName());},{signal:cleanupController.signal});
   document.querySelector('details:has([data-imported-transcript-loader])')?.addEventListener('toggle',event=>{if(event.currentTarget.open){const loader=event.currentTarget.querySelector('[data-imported-transcript-loader]');if(loader)window.htmx.trigger(loader,'load-imported');}});
   const defaultNoteTarget=document.querySelector('[data-note-target].on')?.dataset.noteTarget||document.querySelector('[data-note-target]')?.dataset.noteTarget||null;

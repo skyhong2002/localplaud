@@ -420,7 +420,9 @@ body.ws-mm-full-open { overflow: hidden; }
 
   /* Compact sticky player above the home indicator. */
   #persistent-player.ws-player { position: sticky; bottom: 0; padding: 6px 12px calc(8px + env(safe-area-inset-bottom)) !important; backdrop-filter: none; background: var(--panel); }
-  .ws-player > .ws-player-row {
+  /* Same selector weight as the desktop row: the phone layout used to lose to it,
+     leaving a one-row player that overflowed narrow screens. */
+  #persistent-player.ws-player > .ws-player-row {
     grid-template-columns: auto minmax(0, 1fr) auto auto !important;
     grid-template-areas: "wave wave wave wave" "current transport speed help"; gap: 2px 8px;
   }
@@ -977,3 +979,159 @@ fieldset.ws-speech-field > label { display: flex; align-items: center; flex-wrap
   .recording-shell .transcript-toolbar:has(.ws-return-note:not([hidden])) .transcript-view-notice { display: none; }
   .ws-return-note { flex: 0 1 auto; }
 }
+
+/* ------------------------------------------------------------- Ask: one composer
+   An open conversation owns the dock: suggestions step aside and its own
+   follow-up box is the only composer, pinned to the bottom. "New question"
+   brings the suggestions and the new-question box back. */
+.recording-shell .ask-dock #file-ask-spin[data-busy-only]:not(.htmx-request) { display: none; }
+.recording-shell .ask-dock #file-ask-status:empty { display: none; }
+.recording-shell .ask-dock .ask-new { display: none; }
+.recording-shell .ask-dock:has(#file-answer .ask-thread) .ask-new { display: inline-flex; }
+.recording-shell .ask-dock:has(#file-answer .ask-thread) > form.ask,
+.recording-shell .ask-dock:has(#file-answer .ask-thread) #ask-chips,
+.recording-shell .ask-dock:has(#file-answer .ask-thread) .ask-skills { display: none !important; }
+.recording-shell .ask-dock #file-answer .ask-thread { margin-bottom: 0 !important; }
+.recording-shell .ask-dock #file-answer form.ask {
+  position: sticky; top: auto; bottom: 0; z-index: 2; margin: 4px 0 0 !important; padding: 8px 0 4px; background: var(--panel);
+}
+.recording-shell .ask-dock .ask-recent .chip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 820px) {
+  .recording-shell .ask-dock #file-answer { flex: 1 0 auto; display: flex; flex-direction: column; }
+  .recording-shell .ask-dock #file-answer .ask-thread { flex: 1 0 auto; }
+  .recording-shell .ask-dock #file-answer form.ask { margin-top: auto !important; }
+  .recording-shell .ask-dock .ask-dock-actions { gap: 4px; }
+  .recording-shell .ask-dock .ask-dock-actions > .icon-action:not(.icon-only) { padding: 0 10px; }
+}
+
+/* Phones: "Find in transcript" docks above the player and names the passage. */
+.ws-source-hint .ws-source-hint-quote { display: none; }
+@media (max-width: 820px) {
+  .ws-source-hint.ws-source-hint-docked {
+    position: fixed; left: 12px; right: 12px; top: auto; z-index: 31; min-height: 46px; padding: 0 14px; gap: 8px;
+    border-radius: 12px; font-size: 14px; justify-content: flex-start; box-shadow: 0 6px 18px rgba(20, 20, 24, .14);
+  }
+  .ws-source-hint-docked .ws-source-hint-label { flex: none; }
+  .ws-source-hint-docked .ws-source-hint-quote::before { content: open-quote; }
+  .ws-source-hint-docked .ws-source-hint-quote::after { content: close-quote; }
+  .ws-source-hint-docked .ws-source-hint-quote { quotes: "\201C" "\201D"; }
+  :lang(zh) .ws-source-hint-docked .ws-source-hint-quote, :lang(ja) .ws-source-hint-docked .ws-source-hint-quote { quotes: "\300C" "\300D"; }
+  .ws-source-hint-docked .ws-source-hint-quote { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-weight: 400; }
+  body:has(.ws-source-hint-docked:not([hidden])) .ws-ask-pin { visibility: hidden; }
+}
+
+/* Very narrow phones and 150–200 % text: keep every player control on screen. */
+@media (max-width: 340px) {
+  #persistent-player.ws-player > .ws-player-row { gap: 2px 6px; }
+  .ws-player .player-transport { gap: 4px; }
+  .ws-player .player-skip { width: 40px; }
+  .ws-player .player-toggle { width: 44px; height: 44px; }
+  .ws-player .ws-speed-btn { min-width: 46px; padding: 0 6px; }
+}
+
+/* Partial results: what is missing and why it matters, under the title. */
+.ws-stage-notice { display: flex; align-items: flex-start; gap: 8px; margin: 8px 0 2px; padding: 8px 10px; border-radius: 8px; background: var(--c-warn-soft, #fff6e5); color: var(--c-text, #111); font-size: 13px; line-height: 1.5; }
+.ws-stage-notice > :is(.i, .nav-icon) { flex: none; width: 15px; height: 15px; margin-top: 2px; color: var(--c-warn, #9a5b00); }
+.ws-stage-notice > span { flex: 1 1 auto; min-width: 0; }
+.ws-stage-notice .ws-link-button { flex: none; white-space: nowrap; }
+@media (max-width: 420px) { .ws-stage-notice { flex-wrap: wrap; } .ws-stage-notice .ws-link-button { margin-left: 23px; min-height: 32px; } }
+
+@media (max-width: 820px) {
+  /* Long titles stay readable at large text without filling the first screen. */
+  .recording-shell .recording-reading-title { font-size: clamp(22px, 8vw, 34px); }
+  .recording-shell .recording-reading-title:focus { display: block; -webkit-line-clamp: unset; overflow: visible; }
+  /* "Notes" in the header doubles as the note switcher while a note is open. */
+  .ws-m-switch button.ws-m-switch-picks[aria-pressed="true"]::after {
+    content: ""; display: inline-block; width: 6px; height: 6px; margin: 0 0 3px 6px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg);
+  }
+}
+@media (max-width: 340px) {
+  .recording-shell .recording-reading-title { -webkit-line-clamp: 2; }
+  /* The Ask entry shrinks to a round button so it does not cover a third of the text. */
+  .ws-ask-pin { width: 48px; height: 48px; min-height: 48px; margin: 0 12px 8px auto; padding: 0; justify-content: center; border-radius: 50%; }
+  .ws-ask-pin > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .ws-ask-pin :is(.nav-icon, .i) { width: 20px; height: 20px; }
+}
+@media (max-width: 820px) {
+  .ws-m-switch button { white-space: nowrap; }
+  .recording-shell .ask-dock .ask-dock-title { white-space: nowrap; }
+}
+@media (max-width: 340px) {
+  .ws-m-switch { gap: 12px; }
+  /* Ask header actions keep their names for assistive tech but show icons only. */
+  .recording-shell .ask-dock .ask-action-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .recording-shell .ask-dock .ask-dock-actions > .icon-action { width: 44px; padding: 0 !important; justify-content: center; }
+}
+
+/* Ask citations read as playable: a play glyph before each timestamp. */
+.ask-cite .ts { display: inline-flex; align-items: center; gap: 4px; }
+.ask-cite .ask-cite-play { width: 11px; height: 11px; flex: none; color: var(--c-accent, var(--blue)); }
+.ask-cite:hover .ts, .ask-cite:focus-visible .ts { color: var(--c-accent, var(--blue)); }
+/* Short phone-layout windows (200 % zoom, landscape) get the round Ask button too. */
+@media (max-width: 820px) and (max-height: 600px) {
+  .ws-ask-pin { width: 48px; height: 48px; min-height: 48px; margin: 0 12px 8px auto; padding: 0; justify-content: center; border-radius: 50%; }
+  .ws-ask-pin > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .ws-ask-pin :is(.nav-icon, .i) { width: 20px; height: 20px; }
+}
+
+/* Empty outline: one button on phones instead of the whole method picker. */
+.ws-outline-reveal { display: none; }
+@media (max-width: 820px) {
+  .ws-outline[data-empty] { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 10px 0; }
+  .ws-outline[data-empty] .ws-outline-head { flex: 1 1 100%; }
+  .ws-outline[data-empty] [data-outline-status] { flex: 1 1 auto; margin: 0; font-size: 14px; color: var(--c-text-2, var(--muted)); }
+  .ws-outline[data-empty]:not(.ws-outline-open) .ws-outline-reveal { display: inline-flex; min-height: 40px; }
+  .ws-outline[data-empty]:not(.ws-outline-open) :is(.ws-outline-controls, [data-outline-provider], .ws-outline-list) { display: none; }
+  .ws-outline[data-empty].ws-outline-open :is(.ws-outline-controls, [data-outline-provider]) { flex: 1 1 100%; }
+}
+
+/* ------------------------------------------------------------- phones: Ask lives in the player
+   With a player on screen, Ask is a button in its control row rather than a
+   bar floating over the text. Without audio the floating entry remains. */
+.ws-player-ask { display: none; }
+@media (max-width: 820px) {
+  .recording-pane.has-player .ws-ask-pin { display: none; }
+  .ws-player .ws-player-ask {
+    grid-area: help; display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 44px; min-width: 44px; padding: 0 12px;
+    border: 1.5px solid transparent; border-radius: 10px; background: linear-gradient(var(--panel), var(--panel)) padding-box, var(--ws-ai-gradient) border-box;
+    color: var(--fg); font: inherit; font-size: 14px; font-weight: 600; cursor: pointer;
+  }
+  .ws-player .ws-player-ask :is(.nav-icon, .i) { width: 17px; height: 17px; color: #8F53ED; }
+  .ws-player .ws-player-ask:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+  #persistent-player.ws-player > .ws-player-row { grid-template-columns: auto minmax(0, 1fr) auto auto !important; }
+}
+@media (max-width: 380px) {
+  .ws-player .ws-player-ask { padding: 0; width: 44px; }
+  .ws-player .ws-player-ask > span { display: none; }
+}
+@media (max-width: 340px) {
+  /* Time moves beside the waveform so transport, speed and Ask fit one row. */
+  #persistent-player.ws-player > .ws-player-row {
+    grid-template-columns: auto minmax(0, 1fr) auto auto !important;
+    grid-template-areas: "current wave wave wave" "transport transport speed help";
+  }
+  .ws-player .player-transport { justify-content: flex-start; }
+  .ws-player .player-skip { width: 38px; }
+}
+/* Short phone-layout windows (200 % zoom, landscape): one compact player row
+   and a smaller title, so reading keeps most of the height. */
+@media (max-width: 820px) and (max-height: 600px) and (min-width: 480px) {
+  .recording-shell { --ws-player-h: 62px; }
+  #persistent-player.ws-player > .ws-player-row {
+    grid-template-columns: auto auto minmax(0, 1fr) auto auto !important;
+    grid-template-areas: "transport current wave speed help"; gap: 0 10px;
+  }
+  .ws-player .player-waveform { height: 32px; }
+}
+@media (max-width: 820px) and (max-height: 600px) {
+  .recording-shell .recording-reading-title { font-size: 24px; -webkit-line-clamp: 2; margin-bottom: 8px; }
+}
+@media (max-width: 820px) { body:has(.recording-shell .ask-dock:not([hidden])) .ws-player-ask { visibility: hidden; } }
+
+/* While a paragraph is being corrected, the "back to playback" pill would sit
+   on the editor; it returns once the edit is saved or cancelled. */
+body:has(.recording-shell .seg.editing) .ws-follow-pill { display: none !important; }
+/* Speaker popover: Save and Cancel stay visible even when its list scrolls. */
+.ws-speaker-sheet { max-height: min(640px, calc(100dvh - 24px)); }
+.ws-speaker-sheet .ws-dialog-actions { position: sticky; bottom: -14px; z-index: 1; margin: 8px -14px -14px; padding: 10px 14px 14px; background: var(--panel); border-top: 1px solid var(--border); }
+@media (max-width: 820px) { .ws-speaker-sheet .ws-dialog-actions { bottom: calc(-18px - env(safe-area-inset-bottom)); margin: 8px -18px calc(-18px - env(safe-area-inset-bottom)); padding: 10px 18px calc(18px + env(safe-area-inset-bottom)); } }

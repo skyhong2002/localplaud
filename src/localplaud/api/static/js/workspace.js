@@ -30,6 +30,19 @@
     return h ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`;
   };
   const isTyping = target => target?.closest?.('input,textarea,select,[contenteditable="true"],[contenteditable=""]');
+  // Keep Tab inside a modal surface (plus any extra regions that stay usable,
+  // such as the player under the Ask sheet).
+  const FOCUSABLE = 'a[href],button:not([disabled]),input:not([disabled]):not([type="hidden"]),select:not([disabled]),textarea:not([disabled]),summary,[tabindex]:not([tabindex="-1"]),[contenteditable="true"]';
+  const trapTab = (event, regions) => {
+    if (event.key !== 'Tab') return;
+    const items = regions.filter(Boolean).flatMap(region => [...region.querySelectorAll(FOCUSABLE)])
+      .filter(item => !item.closest('[hidden],[inert]') && item.getClientRects().length && getComputedStyle(item).visibility !== 'hidden');
+    if (!items.length) return;
+    const index = items.indexOf(document.activeElement);
+    if (index === -1) { event.preventDefault(); items[event.shiftKey ? items.length - 1 : 0].focus(); return; }
+    if (event.shiftKey && index === 0) { event.preventDefault(); items[items.length - 1].focus(); }
+    else if (!event.shiftKey && index === items.length - 1) { event.preventDefault(); items[0].focus(); }
+  };
   const speakerVars = ['--sp0', '--sp1', '--sp2', '--sp3', '--sp4', '--sp5', '--sp6', '--sp7'];
   const colorFor = key => (key && window.spkColor ? `var(${speakerVars[window.spkColor(key)]})` : '');
 
@@ -70,6 +83,11 @@
   document.getElementById('player-clock')?.before(chapterNow);
 
   // ---------------------------------------------------------------- toast
+  // Earlier confirmations must not cover a sheet or editor opened afterwards.
+  function clearToasts() {
+    $$('#toast-region .toast:not(.toast-error)').forEach(item => item.remove());
+    document.getElementById('ws-toast')?.classList.remove('show');
+  }
   function toast(message, { error = false } = {}) {
     // Prefer the shared design-system toast (CONVENTIONS: lp.toast) when present.
     if (typeof window.lp?.toast === 'function') { window.lp.toast(message, { type: error ? 'error' : 'success' }); return; }
@@ -584,10 +602,21 @@
     $$('.seg .segedit:not([hidden])').forEach(other => { if (other !== form) resetSegmentEditor(other); });
     form.hidden = false;
     seg.classList.add('editing');
+    // Playback keeps going, but the transcript stops following it so the
+    // paragraph being corrected stays put (the follow pill resumes it).
+    following = false;
+    updateFollowPill();
     const area = form.querySelector('textarea');
     autosize(area);
-    area.focus();
+    area.focus({ preventScroll: true });
     area.setSelectionRange(area.value.length, area.value.length);
+    // Keep the whole editor, Save and Cancel included, clear of the sticky
+    // toolbar above and the player below (zoomed and short windows).
+    requestAnimationFrame(() => {
+      const box = form.getBoundingClientRect(), limit = visibleBottom() - 12, top = readingTop() + 8;
+      if (box.bottom > limit) scrollBy(Math.min(box.bottom - limit, box.top - top));
+      else if (box.top < top) scrollBy(box.top - top);
+    });
   }
   on(document, 'click', event => {
     const button = event.target.closest('.seg .editbtn');
@@ -970,6 +999,7 @@
     if (scope) scope.checked = true;
     const segmentScope = sheet.querySelector('input[name="scope"][value="segment"]');
     if (segmentScope) segmentScope.disabled = !seg?.querySelector('.segedit');
+    clearToasts();
     sheet.hidden = false;
     document.body.classList.add('ws-sheet-open');
     scrim = document.createElement('div');
@@ -980,8 +1010,10 @@
       const rect = opener.getBoundingClientRect();
       const width = Math.min(340, window.innerWidth - 24);
       sheet.style.left = `${Math.max(12, Math.min(rect.left, window.innerWidth - width - 12))}px`;
-      const below = rect.bottom + 8, height = sheet.offsetHeight || 320;
-      sheet.style.top = `${below + height > window.innerHeight - 12 ? Math.max(12, rect.top - height - 8) : below}px`;
+      const below = rect.bottom + 8, height = Math.min(sheet.offsetHeight || 320, window.innerHeight - 24);
+      const top = below + height > window.innerHeight - 12 ? rect.top - height - 8 : below;
+      // Never past either edge: Save and Cancel stay on screen.
+      sheet.style.top = `${Math.max(12, Math.min(top, window.innerHeight - height - 12))}px`;
     } else { sheet.style.left = ''; sheet.style.top = ''; }
     requestAnimationFrame(() => { input.focus(); input.select(); });
   }
@@ -1054,7 +1086,11 @@
       status.textContent = error.message || tr('Could not save');
     }
   });
-  on(document, 'keydown', event => { if (event.key === 'Escape' && sheet && !sheet.hidden) { event.preventDefault(); closeSheet(); } });
+  on(document, 'keydown', event => {
+    if (!sheet || sheet.hidden) return;
+    if (event.key === 'Escape') { event.preventDefault(); closeSheet(); }
+    else trapTab(event, [sheet]);
+  });
   signal.addEventListener('abort', () => closeSheet({ restoreFocus: false }), { once: true });
 
   // -------------------------------------------------------------- mind map
@@ -1258,10 +1294,66 @@
   }
 
   // ------------------------------------------------- panels, sheets, menus
+  const askPanel = document.getElementById('recording-panel-ask');
+  const askThreadOpen = () => Boolean(askPanel?.querySelector('#file-answer .ask-thread'));
   on(document, 'click', event => {
-    if (!event.target.closest('[data-open-ask-sheet]')) return;
+    const opener = event.target.closest('[data-open-ask-sheet]');
+    if (!opener) return;
+    window.localplaudAskOpener = opener;
     document.getElementById('open-ask-dock')?.click();
-    requestAnimationFrame(() => document.getElementById('ask-q')?.focus());
+    // An open conversation is read first; the empty state starts typing.
+    requestAnimationFrame(() => {
+      if (askThreadOpen()) { const answer = document.getElementById('file-answer'); answer.tabIndex = -1; answer.focus({ preventScroll: true }); }
+      else document.getElementById('ask-q')?.focus();
+    });
+  });
+  // Workspace tabs follow the ARIA tabs pattern: arrows (and Home/End) move
+  // between tabs, Enter or Space opens one. Only the open tab is in Tab order.
+  on(document, 'keydown', event => {
+    const tab = event.target.closest?.('.recording-shell .tabs > button[role="tab"]');
+    if (!tab || event.altKey || event.ctrlKey || event.metaKey) return;
+    const tabs = $$('.recording-shell .tabs > button[role="tab"]').filter(item => item.getClientRects().length);
+    const index = tabs.indexOf(tab), count = tabs.length;
+    const moves = { ArrowRight: index + 1, ArrowDown: index + 1, ArrowLeft: index - 1, ArrowUp: index - 1, Home: 0, End: count - 1 };
+    if (!(event.key in moves) || !count) return;
+    event.preventDefault();
+    tabs[(moves[event.key] + count) % count].focus();
+  });
+  // "Skip to content" on a recording lands on the open workspace tab, past the
+  // app navigation and the recordings list.
+  on(document, 'click', event => {
+    if (!event.target.closest('.skip-link')) return;
+    const target = [$('.recording-shell .tabs > button[role="tab"][aria-selected="true"]'), $('[data-m-switch][aria-pressed="true"]')].find(item => item?.getClientRects().length);
+    if (!target) return;
+    event.preventDefault();
+    target.focus();
+    target.scrollIntoView({ block: 'nearest' });
+  });
+  // A partial result's notice opens the processing details where retry lives.
+  on(document, 'click', event => {
+    if (!event.target.closest('[data-open-processing]')) return;
+    const details = document.getElementById('recording-advanced');
+    if (!details) return;
+    details.open = true;
+    details.scrollIntoView({ block: 'start', behavior: scrollBehavior() });
+    details.querySelector('summary')?.focus({ preventScroll: true });
+  });
+  // "New question" steps out of the open conversation (it stays in History).
+  on(document, 'click', event => {
+    if (!event.target.closest('[data-ask-new]')) return;
+    document.getElementById('file-answer')?.replaceChildren();
+    $$('.ask-recent .chip.on').forEach(chip => chip.classList.remove('on'));
+    const url = new URL(location.href);
+    if (url.searchParams.has('ask_thread')) { url.searchParams.delete('ask_thread'); history.replaceState(history.state, '', url); }
+    document.getElementById('ask-q')?.focus();
+  });
+  // On phones Ask is a sheet over the page: Escape closes it and Tab stays in
+  // the sheet and the player that remains above the scrim.
+  on(document, 'keydown', event => {
+    if (!askPanel || askPanel.hidden || !phone.matches || event.defaultPrevented) return;
+    if (document.querySelector('dialog[open]') || document.body.classList.contains('dialog-open') || document.body.classList.contains('ws-sheet-open')) return;
+    if (event.key === 'Escape') { event.preventDefault(); document.getElementById('close-ask-dock')?.click(); return; }
+    trapTab(event, [askPanel, document.getElementById('persistent-player')]);
   });
   // Find & replace covers the transcript and every note, so it opens from the
   // top bar over whichever tab is showing instead of switching to the transcript.
@@ -1652,6 +1744,9 @@
       return item;
     }));
     const busy = ['pending', 'running'].includes(data.status);
+    // Phones fold the empty outline's method picker behind one button, so the
+    // transcript is not pushed a screen down on first visit.
+    outlineSection.toggleAttribute('data-empty', !outline.chapters.length && !busy && data.status !== 'failed');
     outlineBusy = busy;
     outlineSection.setAttribute('aria-busy', String(busy));
     outlineStatus.textContent = busy ? tr('Generating outline…') : data.status === 'failed'
@@ -1695,6 +1790,11 @@
     }
   }
   on(outlineRefresh, 'click', loadOutline);
+  on($('[data-outline-reveal]'), 'click', event => {
+    outlineSection?.classList.add('ws-outline-open');
+    event.currentTarget.setAttribute('aria-expanded', 'true');
+    outlineMethod?.focus();
+  });
   on(outlineMethod, 'change', outlineProvider);
   on(outlineGenerate, 'click', async () => {
     if (outlineBusy) return;
@@ -1781,12 +1881,36 @@
     const target = event.target.closest('[data-m-switch]');
     if (!target) return;
     if (target.dataset.mSwitch === 'transcript') document.getElementById('recording-tab-transcript')?.click();
+    else if (['notes', 'mindmap'].includes(shell?.dataset.activePanel) && pickerMenu && noteTabs().length > 1) {
+      // Already reading notes: "Notes" switches between them from anywhere in
+      // a long note, without scrolling back up to the picker.
+      pickerOpener = target;
+      setPicker(pickerMenu.hidden, { top: true });
+    }
     else (currentNoteTab() || $('.tabs > button[data-note-target]') || document.getElementById('recording-tab-notes'))?.click();
   });
   const pickerButton = $('[data-note-picker]');
   const pickerMenu = document.getElementById('ws-note-picker-menu');
-  const setPicker = open => {
+  let pickerOpener = null;
+  const syncNotesSwitchPopup = () => {
+    const notesSwitch = $('[data-m-switch="notes"]');
+    if (!notesSwitch) return;
+    const picks = ['notes', 'mindmap'].includes(shell?.dataset.activePanel) && pickerMenu && noteTabs().length > 1;
+    if (picks) { notesSwitch.setAttribute('aria-haspopup', 'menu'); notesSwitch.setAttribute('aria-controls', 'ws-note-picker-menu'); notesSwitch.setAttribute('aria-expanded', 'false'); }
+    else ['aria-haspopup', 'aria-controls', 'aria-expanded'].forEach(name => notesSwitch.removeAttribute(name));
+    notesSwitch.classList.toggle('ws-m-switch-picks', Boolean(picks));
+  };
+  if (shell) {
+    const popupWatcher = new MutationObserver(syncNotesSwitchPopup);
+    popupWatcher.observe(shell, { attributes: true, attributeFilter: ['data-active-panel'] });
+    signal.addEventListener('abort', () => popupWatcher.disconnect(), { once: true });
+  }
+  syncNotesSwitchPopup();
+  const setPicker = (open, { top = false } = {}) => {
     if (!pickerMenu) return;
+    const notesSwitch = $('[data-m-switch="notes"]');
+    if (notesSwitch?.hasAttribute('aria-haspopup')) notesSwitch.setAttribute('aria-expanded', String(Boolean(open && top)));
+    if (open && !top) pickerOpener = null;
     if (open) {
       const current = shell?.dataset.activePanel === 'mindmap' ? document.getElementById('recording-tab-mindmap') : currentNoteTab();
       pickerMenu.replaceChildren(...noteTabs().map(tab => {
@@ -1796,20 +1920,21 @@
         item.setAttribute('aria-checked', String(tab === current));
         item.dataset.pickTab = tab.id || '';
         item.textContent = tab.textContent.trim();
-        item.addEventListener('click', () => { tab.click(); setPicker(false); pickerButton.focus(); });
+        item.addEventListener('click', () => { tab.click(); const back = pickerOpener || pickerButton; setPicker(false); back.focus(); });
         return item;
       }));
     }
     pickerMenu.hidden = !open;
-    pickerButton.setAttribute('aria-expanded', String(open));
+    pickerButton.setAttribute('aria-expanded', String(open && !top));
+    if (!open) pickerOpener = null;
     if (open) requestAnimationFrame(() => ($('[aria-checked="true"]', pickerMenu) || $('button', pickerMenu))?.focus());
   };
   on(pickerButton, 'click', event => { event.stopPropagation(); setPicker(pickerMenu.hidden); });
-  on(document, 'click', event => { if (pickerMenu && !pickerMenu.hidden && !event.target.closest('.ws-note-picker')) setPicker(false); });
+  on(document, 'click', event => { if (pickerMenu && !pickerMenu.hidden && !event.target.closest('.ws-note-picker, [data-m-switch="notes"]')) setPicker(false); });
   on(pickerMenu, 'keydown', event => {
     const items = $$('button', pickerMenu), index = items.indexOf(document.activeElement);
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); items[(index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus(); }
-    else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setPicker(false); pickerButton.focus(); }
+    else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); const back = pickerOpener || pickerButton; setPicker(false); back.focus(); }
   });
   syncSwitch();
 
@@ -1950,6 +2075,16 @@
     sourceHint.hidden = true;
     hintBlock = null;
   }
+  const visibleBottom = () => {
+    const viewport = window.visualViewport;
+    const bottom = viewport ? viewport.offsetTop + viewport.height : window.innerHeight;
+    const bar = document.getElementById('persistent-player');
+    return Math.min(bottom, bar?.getClientRects().length ? bar.getBoundingClientRect().top : bottom);
+  };
+  function dockSourceHint() {
+    if (!sourceHint?.classList.contains('ws-source-hint-docked') || sourceHint.hidden) return;
+    sourceHint.style.bottom = `${Math.max(8, window.innerHeight - visibleBottom() + 8)}px`;
+  }
   const placeSourceHint = block => {
     if (!sourceHint || !block) return;
     const text = blockText(block);
@@ -1959,6 +2094,19 @@
     hintBlock = block;
     sourceHint.setAttribute('aria-label', `${sourceStrings.hint_label}: ${text.slice(0, 80)}`);
     sourceHint.hidden = false;
+    // Phones: a bar above the player (or the keyboard) that names the passage,
+    // instead of a chip over the next line of text.
+    const docked = phone.matches;
+    sourceHint.classList.toggle('ws-source-hint-docked', docked);
+    if (docked) {
+      const quote = $('[data-source-hint-quote]', sourceHint);
+      if (quote) quote.textContent = text;
+      sourceHint.classList.remove('ws-source-hint-gutter');
+      Object.assign(sourceHint.style, { top: '', left: '', right: '' });
+      dockSourceHint();
+      return;
+    }
+    sourceHint.style.bottom = '';
     const panelBox = notePanel.getBoundingClientRect(), blockBox = block.getBoundingClientRect(), bodyBox = body.getBoundingClientRect();
     const lineHeight = parseFloat(getComputedStyle(block).lineHeight) || 24;
     const gutter = bodyBox.left - scroller().getBoundingClientRect().left;
@@ -2001,6 +2149,19 @@
       if (hintBlock) openSourceDialog(hintBlock);
     });
     on(window, 'resize', () => { if (hintBlock && !sourceHint.hidden) placeSourceHint(hintBlock); });
+    on(window.visualViewport, 'resize', dockSourceHint);
+    on(window.visualViewport, 'scroll', dockSourceHint);
+    // The docked bar follows its passage: once that passage leaves the screen
+    // the bar goes too (unless it holds focus).
+    let hintScrollFrame = 0;
+    on(window, 'scroll', () => {
+      if (hintScrollFrame || sourceHint.hidden || !sourceHint.classList.contains('ws-source-hint-docked')) return;
+      hintScrollFrame = requestAnimationFrame(() => {
+        hintScrollFrame = 0;
+        const box = hintBlock?.getBoundingClientRect();
+        if (!box || box.bottom < readingTop() || box.top > visibleBottom()) hideSourceHint();
+      });
+    }, { passive: true });
   }
 
   const sourceModal = {
@@ -2196,6 +2357,7 @@
   on(returnButton, 'click', () => {
     const origin = returnTarget;
     if (!origin) return;
+    const fromKeyboard = returnButton.matches(':focus-visible');
     const tab = $(`.tabs > button[data-note-target="${CSS.escape(origin.target || '')}"]`);
     if (!tab) { setReturnTarget(null); return; }
     tab.click();
@@ -2204,8 +2366,15 @@
         scrollBlockTo(origin.block, origin.offset);
         flashNoteBlock(origin.block);
         recordPosition();
+        // Keyboard users land beside the passage they left; touch and mouse
+        // users just see it highlighted.
+        if (fromKeyboard) {
+          placeSourceHint(origin.block);
+          if (sourceHint && !sourceHint.hidden) { sourceHint.focus({ preventScroll: true }); return; }
+        }
       }
-      tab.focus({ preventScroll: true });
+      const shown = item => item?.getClientRects().length && getComputedStyle(item).visibility !== 'hidden';
+      [tab, $('[data-m-switch="notes"]')].find(shown)?.focus({ preventScroll: true });
     });
   });
 

@@ -36,8 +36,8 @@
             <div class="txt"><strong>{{ source.artifact_title or source.filename }}</strong> <span class="sub">· {{ source.label or t('Note') }} · {{ source.text | truncate(110) }}</span></div>
           </a>
           {% elif file_id %}
-          <button type="button" class="seg" data-seek="{{ source.start or 0 }}" style="width:100%;text-align:left;background:none;border:0;padding:5px 8px">
-            <div class="ts">{{ source.start | mmss }}</div><div class="txt">{% if source.speaker %}<strong>{{ source.speaker }}</strong> {% endif %}{{ source.text | truncate(140) }}</div>
+          <button type="button" class="seg ask-cite" data-seek="{{ source.start or 0 }}" style="width:100%;text-align:left;background:none;border:0;padding:5px 8px">
+            <div class="ts"><svg class="i ask-cite-play" aria-hidden="true"><use href="#i-play"></use></svg><span class="visually-hidden">{{ t('Play from') }} </span>{{ source.start | mmss }}</div><div class="txt">{% if source.speaker %}<strong>{{ source.speaker }}</strong> {% endif %}{{ source.text | truncate(140) }}</div>
           </button>
           {% else %}
           <a class="seg" href="{{ source.url or ('/file/' ~ source.file_id) }}" style="padding:5px 8px">
