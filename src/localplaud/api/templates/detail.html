@@ -40,6 +40,7 @@
         {% if f.can_edit or has_editable_notes %}<div id="replace-row" style="display:grid;gap:7px;margin-top:8px" data-transcript-editable="{{ 'true' if f.can_edit else 'false' }}" hidden><input id="transcript-replace" class="search-input" type="text" placeholder="{{ t('Replace with') }}" aria-label="{{ t('Replace with') }}"><label class="sub" style="font-size:12px"><input id="replace-case" type="checkbox"> {{ t('Match case') }}</label><div><button class="btn sec" id="replace-all" type="button" style="padding:7px 10px">{{ t('Replace all') }}</button> <span id="replace-result" class="sub" role="status" aria-live="polite" style="font-size:12px"></span></div><p class="sub find-replace-hint">{% if f.can_edit %}{{ t('Replaces in the transcript and every editable note. AI notes are saved as editable copies; earlier versions stay in history.') }}{% else %}{{ t('Only notes are replaced while an older or raw transcript is shown.') }}{% endif %}</p></div><button type="button" id="toggle-replace" class="text-action">{{ t('Replace') }}</button>{% endif %}
       </div></details>{% endif %}
       <details class="recording-more"><summary class="icon-action icon-only" aria-label="{{ t('More actions') }}">{{ icon('more') }}</summary><div class="recording-menu">
+        <button class="ws-menu-share" type="button" data-recording-share>{{ icon('share') }}{{ t('Share & export') }}</button>
         <button id="menu-edit-title" type="button">{{ icon('pencil') }}{{ t('Edit title') }}</button>
         {% if not f.has_audio and f.origin == 'plaud' and not f.audio_on_demand %}<button id="import-recording-audio" type="button" data-import-audio>{{ icon('cloud') }}{{ t('Import audio') }}</button>{% endif %}
         {% if f.origin == 'plaud' and not f.is_trash %}<button id="refresh-plaud-cloud" data-refresh-plaud-cloud type="button">{{ icon('cloud') }}{{ t('Refresh Plaud cloud artifacts') }}</button>{% endif %}
@@ -57,7 +58,7 @@
   </header>
   <div class="detail-body">
   {% include "_filelist.html" %}
-  <section class="pane recording-pane{% if f.has_audio or f.audio_on_demand %} has-player{% endif %}{% if retry or (f.error and not notes) %} ws-has-state{% endif %}"><div class="pane-inner">
+  <section class="pane recording-pane{% if f.has_audio or f.audio_on_demand %} has-player{% endif %}"><div class="pane-inner">
     <div class="recording-header ws-head">
       <div class="recording-heading">
         <div class="recording-title-row" id="recording-title-display-row">
@@ -80,6 +81,7 @@
           <div class="ws-stage-notice" role="note">
             {{ icon('alert') }}
             <span>{% for notice in notices %}{{ t(notice) }}{% if not loop.last %} {% endif %}{% endfor %}</span>
+            {% if (f.has_audio or f.audio_on_demand) and not f.is_trash %}<button type="button" class="btn sec ws-stage-retry" hx-post="/file/{{ f.id }}/reprocess" hx-target="#reprocess-msg" hx-swap="innerHTML">{{ icon('rotate-cw') }}{{ t('Retry failed steps') }}</button>{% endif %}
             <button type="button" class="ws-link-button" data-open-processing>{{ t('Processing details') }}</button>
           </div>
           {% endif %}
@@ -275,7 +277,6 @@
       {% endif %}
       {% if f.transcript and (notes or f.user_notes) %}<button type="button" class="ws-source-hint" data-source-hint hidden>{{ icon("search") }}<span class="ws-source-hint-label">{{ t('Find in transcript') }}</span><span class="ws-source-hint-quote" data-source-hint-quote aria-hidden="true"></span></button>{% endif %}
       <p class="ws-note-stale" data-speaker-note-warning role="status" {% if not f.speaker_note_unresolved %}hidden{% endif %}>{{ t('Some older notes contain names that could not be linked safely. Review them before relying on speaker attribution.') }}</p>
-      <h1 class="recording-reading-title{% if not f.is_trash %} title-editable{% endif %}" title="{{ f.filename }}"{% if not f.is_trash %} contenteditable="plaintext-only" spellcheck="false" data-title-saved="{{ f.filename }}"{% endif %}>{{ f.filename }}</h1>
       {# QA W2: generation lives in the tab row's + menu (and the empty-state CTA);
          this disclosure only hosts the dialog trigger, so it never renders as a
          second navigation level above the note. #}
@@ -305,10 +306,10 @@
       </div>
       {% endif %}
       {% if notes or f.user_notes %}
-      {% if f.transcript %}<p class="ws-source-tip" data-source-tip hidden>{{ icon('search') }}<span>{{ t('Tip: select any line of a note to find where it was said in the transcript and play it.') }}</span><button type="button" class="popover-close" data-source-tip-close aria-label="{{ t('Dismiss') }}">{{ icon('x') }}</button></p>{% endif %}
+      {% if f.transcript %}<p class="ws-source-tip" data-source-tip hidden>{{ icon('search') }}<span class="ws-tip-fine">{{ t('Tip: click any line of a note, or move with ↑ ↓ and press Enter, to find where it was said in the transcript and play it. Use Edit to change the note.') }}</span><span class="ws-tip-touch">{{ t('Tip: select any line of a note to find where it was said in the transcript and play it.') }}</span><button type="button" class="popover-close" data-source-tip-close aria-label="{{ t('Dismiss') }}">{{ icon('x') }}</button></p>{% endif %}
     {% for s in notes %}
     <div class="note-panel" data-note-panel="sum-{{ s.id }}" {% if ('sum-' ~ s.id) != active_note_target %}hidden{% endif %}>
-      <p class="ws-note-stale" data-note-stale role="status" {% if not s.stale %}hidden{% endif %}>{{ t('This note is out of date. You can still read it; regenerate it to include transcript changes.') }}</p>
+      <p class="ws-note-stale" data-note-stale role="status" {% if not s.stale %}hidden{% endif %}>{{ t('This note is out of date. You can still read it; regenerate it to include transcript changes.') }}{% if f.has_local_transcript and not f.is_trash %} <button type="button" class="ws-link-button" data-open-note-generation>{{ t('Regenerate notes…') }}</button>{% endif %}</p>
       <div class="ws-note-head">
         <div class="ws-provenance sub" data-note-provenance>{% if s.source in ('cloud', 'plaud') %}<span class="chip plaud-note-chip">Plaud</span> · {{ t('Read-only') }}{% else %}<span class="ws-prov-template">{{ icon('template') }}{{ s.template_name }}{% if s.template_version %} · v{{ s.template_version }}{% endif %}</span>{% if s.provider %}<span class="ws-prov-model" title="{{ t('Generated by') }}">{{ icon('sparkles') }}{{ s.provider }}{% if s.model %}:{{ s.model }}{% endif %}</span>{% endif %}{% if s.created_at %}<span>{{ s.created_ms | dt if s.created_ms else s.created_at }}</span>{% endif %}<span>{{ t('Generated from') }} {{ lineage(s.lineage_label) }}{% if s.input_transcript_source %} · {{ s.input_transcript_source }}{% endif %}</span>{% if s.restored_from_revision %}<span>{{ t('restored from version') }} {{ s.restored_from_revision }}</span>{% endif %}{% endif %}</div>
         <div style="display:flex;gap:6px;align-items:center;flex:none">
@@ -394,7 +395,7 @@
     <div class="tabpanel" id="recording-panel-mindmap" role="tabpanel" aria-labelledby="recording-tab-mindmap" data-panel="mindmap" {% if active_tab != 'mindmap' %}hidden{% endif %}>
       {% if mindmaps %}
       <div class="mindmap-toolbar">
-        <div><strong>{{ t('Mind map') }}</strong><div class="sub" style="font-size:11.5px">{% if mindmaps[-1].provider %}{{ mindmaps[-1].provider }}{% if mindmaps[-1].model %}:{{ mindmaps[-1].model }}{% endif %} · {% endif %}{% if mindmaps[-1].created_at %}{{ mindmaps[-1].created_at }} · {% endif %}{{ t('Generated from') }} {{ lineage(mindmaps[-1].lineage_label) }}{% if mindmaps[-1].restored_from_revision %} · {{ t('restored from version') }} {{ mindmaps[-1].restored_from_revision }}{% endif %}</div></div>
+        <div><strong>{{ t('Mind map') }}</strong><div class="sub" style="font-size:11.5px">{% if mindmaps[-1].provider %}{{ mindmaps[-1].provider }}{% if mindmaps[-1].model %}:{{ mindmaps[-1].model }}{% endif %} · {% endif %}{% if mindmaps[-1].created_at %}{{ mindmaps[-1].created_ms | dt if mindmaps[-1].created_ms else mindmaps[-1].created_at }} · {% endif %}{{ t('Generated from') }} {{ lineage(mindmaps[-1].lineage_label) }}{% if mindmaps[-1].restored_from_revision %} · {{ t('restored from version') }} {{ mindmaps[-1].restored_from_revision }}{% endif %}</div></div>
         <div class="mindmap-zoom">
           <button class="icon-action icon-only" id="mm-zoom-out" type="button" aria-label="{{ t('Zoom out') }}">{{ icon('minus') }}</button>
           <input id="mm-zoom" type="range" min="15" max="140" value="100" aria-label="{{ t('Mind map zoom') }}">
@@ -700,7 +701,7 @@
   "show": t('Show in transcript'),
   "close_match": t('Close match'),
   "partial_match": t('Partial match'),
-  "playing_from": t('Playing from'),
+  "playing_from": t('Playing from {time}'),
   "hint_label": t('Find this passage in the transcript'),
   "back_to": t('Back to note'),
   "not_loaded": t('This passage is not in the loaded transcript.'),
@@ -785,11 +786,15 @@
   document.getElementById('metadata-form').addEventListener('submit',event=>{event.preventDefault();const data=new FormData(event.currentTarget),folder=data.get('folder_id');saveMetadata(folder?+folder:null,data.getAll('tag_ids').map(Number));});document.getElementById('clear-recording-metadata').onclick=()=>saveMetadata(null,[]);
   // The title is edited in place, as in Plaud: click it, type, Enter or click away to save.
   const titleNodes=[...document.querySelectorAll('[data-title-saved][contenteditable]')];
-  const focusTitle=()=>{const node=titleNodes.find(item=>item.offsetParent!==null);if(!node)return;node.focus();const range=document.createRange();range.selectNodeContents(node);const selection=getSelection();selection.removeAllRanges();selection.addRange(range);};
+  // Touch screens read the title first (a tap shows all of it); "Edit title" makes it editable.
+  const touchTitle=matchMedia('(hover: none) and (pointer: coarse)').matches;
+  const makeEditable=node=>{node.contentEditable='plaintext-only';if(node.contentEditable!=='plaintext-only')node.contentEditable='true';};
+  const focusTitle=()=>{const node=titleNodes.find(item=>item.offsetParent!==null);if(!node)return;if(touchTitle)makeEditable(node);node.focus();const range=document.createRange();range.selectNodeContents(node);const selection=getSelection();selection.removeAllRanges();selection.addRange(range);};
   document.getElementById('menu-edit-title')?.addEventListener('click',event=>{event.currentTarget.closest('details').open=false;focusTitle();});
   titleNodes.forEach(titleNode=>{
-    if(titleNode.contentEditable!=='plaintext-only')titleNode.contentEditable='true';
-    const saveTitle=async()=>{const value=titleNode.textContent.replace(/\s+/g,' ').trim(),saved=titleNode.dataset.titleSaved;titleNode.textContent=value||saved;if(!value||value===saved)return;const response=await fetch('/api/files/{{ f.id }}/title',{method:'PATCH',headers:{'content-type':'application/json'},body:JSON.stringify({title:value})}),data=await response.json().catch(()=>({}));if(!response.ok){titleNode.textContent=saved;document.getElementById('reprocess-msg').textContent=typeof data.detail==='string'?data.detail:tr('Save failed');return;}const title=data.title||value;document.title=`${title} — localplaud`;titleNodes.forEach(node=>{node.dataset.titleSaved=title;});document.querySelectorAll(`#recording-title-display, .recording-reading-title, .ws-crumb-title, .card[data-recording-id=${JSON.stringify('{{ f.id }}')}] .ct`).forEach(node=>{if(node!==document.activeElement)node.textContent=title;node.title=title;});};
+    if(touchTitle){titleNode.contentEditable='false';titleNode.addEventListener('click',()=>{if(!titleNode.isContentEditable)titleNode.classList.toggle('ws-title-open');});titleNode.addEventListener('blur',()=>{titleNode.contentEditable='false';});}
+    else if(titleNode.contentEditable!=='plaintext-only')titleNode.contentEditable='true';
+    const saveTitle=async()=>{const value=titleNode.textContent.replace(/\s+/g,' ').trim(),saved=titleNode.dataset.titleSaved;titleNode.textContent=value||saved;if(!value||value===saved)return;const response=await fetch('/api/files/{{ f.id }}/title',{method:'PATCH',headers:{'content-type':'application/json'},body:JSON.stringify({title:value})}),data=await response.json().catch(()=>({}));if(!response.ok){titleNode.textContent=saved;document.getElementById('reprocess-msg').textContent=typeof data.detail==='string'?data.detail:tr('Save failed');return;}const title=data.title||value;document.title=`${title} — localplaud`;titleNodes.forEach(node=>{node.dataset.titleSaved=title;});document.querySelectorAll(`#recording-title-display, .ws-crumb-title, .card[data-recording-id=${JSON.stringify('{{ f.id }}')}] .ct`).forEach(node=>{if(node!==document.activeElement)node.textContent=title;node.title=title;});};
     titleNode.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();titleNode.blur();}else if(event.key==='Escape'){event.preventDefault();titleNode.textContent=titleNode.dataset.titleSaved;titleNode.blur();}});
     titleNode.addEventListener('paste',event=>{event.preventDefault();document.execCommand('insertText',false,(event.clipboardData?.getData('text/plain')||'').replace(/\s+/g,' '));});
     titleNode.addEventListener('blur',saveTitle);

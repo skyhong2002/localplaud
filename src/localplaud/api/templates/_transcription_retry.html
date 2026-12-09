@@ -9,10 +9,11 @@
     {% elif retry.status == 'retry_failed' %}{{ t('Retry stopped before speech recognition') }}
     {% else %}{{ t('Transcription failed') }}{% endif %}
     {% if retry.number %} · {{ t('Attempt') }} {{ retry.number }}{% endif %}
-    {% if retry.status == 'completed' %}
-    · {% if retry.saved_model %}{{ [retry.saved_provider, retry.saved_model] | select | join(' · ') }}{% else %}{{ t('Result model not reported') }}{% endif %}
-    {% elif retry.provider or retry.model %} · {{ [retry.provider, retry.model] | select | join(' · ') }}{% endif %}
-    {% if retry.fallback %} · {{ t('fallback') }} {{ retry.fallback }}{% endif %}
+    {# The model is detail: a quieter second line, after the status itself. #}
+    <span class="retry-model">{% if retry.status == 'completed' %}
+    {% if retry.saved_model %}{{ [retry.saved_provider, retry.saved_model] | select | join(' · ') }}{% else %}{{ t('Result model not reported') }}{% endif %}
+    {% elif retry.provider or retry.model %}{{ [retry.provider, retry.model] | select | join(' · ') }}{% endif %}
+    {% if retry.fallback %} · {{ t('fallback') }} {{ retry.fallback }}{% endif %}</span>
     {% if retry.waiting %}
       <p class="sub">{{ t('Remaining stages are waiting for a worker.') if retry.published else t('The accepted retry is waiting for a worker.') }}</p>
     {% elif retry.published and retry.intent_id and not retry.active and not retry.unverified_lease %}

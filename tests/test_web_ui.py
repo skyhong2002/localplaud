@@ -2038,8 +2038,9 @@ def test_recording_reading_and_share_entrypoints(monkeypatch, tmp_path):
     page = client.get("/file/r1")
     assert page.status_code == 200
     html = page.text
-    assert re.search(r'<h1 class="recording-reading-title[^"]*"[^>]*>Weekly Sync</h1>', html)
-    assert 'class="recording-reading-title title-editable" title="Weekly Sync" contenteditable="plaintext-only"' in html
+    # One editable title heading leads every view; notes no longer repeat it.
+    assert '<h1 id="recording-title-display" class="title-editable" title="Weekly Sync" contenteditable="plaintext-only"' in html
+    assert "recording-reading-title" not in html
     disclosure = re.search(r'<details[^>]+id="note-generation-settings"[^>]*>', html)
     assert disclosure and 'open' not in disclosure.group()
     assert 'id="menu-edit-title"' in html

@@ -88,9 +88,9 @@
     $$('#toast-region .toast:not(.toast-error)').forEach(item => item.remove());
     document.getElementById('ws-toast')?.classList.remove('show');
   }
-  function toast(message, { error = false } = {}) {
+  function toast(message, { error = false, action = null } = {}) {
     // Prefer the shared design-system toast (CONVENTIONS: lp.toast) when present.
-    if (typeof window.lp?.toast === 'function') { window.lp.toast(message, { type: error ? 'error' : 'success' }); return; }
+    if (typeof window.lp?.toast === 'function') { window.lp.toast(message, { type: error ? 'error' : 'success', action, ...(action ? { timeout: 7000 } : {}) }); return; }
     let host = document.getElementById('ws-toast');
     if (!host) {
       host = document.createElement('div');
@@ -578,8 +578,18 @@
     if (seekButton) {
       event.preventDefault();
       if (!player) return;
-      seekTo(parseFloat(seekButton.dataset.seek) || 0, { play: true });
-      if (seekButton.closest('#recording-panel-ask') && phone.matches) toast(`${tr('Playing from')} ${stamp(parseFloat(seekButton.dataset.seek) || 0)}`);
+      const seconds = parseFloat(seekButton.dataset.seek) || 0;
+      // Phones: Ask covers the page, so a played citation is shown in the
+      // transcript, with a way straight back to the conversation.
+      if (seekButton.closest('#recording-panel-ask') && phone.matches && transcriptPanel) {
+        document.getElementById('close-ask-dock')?.click();
+        document.getElementById('recording-tab-transcript')?.click();
+        seekTo(seconds, { play: true });
+        const reopen = $('[data-open-ask-sheet]:not([hidden])');
+        toast(tr('Playing from {time}').replace('{time}', stamp(seconds)), reopen ? { action: { label: tr('Back to Ask'), onClick: () => reopen.click() } } : {});
+        return;
+      }
+      seekTo(seconds, { play: true });
       return;
     }
     const seg = event.target.closest('.seg[data-start]');
@@ -717,16 +727,50 @@
     seg.classList.remove('editing');
     seg.classList.add('saving');
     save.disabled = true;
+    const previous = { text: area.defaultValue, speaker: before.key || '__none__' };
     try {
       const result = await postSegment(form, { text, speaker });
       area.defaultValue = text;
       seg.classList.remove('saving');
       seg.classList.remove('ws-source-target');
-      seg.classList.add('saved');
-      setTimeout(() => seg.classList.remove('saved'), 1600);
+      // The corrected paragraph stays marked, apart from the playing one.
+      seg.classList.add('saved', 'ws-corrected');
+      if (!$('.ws-corrected-badge', seg)) {
+        const badge = document.createElement('span');
+        badge.className = 'ws-corrected-badge';
+        badge.textContent = tr('Corrected');
+        ($('.who', seg) || $('.ts', seg))?.after(badge);
+      }
+      setTimeout(() => seg.classList.remove('saved'), 2400);
       save.disabled = false;
       status.textContent = '';
-      if (result.changed) toast(tr('Correction saved. The original transcript is kept.'));
+      if (result.changed) {
+        const undo = async () => {
+          clearToasts();
+          paragraph.textContent = previous.text;
+          if (select) applySpeaker(seg, previous.speaker === '__none__' ? null : previous.speaker);
+          try {
+            const reverted = await postSegment(form, { text: previous.text, ...(select ? { speaker: previous.speaker } : {}) });
+            area.defaultValue = previous.text;
+            if (select) select.value = previous.speaker;
+            seg.classList.remove('ws-corrected');
+            $('.ws-corrected-badge', seg)?.remove();
+            if (reverted.changed) toast(tr('Correction undone. Both versions stay in the history.'));
+          } catch (error) {
+            if (error.name === 'AbortError') return;
+            paragraph.textContent = text;
+            if (select) applySpeaker(seg, speaker === '__none__' ? null : speaker);
+            toast(error.message || tr('Could not save'), { error: true });
+          }
+        };
+        toast(tr('Correction saved. The original transcript is kept.'), { action: { label: tr('Undo'), onClick: undo } });
+        // Local notes were generated from the previous revision: say so now,
+        // not only after the next page load.
+        $$('[data-note-panel^="sum-"]').forEach(panel => {
+          const stale = panel.querySelector('[data-note-stale]');
+          if (stale && panel.querySelector('.ws-prov-template')) stale.hidden = false;
+        });
+      }
       // The editor may have scrolled the page to fit; keep the paragraph in view.
       seg.scrollIntoView({ block: 'nearest', behavior: scrollBehavior() });
       seg.querySelector('.editbtn')?.focus({ preventScroll: true });
@@ -789,7 +833,7 @@
     if (!title) return;
     cfg.title = title;
     document.title = `${title} — localplaud`;
-    const selector = `#recording-title-display, .recording-reading-title, .ws-crumb-title, .card[data-recording-id="${CSS.escape(cfg.fileId)}"] .ct`;
+    const selector = `#recording-title-display, .ws-crumb-title, .card[data-recording-id="${CSS.escape(cfg.fileId)}"] .ct`;
     document.querySelectorAll(selector).forEach(node => { node.textContent = title; node.title = title; });
     const input = document.getElementById('recording-title');
     if (input) {
@@ -1380,6 +1424,12 @@
       answer.removeAttribute('aria-busy');
     }
   }
+  // Reprocess replies are short server phrases; show them in the page's language.
+  on(document, 'htmx:afterSwap', event => {
+    if (event.target?.id !== 'reprocess-msg') return;
+    const line = event.target.firstElementChild || event.target;
+    if (line.children.length === 0) line.textContent = tr(line.textContent.trim());
+  });
   // On window, in capture: ahead of the app's link router, which would
   // otherwise follow the link and switch the main column to Ask's tab.
   on(window, 'click', event => {
@@ -1964,6 +2014,9 @@
   const pickerButton = $('[data-note-picker]');
   const pickerMenu = document.getElementById('ws-note-picker-menu');
   let pickerOpener = null;
+  // Focus goes back to whichever switcher is on screen (phones hide the
+  // in-page picker button behind the header's).
+  const pickerReturn = () => [pickerOpener, pickerButton, $('[data-m-switch="notes"]')].find(item => item?.getClientRects().length);
   const syncNotesSwitchPopup = () => {
     const notesSwitch = $('[data-m-switch="notes"]');
     if (!notesSwitch) return;
@@ -1992,7 +2045,9 @@
         item.setAttribute('aria-checked', String(tab === current));
         item.dataset.pickTab = tab.id || '';
         item.textContent = tab.textContent.trim();
-        item.addEventListener('click', () => { tab.click(); const back = pickerOpener || pickerButton; setPicker(false); back.focus(); });
+        // Read the opener first: the tab's own click closes the menu as an
+        // outside click and forgets it.
+        item.addEventListener('click', () => { const back = pickerReturn(); tab.click(); setPicker(false); back?.focus(); });
         return item;
       }));
       // Sections of the open note: phones have no outline rail beside it.
@@ -2011,7 +2066,7 @@
           // Note blocks are never given attributes (the editor compares their
           // HTML), so focus returns to the opener rather than the heading.
           item.addEventListener('click', () => {
-            const back = pickerOpener || pickerButton;
+            const back = pickerReturn();
             setPicker(false);
             back?.focus({ preventScroll: true });
             scrollBlockTo(heading, 12);
@@ -2019,6 +2074,17 @@
           });
           return item;
         }));
+      }
+      // Phones fold the "+" pill into this menu instead of giving it a row.
+      const generate = $('.ws-m-add [data-open-note-generation]');
+      if (generate && phone.matches) {
+        const item = document.createElement('button');
+        item.type = 'button';
+        item.setAttribute('role', 'menuitem');
+        item.className = 'ws-note-picker-generate';
+        item.textContent = tr('Generate AI note');
+        item.addEventListener('click', () => { setPicker(false); generate.click(); });
+        pickerMenu.append(item);
       }
     }
     pickerMenu.hidden = !open;
@@ -2031,7 +2097,7 @@
   on(pickerMenu, 'keydown', event => {
     const items = $$('button', pickerMenu), index = items.indexOf(document.activeElement);
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); items[(index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus(); }
-    else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); const back = pickerOpener || pickerButton; setPicker(false); back.focus(); }
+    else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); const back = pickerReturn(); setPicker(false); back?.focus(); }
   });
   syncSwitch();
 
@@ -2237,14 +2303,55 @@
       if (block) { if (block !== hintBlock) placeSourceHint(block); return; }
       if (!hintHovered && !sourceHint.matches(':focus') && performance.now() - tappedAt > 600) hideSourceHint();
     });
-    // Touch notes are read-only until Edit: a tap leaves no caret, so the
-    // tapped block itself is the passage to find.
+    // Notes are read-only until Edit: a click or tap leaves no caret, so the
+    // clicked block itself is the passage to find.
     on(document, 'click', event => {
-      if (finePointer.matches || event.target.closest?.('a[href], button, input, [data-source-hint]')) return;
+      if (event.target.closest?.('a[href], button, input, [data-source-hint]')) return;
       const block = noteBlockFrom(event.target);
       if (!block || block.closest('.md')?.isContentEditable) return;
       tappedAt = performance.now();
       placeSourceHint(block);
+    });
+    // Keyboard reading: with a note focused (not editing), Up/Down step
+    // through its passages and Enter finds the current one in the transcript.
+    // The mark is a CSS highlight, so the note's own markup never changes.
+    const readMarks = window.CSS?.highlights && typeof Highlight === 'function' ? CSS.highlights : null;
+    const readBlocks = body => [...body.querySelectorAll(NOTE_BLOCKS)]
+      .filter(block => !block.querySelector(':scope > p, :scope > blockquote') && blockText(block).length >= 4 && block.getClientRects().length);
+    const markRead = block => {
+      if (!readMarks) return;
+      if (!block) { readMarks.delete('note-read-cursor'); return; }
+      const range = document.createRange();
+      range.selectNodeContents(block);
+      readMarks.set('note-read-cursor', new Highlight(range));
+    };
+    on(document, 'keydown', event => {
+      const body = event.target.closest?.('#recording-panel-notes .md');
+      if (!body || body.isContentEditable || event.target !== body || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.key === 'Enter') {
+        if (!hintBlock || !body.contains(hintBlock)) return;
+        event.preventDefault();
+        openSourceDialog(hintBlock);
+        return;
+      }
+      if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+      const blocks = readBlocks(body);
+      if (!blocks.length) return;
+      event.preventDefault();
+      const index = blocks.indexOf(hintBlock);
+      const next = index < 0
+        ? (event.key === 'ArrowDown' ? blocks.find(block => block.getBoundingClientRect().bottom > readingTop()) || blocks[0] : blocks[blocks.length - 1])
+        : blocks[Math.min(blocks.length - 1, Math.max(0, index + (event.key === 'ArrowDown' ? 1 : -1)))];
+      next.scrollIntoView({ block: 'nearest' });
+      const box = next.getBoundingClientRect();
+      if (box.top < readingTop()) scroller().scrollBy(0, box.top - readingTop() - 8);
+      else if (box.bottom > visibleBottom()) scroller().scrollBy(0, box.bottom - visibleBottom() + 8);
+      tappedAt = performance.now();
+      placeSourceHint(next);
+      markRead(next);
+    });
+    on(document, 'focusout', event => {
+      if (event.target.closest?.('#recording-panel-notes .md') && !event.relatedTarget?.closest?.('[data-source-hint]')) markRead(null);
     });
     on(sourceHint, 'blur', () => setTimeout(() => {
       const selection = document.getSelection();
@@ -2270,6 +2377,24 @@
       });
     }, { passive: true });
   }
+
+  // Phones: a note's provenance (model, time, transcript lineage) folds behind
+  // one "Details" button so the note itself starts on the first screen.
+  $$('[data-note-provenance]').forEach(provenance => {
+    if (provenance.children.length < 2 || $('.ws-prov-toggle', provenance)) return;
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'ws-prov-toggle';
+    toggle.setAttribute('aria-expanded', 'false');
+    toggle.setAttribute('aria-label', tr('Details'));
+    toggle.title = tr('Details');
+    toggle.innerHTML = '<svg class="i" aria-hidden="true"><use href="#i-info"></use></svg>';
+    toggle.addEventListener('click', () => {
+      const open = provenance.classList.toggle('ws-prov-open');
+      toggle.setAttribute('aria-expanded', String(open));
+    }, { signal });
+    provenance.firstElementChild.after(toggle);
+  });
 
   // One-time tip so "Find in transcript" is discoverable before the first
   // hover or tap; it retires once dismissed or once the reader has used it.
@@ -2404,7 +2529,7 @@
     play.addEventListener('click', () => {
       sourceModal.close();
       seekTo(match.start, { play: true, follow: false });
-      toast(`${sourceStrings.playing_from} ${stamp(match.start)}`);
+      toast(sourceStrings.playing_from.replace('{time}', stamp(match.start)));
     }, { signal });
     const show = document.createElement('button');
     show.type = 'button'; show.className = position === 0 ? 'btn' : 'btn sec';
