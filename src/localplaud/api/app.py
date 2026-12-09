@@ -3062,6 +3062,72 @@ def recording_transcript_page(
     )
 
 
+@app.get("/api/files/{file_id}/transcript-matches")
+def recording_transcript_matches(
+    file_id: str,
+    text: str,
+    source: str = "canonical",
+    view: str = "corrected",
+    revision: int | None = None,
+    limit: int = 3,
+):
+    """Transcript paragraphs that read most like a passage of a note.
+
+    Lexical candidates for the reader to verify by listening, computed from the
+    transcript version the workspace shows. Read-only; never calls a model.
+    """
+    from ..source_match import match_segments
+
+    text = text.strip()[:2000]
+    if not text:
+        return JSONResponse({"detail": "Text is required"}, status_code=422)
+    if source not in {"canonical", "local"} or view not in {"corrected", "raw"}:
+        return JSONResponse({"detail": "Unknown transcript view"}, status_code=422)
+    settings = get_settings()
+    with session_scope() as session:
+        row = session.get(PlaudFile, file_id)
+        if row is None:
+            return JSONResponse({"detail": "Not found"}, status_code=404)
+        canonical_raw = _canonical_raw_row(row, settings)
+        raw_row = row.local_transcript if source == "local" else canonical_raw
+        if raw_row is None:
+            return {"matches": [], "revision": None, "view": view}
+        corrected = _canonical_revision(row, raw_row)
+        selected = None
+        if view == "corrected" and corrected is not None:
+            selected = corrected
+            if revision is not None:
+                selected = next(
+                    (
+                        item
+                        for item in row.transcript_revisions
+                        if item.source == raw_row.source and item.revision == revision
+                    ),
+                    None,
+                )
+                if selected is None:
+                    return JSONResponse(
+                        {"detail": "Transcript revision not found"}, status_code=404
+                    )
+        segments = list((selected.segments if selected is not None else raw_row.segments) or [])
+        labels = speaker_labels(session, file_id)
+        explicit = display_names(session, file_id)
+        translate = translator(get_workspace_preferences(session)["locale"])
+        matches = match_segments(text, segments, limit=min(max(1, limit), 5))
+        for match in matches:
+            key = match.pop("speaker")
+            label = labels.get(key) if key else None
+            if label and key not in explicit:
+                label = translate("Speaker {number}").format(number=label.removeprefix("Speaker "))
+            match["speaker"] = label
+            match["speaker_key"] = key
+    return {
+        "matches": matches,
+        "revision": selected.revision if selected is not None else None,
+        "view": "corrected" if selected is not None else "raw",
+    }
+
+
 def _lineage_label(input_transcript_revision: int | None) -> str:
     if input_transcript_revision == 0:
         return "raw ASR"
