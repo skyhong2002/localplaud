@@ -1003,12 +1003,76 @@
     if (text !== undefined) body.set('text', text);
     if (speaker !== undefined) body.set('speaker', speaker);
     if (player) { const second = Math.floor(player.currentTime); body.set('t', second > 0 ? String(second) : ''); }
-    const response = await fetch(form.action, { method: 'POST', headers: { accept: 'application/json' }, body, signal });
+    let response;
+    try {
+      response = await fetch(form.action, { method: 'POST', headers: { accept: 'application/json' }, body, signal });
+    } catch (error) {
+      if (error.name === 'AbortError') throw error;
+      // The browser's own wording ("Failed to fetch") is neither translated nor actionable.
+      throw new Error(tr('Not saved: the server cannot be reached. Your text is kept; try Save again when you are back online.'));
+    }
     let result = {};
     try { result = await response.json(); } catch (_error) { /* non-JSON error */ }
     if (!response.ok) throw new Error(tr(saveErrors[result.code] || result.error || 'Could not save'));
     if (result.changed) { setRevision(result.revision, base); loadOutline(); }
     return result;
+  }
+
+  // A transcript change (text or speaker) leaves local notes and the mind map
+  // built from the previous revision: say so now, not only after a reload.
+  function markDerivedStale() {
+    // Local notes were generated from the previous revision: say so now,
+    // not only after the next page load.
+    $$('[data-note-panel^="sum-"]').forEach(panel => {
+      const stale = panel.querySelector('[data-note-stale]');
+      if (stale && panel.querySelector('.ws-prov-template')) stale.hidden = false;
+    });
+    // So was the mind map: label it now, as a reload would.
+    const mapPanel = document.getElementById('recording-panel-mindmap');
+    if (mapPanel && $('#mindmap-viewport', mapPanel) && !$('.ws-mm-stale', mapPanel)) {
+      // The same one-line cue the note gets, with the same next step.
+      const notice = document.createElement('p');
+      notice.className = 'ws-mm-stale ws-stale-strip ws-status';
+      notice.dataset.tier = 'attention';
+      notice.setAttribute('role', 'status');
+      const icon = document.createElement('span');
+      icon.className = 'ws-stale-strip-icon'; icon.setAttribute('aria-hidden', 'true');
+      icon.innerHTML = '<svg class="i"><use href="#i-alert-circle"></use></svg>';
+      const text = document.createElement('span');
+      text.className = 'ws-stale-strip-text';
+      text.textContent = `${tr('This mind map doesn’t include the transcript changes yet.')} `;
+      const sub = document.createElement('span');
+      sub.className = 'ws-stale-strip-sub';
+      sub.textContent = tr('Regenerating adds a new version; this one stays in version history.');
+      const short = document.createElement('span');
+      short.className = 'ws-stale-strip-short'; short.setAttribute('aria-hidden', 'true');
+      short.textContent = tr('This version stays in history.');
+      text.append(sub, short);
+      const regenerate = document.createElement('button');
+      regenerate.type = 'button'; regenerate.className = 'btn sec';
+      regenerate.textContent = tr('Regenerate');
+      regenerate.setAttribute('aria-label', tr('Regenerate notes and mind map…'));
+      regenerate.addEventListener('click', () => $('[data-open-note-dialog]')?.click());
+      // Its × matches the note's: the notice steps aside (the map's
+      // header still says "Out of date").
+      const hide = document.createElement('button');
+      hide.type = 'button'; hide.className = 'icon-btn ws-stale-strip-unpin';
+      hide.setAttribute('aria-label', tr('Hide this notice')); hide.title = tr('Hide this notice');
+      hide.innerHTML = '<svg class="i" aria-hidden="true"><use href="#i-x"></use></svg>';
+      hide.addEventListener('click', () => { notice.hidden = true; document.getElementById('mindmap-viewport')?.focus({ preventScroll: true }); });
+      notice.append(icon, text, regenerate, hide);
+      mapPanel.prepend(notice);
+    }
+  }
+  function markCorrected(seg) {
+    seg.classList.add('saved', 'ws-corrected');
+    if (!$('.ws-corrected-badge', seg)) {
+      const badge = document.createElement('span');
+      badge.className = 'ws-corrected-badge';
+      badge.textContent = tr('Corrected');
+      ($('.who', seg) || $('.ts', seg))?.after(badge);
+    }
+    setTimeout(() => seg.classList.remove('saved'), 2400);
   }
 
   // Optimistic save: the corrected text shows immediately and is rolled back
@@ -1037,14 +1101,7 @@
       seg.classList.remove('saving');
       clearSourceTarget();
       // The corrected paragraph stays marked, apart from the playing one.
-      seg.classList.add('saved', 'ws-corrected');
-      if (!$('.ws-corrected-badge', seg)) {
-        const badge = document.createElement('span');
-        badge.className = 'ws-corrected-badge';
-        badge.textContent = tr('Corrected');
-        ($('.who', seg) || $('.ts', seg))?.after(badge);
-      }
-      setTimeout(() => seg.classList.remove('saved'), 2400);
+      markCorrected(seg);
       save.disabled = false;
       status.textContent = '';
       if (result.changed) {
@@ -1067,48 +1124,7 @@
           }
         };
         toast(tr('Correction saved. The original transcript is kept.'), { action: { label: tr('Undo'), onClick: undo }, short: tr('Saved · original kept') });
-        // Local notes were generated from the previous revision: say so now,
-        // not only after the next page load.
-        $$('[data-note-panel^="sum-"]').forEach(panel => {
-          const stale = panel.querySelector('[data-note-stale]');
-          if (stale && panel.querySelector('.ws-prov-template')) stale.hidden = false;
-        });
-        // So was the mind map: label it now, as a reload would.
-        const mapPanel = document.getElementById('recording-panel-mindmap');
-        if (mapPanel && $('#mindmap-viewport', mapPanel) && !$('.ws-mm-stale', mapPanel)) {
-          // The same one-line cue the note gets, with the same next step.
-          const notice = document.createElement('p');
-          notice.className = 'ws-mm-stale ws-stale-strip ws-status';
-          notice.dataset.tier = 'attention';
-          notice.setAttribute('role', 'status');
-          const icon = document.createElement('span');
-          icon.className = 'ws-stale-strip-icon'; icon.setAttribute('aria-hidden', 'true');
-          icon.innerHTML = '<svg class="i"><use href="#i-alert-circle"></use></svg>';
-          const text = document.createElement('span');
-          text.className = 'ws-stale-strip-text';
-          text.textContent = `${tr('This mind map doesn’t include the transcript changes yet.')} `;
-          const sub = document.createElement('span');
-          sub.className = 'ws-stale-strip-sub';
-          sub.textContent = tr('Regenerating adds a new version; this one stays in version history.');
-          const short = document.createElement('span');
-          short.className = 'ws-stale-strip-short'; short.setAttribute('aria-hidden', 'true');
-          short.textContent = tr('This version stays in history.');
-          text.append(sub, short);
-          const regenerate = document.createElement('button');
-          regenerate.type = 'button'; regenerate.className = 'btn sec';
-          regenerate.textContent = tr('Regenerate');
-          regenerate.setAttribute('aria-label', tr('Regenerate notes and mind map…'));
-          regenerate.addEventListener('click', () => $('[data-open-note-dialog]')?.click());
-          // Its × matches the note's: the notice steps aside (the map's
-          // header still says "Out of date").
-          const hide = document.createElement('button');
-          hide.type = 'button'; hide.className = 'icon-btn ws-stale-strip-unpin';
-          hide.setAttribute('aria-label', tr('Hide this notice')); hide.title = tr('Hide this notice');
-          hide.innerHTML = '<svg class="i" aria-hidden="true"><use href="#i-x"></use></svg>';
-          hide.addEventListener('click', () => { notice.hidden = true; document.getElementById('mindmap-viewport')?.focus({ preventScroll: true }); });
-          notice.append(icon, text, regenerate, hide);
-          mapPanel.prepend(notice);
-        }
+        markDerivedStale();
       }
       // The editor may have scrolled the page to fit; keep the paragraph in
       // view between the sticky chrome and the player (which may just have
@@ -1577,9 +1593,28 @@
         const form = seg?.querySelector('.segedit');
         if (!form) throw new Error(tr('This transcript view cannot be edited.'));
         if (chosen !== key) {
-          await postSegment(form, { text: form.querySelector('textarea').defaultValue, speaker: chosen });
+          const text = form.querySelector('textarea').defaultValue;
+          const wasCorrected = seg.classList.contains('ws-corrected');
+          const result = await postSegment(form, { text, speaker: chosen });
           applySpeaker(seg, chosen);
-          toast(tr('Paragraph reassigned'));
+          if (result.changed) {
+            markCorrected(seg);
+            markDerivedStale();
+            const undo = async () => {
+              clearToasts();
+              applySpeaker(seg, key || null);
+              try {
+                const reverted = await postSegment(form, { text, speaker: key || '__none__' });
+                if (!wasCorrected) { seg.classList.remove('ws-corrected', 'saved'); $('.ws-corrected-badge', seg)?.remove(); }
+                if (reverted.changed) toast(tr('Correction undone. Both versions stay in the history.'));
+              } catch (error) {
+                if (error.name === 'AbortError') return;
+                applySpeaker(seg, chosen);
+                toast(error.message || tr('Could not save'), { error: true });
+              }
+            };
+            toast(tr('Paragraph reassigned. The original transcript is kept.'), { action: { label: tr('Undo'), onClick: undo }, short: tr('Reassigned · original kept') });
+          } else toast(tr('Paragraph reassigned'));
         }
       } else if (chosen && chosen !== key) {
         if (!cfg.canEdit) throw new Error(tr('This transcript view cannot be edited.'));
@@ -3448,6 +3483,16 @@
   });
   // `quiet`: put the reader back where they were reading (closing Ask)
   // without marking a passage they never chose.
+  // The heading of the note section a passage sits in (the nearest h1–h4 before it).
+  const sectionHeading = block => {
+    const panel = block.closest('.note-panel');
+    for (let node = block; node && node !== panel; node = node.parentElement) {
+      for (let prev = node.previousElementSibling; prev; prev = prev.previousElementSibling) {
+        if (/^H[1-4]$/.test(prev.tagName)) return prev;
+      }
+    }
+    return null;
+  };
   const returnToNote = (fromKeyboard, { quiet: quietRequest = false } = {}) => {
     const origin = returnTarget;
     if (!origin) return;
@@ -3479,6 +3524,13 @@
         scrollBy(origin.block.getBoundingClientRect().top - Math.max(readingTop({ pinned: false }) + origin.offset, readingTop() + 4));
         const box = origin.block.getBoundingClientRect(), floor = visibleBottom() - 8;
         if (box.bottom > floor) scrollBy(Math.min(box.bottom - floor, Math.max(0, box.top - readingTop() - 8)));
+        // Its section heading comes back into sight too when both fit, so the
+        // out-of-date strip never hides which section the reader is in.
+        const heading = sectionHeading(origin.block);
+        if (heading) {
+          const lift = readingTop() + 4 - heading.getBoundingClientRect().top;
+          if (lift > 0 && origin.block.getBoundingClientRect().bottom + lift <= visibleBottom() - 8) scrollBy(-lift);
+        }
         if (!quiet) flashNoteBlock(origin.block);
         recordPosition();
         // Keyboard users land beside the passage they left; touch and mouse

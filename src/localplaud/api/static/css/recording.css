@@ -1809,3 +1809,6 @@ body:has(.recording-shell .seg.editing) .ws-follow-pill { display: none !importa
 
 /* Multi-line toasts (the keyboard shortcut list) keep one shortcut per line. */
 .toast-region .toast > span { white-space: pre-line; }
+/* Phones: the offline notice sits under the recording's top bar instead of
+   over its Transcript / Notes tabs. */
+@media (max-width: 820px) { body:has(.recording-shell) .offline-banner { top: calc(58px + var(--safe-top, 0px)); } }

@@ -220,4 +220,7 @@ ZH_HANT_TW = {
     "Turn on single-key shortcuts": "開啟單鍵快速鍵",
     "Notes and sections": "筆記與章節",
     "This is taking much longer than usual.": "這次花的時間遠比平常久。",
+    "Not saved: the server cannot be reached. Your text is kept; try Save again when you are back online.": "沒有儲存：目前連不上伺服器。文字已保留，恢復連線後再按「儲存」。",
+    "Paragraph reassigned. The original transcript is kept.": "已重新指派段落，原始逐字稿仍保留。",
+    "Reassigned · original kept": "已改講者，原稿保留",
 }
