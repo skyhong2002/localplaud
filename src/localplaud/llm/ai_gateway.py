@@ -126,24 +126,33 @@ class AiGatewayLLM(OpenAILLM):
             raise LLMUnavailable("AI gateway: the 'openai' package is not installed") from exc
         attempts = self.cfg.retry_attempts
         stream = True
+        failure: _Failure | None = None
         for attempt in range(1, attempts + 1):
             # Fail closed before spending the shared subscription. A reading this
             # fresh is reused so overlapping calls do not each start a Codex process;
             # a failed or exhausted reading is never cached.
             self._ensure_reserve_cached()
             _GATE.wait()
-            try:
-                if attempt == 1:
-                    return self._complete_once(
-                        prompt, system, temperature, max_tokens, json_schema, stream
-                    )
+            slots = None
+            if failure is not None:
                 # A process-wide cap keeps parallel chunks that all failed together
-                # from retrying together into the same overloaded upstream.
-                with _retry_slots(self.cfg.retry_concurrency):
-                    _GATE.wait()
-                    return self._complete_once(
-                        prompt, system, temperature, max_tokens, json_schema, stream
-                    )
+                # from retrying together into the same overloaded upstream. The wait
+                # for a slot is bounded: past it the stage scheduler owns the retry.
+                slots = _retry_slots(self.cfg.retry_concurrency)
+                if not slots.acquire(blocking=False):
+                    log.info("AI gateway retry is queued behind another retry")
+                    if not slots.acquire(timeout=self.cfg.retry_queue_seconds):
+                        log.warning(
+                            "AI gateway retry waited %.0fs for a slot; leaving it to the"
+                            " stage retry",
+                            self.cfg.retry_queue_seconds,
+                        )
+                        raise failure.error
+                _GATE.wait()
+            try:
+                return self._complete_once(
+                    prompt, system, temperature, max_tokens, json_schema, stream
+                )
             except Exception as exc:  # noqa: BLE001 - classified below
                 failure = _classify(exc, openai, self.cfg.timeout_seconds)
                 if failure is None:
@@ -167,6 +176,9 @@ class AiGatewayLLM(OpenAILLM):
                     "" if stream else " without streaming",
                 )
                 _GATE.trip(delay)
+            finally:
+                if slots is not None:
+                    slots.release()
         raise AssertionError("unreachable")  # pragma: no cover
 
     def _complete_once(self, prompt, system, temperature, max_tokens, json_schema, stream):
@@ -237,7 +249,13 @@ def _upstream_label(code, error_type) -> str:
 
 
 def _classify_event(exc, code, error_type, what: str) -> _Failure:
-    """Classify an error the upstream reported inside an already-open reply."""
+    """Classify an error the upstream reported inside an already-open reply.
+
+    A ``retry-after`` inside such an event comes from the upstream credential
+    that answered, not from the gateway. The gateway rotates credentials, so its
+    next attempt is usually served at once; the minutes that credential asks for
+    are deliberately not imposed on the retry here.
+    """
     text = str(exc).lower()
     label = _upstream_label(code, error_type)
     if code == "context_length_exceeded" or any(marker in text for marker in _CONTEXT_MARKERS):

@@ -480,16 +480,27 @@ def test_rate_limit_with_a_long_retry_after_fails_now_as_retryable(monkeypatch, 
 def test_exhausted_retries_fail_with_the_upstream_reason(monkeypatch, clock):
     calls, _ = _fake_openai(
         monkeypatch,
-        # The buffered last attempt fails before any reply body, as an error event would.
-        outcomes=[_broken_stream(_overloaded()), _broken_stream(_overloaded()), _overloaded()],
+        # A buffered request fails with an HTTP status, as the SDK raises it.
+        outcomes=[
+            _broken_stream(_overloaded()),
+            _broken_stream(_overloaded()),
+            _status(
+                openai.InternalServerError,
+                503,
+                body={"type": "service_unavailable_error", "code": "server_is_overloaded"},
+            ),
+        ],
     )
     with capture_provider_retries() as record, pytest.raises(LLMTransientError) as raised:
         _provider().complete("text")
     assert len(calls) == 3
+    assert calls[2]["stream"] is False
     assert str(raised.value) == (
-        "AI gateway stream failed: upstream server_is_overloaded (retryable)"
+        "AI gateway failed with HTTP 503: upstream server_is_overloaded (retryable)"
     )
-    assert provider_retry_summary(record)["retries"] == 2
+    summary = provider_retry_summary(record)
+    assert summary["retries"] == 2
+    assert summary["last_error"] == str(raised.value)
 
 
 @pytest.mark.parametrize(
@@ -662,3 +673,75 @@ def test_stream_interruption_is_a_transient_stage_error_for_plain_openai_too():
     from localplaud.providers.fallback import is_retryable_fallback_error
 
     assert is_retryable_fallback_error(LLMStreamInterrupted("ended early"))
+
+
+def test_buffered_reply_carrying_an_error_is_classified_by_its_code(monkeypatch):
+    overloaded = SimpleNamespace(
+        status=None,
+        error=SimpleNamespace(message="busy", code="server_is_overloaded", type=None),
+        output_text="",
+    )
+    _fake_openai(
+        monkeypatch,
+        outcomes=[_broken_stream(_overloaded()), _broken_stream(_overloaded()), overloaded],
+    )
+    with pytest.raises(LLMTransientError, match="server_is_overloaded \\(retryable\\)"):
+        _provider().complete("text")
+
+
+def test_buffered_reply_without_a_response_is_transient(monkeypatch):
+    from localplaud.providers.fallback import is_retryable_fallback_error
+
+    _fake_openai(
+        monkeypatch,
+        outcomes=[
+            _broken_stream(_overloaded()),
+            _broken_stream(_overloaded()),
+            SimpleNamespace(),
+        ],
+    )
+    with pytest.raises(LLMStreamInterrupted) as raised:
+        _provider().complete("text")
+    assert is_retryable_fallback_error(raised.value)
+
+
+def test_a_retry_waits_only_so_long_for_its_slot(monkeypatch, clock):
+    calls, _ = _fake_openai(monkeypatch, outcomes=[_broken_stream(_overloaded()), _ok()])
+    slots = ai_gateway._retry_slots(1)
+    assert slots.acquire(blocking=False)
+    try:
+        with capture_provider_retries() as record, pytest.raises(LLMTransientError) as raised:
+            _provider(retry_queue_seconds=0).complete("text")
+    finally:
+        slots.release()
+    # The retry never ran; the stage scheduler owns it now.
+    assert len(calls) == 1
+    assert "(retryable)" in str(raised.value)
+    assert provider_retry_summary(record)["retries"] == 1
+
+
+def test_retry_slots_are_released_after_failed_retries(monkeypatch):
+    calls, _ = _fake_openai(
+        monkeypatch,
+        outcomes=[_broken_stream(_overloaded()) for _ in range(2)] + [_overloaded()],
+    )
+    with pytest.raises(LLMTransientError):
+        _provider().complete("text")
+    assert len(calls) == 3
+    slots = ai_gateway._retry_slots(1)
+    assert slots.acquire(blocking=False)
+    slots.release()
+
+
+def test_retries_from_parallel_chunk_threads_reach_one_record():
+    from localplaud.llm.base import note_provider_retry
+    from localplaud.worker.concurrent import run_ordered
+
+    def work(index, _item):
+        note_provider_retry(f"chunk {index} retried")
+
+    with capture_provider_retries() as record:
+        run_ordered(range(6), work, 3)
+    summary = provider_retry_summary(record)
+    assert summary["retries"] == 6
+    assert summary["last_error"].startswith("chunk ")

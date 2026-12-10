@@ -180,8 +180,12 @@ the last one non-streamed after a broken stream, at most `retry_concurrency`
 retries in flight per process, and a process-wide pause during each backoff so
 parallel correction chunks do not retry into the same overload together. A
 gateway `Retry-After` longer than `retry_max_seconds` fails the call at once as
-retryable and leaves the wait to the stage scheduler. Timeouts, rejected
-requests (4xx), content refusals and context overflows are never retried. Stage
+retryable and leaves the wait to the stage scheduler, as does a retry that waits
+longer than `retry_queue_seconds` for its slot. A `retry-after` inside an
+upstream stream error belongs to the credential that answered and is not
+imposed, because the gateway rotates credentials. Timeouts, rejected requests
+(4xx other than 429), content refusals and context overflows are never
+retried. Stage
 errors say `(retryable)` or `(not retryable)` with the upstream code, and
 `stage_runs.detail.provider_retries` records the retry count and last error.
 

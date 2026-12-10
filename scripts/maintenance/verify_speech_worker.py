@@ -36,10 +36,10 @@ DEFAULT_PYTHON = "/opt/speech/bin/python"
 # The same checks Dockerfile.speech runs at build time.
 SMOKE_CHECK = """
 import json
-from transformers.models.qwen3_asr.processing_qwen3_asr import Qwen3ASRProcessor as P
 result = {}
 for language, text in (("Korean", "안녕하세요 세계"), ("Japanese", "こんにちは世界")):
     try:
+        from transformers.models.qwen3_asr.processing_qwen3_asr import Qwen3ASRProcessor as P
         result[language] = bool(P.split_words_for_alignment(None, text, language))
     except Exception as exc:
         result[language] = type(exc).__name__
@@ -106,7 +106,14 @@ def verify(args) -> int:
         _run(python_command(args, "-m", "pip", "freeze", "--all"), args.timeout)
     )
     result = compare(required, installed)
-    smoke = json.loads(_run(python_command(args, "-c", SMOKE_CHECK), args.timeout))
+    try:
+        smoke = json.loads(_run(python_command(args, "-c", SMOKE_CHECK), args.timeout))
+    except (CheckFailed, ValueError) as exc:
+        # Keep the package report: a runtime too broken to run the check is
+        # exactly when the missing list matters most.
+        smoke = {"error": str(exc) if isinstance(exc, CheckFailed) else "unreadable output"}
+    if not isinstance(smoke, dict):
+        smoke = {"error": "unreadable output"}
     report = {
         "target": args.image or args.container,
         "required_packages": len(required),
