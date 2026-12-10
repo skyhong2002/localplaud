@@ -714,7 +714,7 @@
         if (phone.matches) { leavingAskForCitation = true; document.getElementById('close-ask-dock')?.click(); leavingAskForCitation = false; }
         document.getElementById('recording-tab-transcript')?.click();
         seekTo(seconds, { play: true });
-        if (phone.matches) setReturnTarget({ ask: true, note: notePlace });
+        if (phone.matches) setReturnTarget({ ask: true, note: notePlace, cite: seekButton });
         // Wider screens: back to the note where it was being read (nothing
         // marked there), with focus back on this citation in the docked Ask.
         else if (anchor) setReturnTarget({ ...notePlace, quiet: true, cite: seekButton });
@@ -3386,6 +3386,12 @@
       setReturnTarget(null);
       ($('[data-open-ask-sheet]:not([hidden])') || document.getElementById('open-ask-dock'))?.click();
       askNotePlace = origin.note || null;
+      // Keyboard: back on the citation that was played, after Ask has placed
+      // its own focus on the conversation.
+      const cite = origin.cite;
+      if (fromKeyboard && cite) requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (cite.isConnected && cite.getClientRects().length) { cite.focus({ preventScroll: true }); cite.scrollIntoView?.({ block: 'nearest' }); }
+      }));
       return;
     }
     const tab = $(`.tabs > button[data-note-target="${CSS.escape(origin.target || '')}"]`);
