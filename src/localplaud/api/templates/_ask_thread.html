@@ -19,13 +19,6 @@
     {% else %}
     <div class="panel" style="border-color:var(--border2);padding:13px 14px">
       <div class="md">{{ message.content | markdown }}</div>
-      {% if message.provider or message.model or message.estimated_cost_usd %}
-      <details class="sub" style="font-size:11px;margin-top:8px"><summary style="cursor:pointer;width:max-content">{{ t('Response details') }}</summary><div style="margin-top:4px">
-        {{ message.provider or t('unknown provider') }}{% if message.model %} · {{ message.model }}{% endif %}
-        {% if message.fallback %} · {{ t('fallback') }} {{ message.fallback.index }}{% endif %}
-        {% if message.estimated_cost_usd %} · {{ t('estimated') }} ${{ '%.4f' | format(message.estimated_cost_usd) }}{% endif %}
-      </div></details>
-      {% endif %}
       {% if message.sources %}
       <div style="margin-top:12px;border-top:1px solid var(--border);padding-top:9px">
         <div class="sub" style="font-size:11px;font-weight:700;margin-bottom:5px">{{ t('Sources') }}</div>
@@ -46,6 +39,13 @@
           {% endif %}
         {% endfor %}
       </div>
+      {% endif %}
+      {% if message.provider or message.model or message.estimated_cost_usd %}
+      <details class="sub" style="font-size:11px;margin-top:8px"><summary style="cursor:pointer;width:max-content">{{ t('Response details') }}</summary><div style="margin-top:4px">
+        {{ message.provider or t('unknown provider') }}{% if message.model %} · {{ message.model }}{% endif %}
+        {% if message.fallback %} · {{ t('fallback') }} {{ message.fallback.index }}{% endif %}
+        {% if message.estimated_cost_usd %} · {{ t('estimated') }} ${{ '%.4f' | format(message.estimated_cost_usd) }}{% endif %}
+      </div></details>
       {% endif %}
       {% if message.id %}<div style="display:flex;align-items:center;gap:8px;margin-top:9px">
         <button class="btn sec" type="button" style="padding:6px 9px;font-size:12px" onclick="saveAskNote({{ message.id }},this)">{{ t('Save as note') }}</button>

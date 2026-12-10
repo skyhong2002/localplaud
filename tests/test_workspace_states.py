@@ -281,3 +281,25 @@ def test_failure_reason_names_common_causes():
     assert "could not be read" in _failure_reason(None, "ffmpeg exited 1: Invalid data found")
     assert _failure_reason("something unexpected") == ""
     assert _failure_reason(None, "") == ""
+
+
+def test_out_of_memory_offers_a_smaller_model_before_the_same_retry():
+    from localplaud.api.app import templates, translator
+
+    retry = {
+        "status": "failed", "failed": True, "tier": "failed", "token": "tok",
+        "error": "CUDA out of memory while loading large-v3-turbo",
+        "pipeline_error": "speech recognition failed",
+        "selection": {"provider_type": "faster-whisper", "model": "large-v3-turbo"},
+        "provider": "faster-whisper", "model": "large-v3-turbo",
+    }
+    html = templates.get_template("_transcription_retry.html").render(retry=retry, file_id="f1", return_to_param="", t=translator("en"))
+    assert 'id="retry-choose-model" class="btn" href="/settings#group-processing"' in html
+    assert "Choose a smaller speech model" in html
+    assert 'id="retry-start" type="submit" class="btn sec"' in html
+    assert "This retry uses the same model." in html
+
+    retry.update(error="connection refused", pipeline_error="worker unreachable")
+    html = templates.get_template("_transcription_retry.html").render(retry=retry, file_id="f1", return_to_param="", t=translator("en"))
+    assert "retry-choose-model" not in html
+    assert 'id="retry-start" type="submit" class="btn"' in html

@@ -43,6 +43,38 @@
     if (event.shiftKey && index === 0) { event.preventDefault(); items[items.length - 1].focus(); }
     else if (!event.shiftKey && index === items.length - 1) { event.preventDefault(); items[0].focus(); }
   };
+  // Back closes what is open. A panel over the page (the find-source list,
+  // the speaker sheet, the phone note picker) takes one history entry at the
+  // same URL, so Back closes it and the page under it stays as it was.
+  // Closed any other way, it drops that entry first and only then carries on,
+  // so a tab switch it leads to is not undone by the pending Back.
+  let overlay = null, afterOverlayBack = null;
+  const workspaceShell = document.querySelector('.recording-shell');
+  function pushOverlay(name, close) {
+    const id = workspaceShell?.dataset.tabWorkspace;
+    if (!id || overlay) return;
+    history.replaceState({ ...history.state, localplaudTabWorkspace: id }, '');
+    history.pushState({ ...history.state, localplaudTabWorkspace: id, localplaudOverlay: name }, '');
+    overlay = { name, close };
+  }
+  function dropOverlay(name, then) {
+    if (overlay?.name !== name) { then?.(); return; }
+    overlay = null;
+    if (signal.aborted || history.state?.localplaudOverlay !== name) { then?.(); return; }
+    let done = false;
+    const run = () => { if (done) return; done = true; afterOverlayBack = null; then?.(); };
+    afterOverlayBack = run;
+    history.back();
+    setTimeout(run, 600);
+  }
+  on(workspaceShell, 'lp:recording-tab-history', () => {
+    if (afterOverlayBack) { setTimeout(afterOverlayBack, 0); return; }
+    if (overlay && history.state?.localplaudOverlay !== overlay.name) {
+      const { close } = overlay;
+      overlay = null;
+      close();
+    }
+  });
   const speakerVars = ['--sp0', '--sp1', '--sp2', '--sp3', '--sp4', '--sp5', '--sp6', '--sp7'];
   const colorFor = key => (key && window.spkColor ? `var(${speakerVars[window.spkColor(key)]})` : '');
 
@@ -675,6 +707,9 @@
         // Focus follows the passage being played, so the keyboard continues there.
         setTimeout(() => {
           if (!activeSegment || signal.aborted) return;
+          // The cited passage is marked like a found one (blue), not as playing.
+          clearSourceTarget();
+          activeSegment.classList.add('ws-source-target');
           activeSegment.tabIndex = -1;
           activeSegment.focus({ preventScroll: true });
         }, 350);
@@ -956,7 +991,7 @@
       const result = await postSegment(form, { text, speaker });
       area.defaultValue = text;
       seg.classList.remove('saving');
-      seg.classList.remove('ws-source-target');
+      clearSourceTarget();
       // The corrected paragraph stays marked, apart from the playing one.
       seg.classList.add('saved', 'ws-corrected');
       if (!$('.ws-corrected-badge', seg)) {
@@ -1007,7 +1042,11 @@
           icon.innerHTML = '<svg class="i"><use href="#i-alert-circle"></use></svg>';
           const text = document.createElement('span');
           text.className = 'ws-stale-strip-text';
-          text.textContent = tr('This mind map doesn’t include the transcript changes yet.');
+          text.textContent = `${tr('This mind map doesn’t include the transcript changes yet.')} `;
+          const sub = document.createElement('span');
+          sub.className = 'ws-stale-strip-sub';
+          sub.textContent = tr('Regenerating adds a new version; this one stays in version history.');
+          text.append(sub);
           const regenerate = document.createElement('button');
           regenerate.type = 'button'; regenerate.className = 'btn sec';
           regenerate.textContent = tr('Regenerate');
@@ -1305,6 +1344,7 @@
     document.body.classList.remove('ws-sheet-open');
     if (restoreFocus) sheetContext?.opener?.focus();
     sheetContext = null;
+    dropOverlay('sheet');
   }
   // The sheet's title says what Save will do: rename everyone's paragraphs,
   // or change who said this one.
@@ -1312,19 +1352,17 @@
     const title = $('#ws-speaker-sheet-title', sheet);
     const scope = sheet.querySelector('input[name="scope"]:checked')?.value || 'all';
     if (title) title.textContent = scope === 'segment' ? tr('Who said this paragraph?') : tr('Rename this speaker');
+    // The field says which it is: pick who said it, or type the new name.
+    const label = $('[data-sheet-field-label]', sheet), input = $('#ws-speaker-name', sheet);
+    if (label) label.textContent = scope === 'segment' ? tr('Speaker of this paragraph (pick below or type a name from this recording)') : tr('New name for this speaker, in every paragraph');
+    if (input && scope === 'segment') input.placeholder = tr('Speaker name');
+    // Names from other recordings, and what renaming to an existing name
+    // does, belong to renaming; picking who said one paragraph needs neither.
+    const recent = $('[data-recent-names]', sheet), hint = $('.ws-hint', sheet);
+    if (recent) recent.hidden = scope === 'segment';
+    if (hint) hint.hidden = scope === 'segment';
   }
   on(document, 'change', event => { if (event.target.matches?.('#ws-speaker-sheet input[name="scope"]')) titleSheetForScope(); });
-  // Recent names arrive after the sheet is placed; as it grows, keep its foot
-  // above the player and its where-you-are row.
-  if (sheet && 'ResizeObserver' in window) {
-    const keepAbovePlayer = new ResizeObserver(() => {
-      if (sheet.hidden || phone.matches) return;
-      const box = sheet.getBoundingClientRect(), limit = Math.min(window.innerHeight, visibleBottom()) - 12;
-      if (box.bottom > limit) sheet.style.top = `${Math.max(12, box.top - (box.bottom - limit))}px`;
-    });
-    keepAbovePlayer.observe(sheet);
-    signal.addEventListener('abort', () => keepAbovePlayer.disconnect(), { once: true });
-  }
   function openSheet(opener) {
     if (!sheet) return;
     const seg = opener.closest('.seg');
@@ -1366,27 +1404,28 @@
     scrim.addEventListener('click', () => closeSheet());
     sheet.before(scrim);
     setPageInert(true);
+    pushOverlay('sheet', () => closeSheet());
     if (!phone.matches) {
       const rect = opener.getBoundingClientRect();
       const width = Math.min(340, window.innerWidth - 24);
       sheet.style.left = `${Math.max(12, Math.min(rect.left, window.innerWidth - width - 12))}px`;
-      // Beside the paragraph, not over it: below its text when that fits,
-      // else above it, so the words being attributed stay readable.
+      // Beside the paragraph, never over it: below its text, else above it,
+      // and never over the player and its where-you-are row. The sheet
+      // scrolls inside the room it gets (Save and Cancel stay pinned), so
+      // names that load later never push it onto the paragraph.
       let around = seg ? seg.getBoundingClientRect() : rect;
-      const height = Math.min(sheet.offsetHeight || 320, window.innerHeight - 24);
-      const floor = Math.min(window.innerHeight, visibleBottom()) - 12;
-      // Neither side has room: bring the paragraph up under the toolbar first.
-      if (seg && around.bottom + 8 + height > floor && around.top - height - 8 < 12) {
+      const floor = Math.min(window.innerHeight, visibleBottom()) - 12, ceiling = 12, enough = 300;
+      if (seg && floor - around.bottom - 8 < enough && around.top - 8 - ceiling < enough) {
         scrollBy(around.top - (readingTop() + 8));
         around = seg.getBoundingClientRect();
       }
-      const top = around.bottom + 8 + height <= floor ? around.bottom + 8
-        : around.top - height - 8 >= 12 ? around.top - height - 8
-        : rect.bottom + 8 + height <= floor ? rect.bottom + 8 : rect.top - height - 8;
-      // Never past either edge, nor over the player and its where-you-are
-      // row: Save and Cancel, and the way back, stay on screen.
-      sheet.style.top = `${Math.max(12, Math.min(top, floor + 12 - height - 12))}px`;
-    } else { sheet.style.left = ''; sheet.style.top = ''; }
+      const below = floor - around.bottom - 8, above = around.top - 8 - ceiling;
+      if (below >= enough || below >= above) {
+        Object.assign(sheet.style, { top: `${Math.round(around.bottom + 8)}px`, bottom: 'auto', maxHeight: `${Math.round(Math.max(below, 200))}px` });
+      } else {
+        Object.assign(sheet.style, { top: 'auto', bottom: `${Math.round(window.innerHeight - around.top + 8)}px`, maxHeight: `${Math.round(above)}px` });
+      }
+    } else Object.assign(sheet.style, { left: '', top: '', bottom: '', maxHeight: '' });
     requestAnimationFrame(() => { input.focus(); input.select(); });
   }
   on(document, 'click', event => {
@@ -1753,11 +1792,18 @@
     event.preventDefault();
     tabs[(moves[event.key] + count) % count].focus();
   });
-  // "Skip to content" on a recording lands on the open workspace tab, past the
-  // app navigation and the recordings list.
+  // "Skip to content" on a recording lands on what is being read in the open
+  // view (the note's text, the playing paragraph, the map), past the app
+  // navigation, the recordings list and the page header. (Shift+Tab reaches
+  // the view's tabs.)
   on(document, 'click', event => {
     if (!event.target.closest('.skip-link')) return;
-    const target = [$('.recording-shell .tabs > button[role="tab"][aria-selected="true"]'), $('[data-m-switch][aria-pressed="true"]')].find(item => item?.getClientRects().length);
+    const shown = item => item?.getClientRects().length && !item.closest('[hidden]');
+    const view = document.querySelector('.recording-shell')?.dataset.activePanel;
+    const reading = view === 'notes' ? $('#recording-panel-notes [data-note-panel]:not([hidden]) .md[tabindex="0"]')
+      : view === 'transcript' ? ($('#recording-panel-transcript .seg.active .ts') || $('#recording-panel-transcript .seg .ts'))
+      : view === 'mindmap' ? document.getElementById('mindmap-viewport') : null;
+    const target = [reading, $('.recording-shell .tabs > button[role="tab"][aria-selected="true"]'), $('[data-m-switch][aria-pressed="true"]')].find(shown);
     if (!target) return;
     event.preventDefault();
     target.focus();
@@ -2162,7 +2208,21 @@
     toggle.innerHTML = '<svg class="i i-sm" aria-hidden="true" focusable="false"><use href="#i-list-collapse"></use></svg>';
     const list = document.createElement('ol');
     list.className = 'ws-toc-list';
-    nav.append(toggle, list);
+    // A word under the icon says what the dashes are.
+    const caption = document.createElement('span');
+    caption.className = 'ws-toc-caption';
+    caption.setAttribute('aria-hidden', 'true');
+    caption.textContent = tr('Sections');
+    nav.append(toggle, caption, list);
+    // The expanded outline opens below the note's own actions (edit, find,
+    // more), never over them.
+    const placeOutline = () => {
+      const head = $('[data-note-panel]:not([hidden]) .ws-note-head', notesPanel)?.getBoundingClientRect();
+      const base = nav.getBoundingClientRect().top;
+      list.style.top = head && head.bottom > base + 34 && head.top < window.innerHeight ? `${Math.round(head.bottom - base + 8)}px` : '';
+    };
+    on(list, 'pointerenter', placeOutline);
+    on(list, 'focusin', placeOutline);
     const applyCollapsed = () => {
       nav.classList.toggle('collapsed', collapsed);
       toggle.setAttribute('aria-expanded', String(!collapsed));
@@ -2298,6 +2358,9 @@
     outlineSection.toggleAttribute('data-empty', !outline.chapters.length && !busy && data.status !== 'failed');
     outlineBusy = busy;
     outlineSection.setAttribute('aria-busy', String(busy));
+    // Only progress and failure are announced; the resting state ("no outline
+    // yet", "topic chapters") is not news after every transcript edit.
+    outlineStatus.setAttribute('aria-live', busy || data.status === 'failed' ? 'polite' : 'off');
     outlineStatus.textContent = busy ? tr('Generating outline…') : data.status === 'failed'
       ? tr('Outline failed. Your transcript and notes are still available.')
       : stale ? tr('Outline is out of date after transcript edits.')
@@ -2477,8 +2540,11 @@
     signal.addEventListener('abort', () => popupWatcher.disconnect(), { once: true });
   }
   syncNotesSwitchPopup();
-  const setPicker = (open, { top = false } = {}) => {
+  const setPicker = (open, { top = false, then = null } = {}) => {
     if (!pickerMenu) return;
+    // On phones the picker is a sheet over the page: Back closes it.
+    if (!open) dropOverlay('picker', then);
+    else if (phone.matches && pickerMenu.hidden) pushOverlay('picker', () => setPicker(false));
     const notesSwitch = $('[data-m-switch="notes"]');
     if (notesSwitch?.hasAttribute('aria-haspopup')) notesSwitch.setAttribute('aria-expanded', String(Boolean(open && top)));
     if (open && !top) pickerOpener = null;
@@ -2493,7 +2559,7 @@
         item.textContent = tab.textContent.trim();
         // Read the opener first: the tab's own click closes the menu as an
         // outside click and forgets it.
-        item.addEventListener('click', () => { const back = pickerReturn(); tab.click(); setPicker(false); back?.focus(); });
+        item.addEventListener('click', () => { const back = pickerReturn(); setPicker(false, { then: () => { tab.click(); back?.focus(); } }); });
         return item;
       }));
       // Sections of the open note: phones have no outline rail beside it.
@@ -2517,10 +2583,11 @@
           // HTML), so focus returns to the opener rather than the heading.
           item.addEventListener('click', () => {
             const back = pickerReturn();
-            setPicker(false);
-            back?.focus({ preventScroll: true });
-            scrollBlockTo(heading, 12);
-            recordPosition();
+            setPicker(false, { then: () => {
+              back?.focus({ preventScroll: true });
+              scrollBlockTo(heading, 12);
+              recordPosition();
+            } });
           });
           return item;
         }));
@@ -2533,7 +2600,7 @@
         item.setAttribute('role', 'menuitem');
         item.className = 'ws-note-picker-generate';
         item.textContent = tr('Generate AI note');
-        item.addEventListener('click', () => { setPicker(false); generate.click(); });
+        item.addEventListener('click', () => setPicker(false, { then: () => generate.click() }));
         pickerMenu.append(item);
       }
     }
@@ -2587,7 +2654,7 @@
   const viewRoot = key => (key.startsWith('notes:') ? visibleNote() : document.getElementById(`recording-panel-${key}`));
   const blockSelector = key => (key === 'transcript' ? '.seg[data-start]' : key.startsWith('notes:') ? '.md > :not(ul,ol), .md li' : '');
   // Bottom edge of whatever sticky chrome covers the top of the reading area.
-  const readingTop = () => {
+  const readingTop = ({ pinned = true } = {}) => {
     const box = scroller() === pane ? pane.getBoundingClientRect().top : 0;
     let top = box;
     // Measure sticky chrome where it rests once the content scrolls under it,
@@ -2598,6 +2665,10 @@
       if (style.position !== 'sticky' || style.top === 'auto') return;
       top = Math.max(top, box + (parseFloat(style.top) || 0) + element.getBoundingClientRect().height);
     });
+    // A note's out-of-date strip is pinned just under that chrome.
+    shell?.style.setProperty('--ws-stick', `${Math.round(top - box)}px`);
+    const strip = $('#recording-panel-notes:not([hidden]) [data-note-panel]:not([hidden]) [data-note-stale]:not([hidden]):not(.is-unpinned)');
+    if (pinned && strip?.getClientRects().length) top += strip.getBoundingClientRect().height;
     return top;
   };
   const positions = new Map();
@@ -2609,6 +2680,8 @@
     const block = $$(selector, root).find(element => element.getClientRects().length && element.getBoundingClientRect().bottom > top + 4);
     return block ? { block, offset: block.getBoundingClientRect().top - top } : null;
   };
+  readingTop();
+  on(window, 'resize', () => readingTop());
   const recordPosition = () => {
     if (Date.now() < restoringUntil) return;
     positions.set(currentView, { scrollTop: scroller().scrollTop, anchor: anchorFor(currentView) });
@@ -2908,9 +2981,18 @@
   on($('[data-source-tip-close]'), 'click', retireTip);
 
   const sourceModal = {
-    open(opener) { if (window.lp?.openDialog) window.lp.openDialog(sourceDialog, opener); else sourceDialog.showModal(); },
-    close() { if (window.lp?.closeDialog) window.lp.closeDialog(sourceDialog); else sourceDialog.close(); },
+    open(opener) {
+      if (window.lp?.openDialog) window.lp.openDialog(sourceDialog, opener); else sourceDialog.showModal();
+      pushOverlay('source', () => sourceModal.close());
+    },
+    // `then` runs once the list's history entry is gone (see pushOverlay).
+    close(then) {
+      if (window.lp?.closeDialog) window.lp.closeDialog(sourceDialog); else sourceDialog.close();
+      dropOverlay('source', then);
+    },
   };
+  // Escape and the close button shut the dialog without sourceModal.close.
+  on(sourceDialog, 'close', () => dropOverlay('source'));
   let sourceRequest = null;
   function openSourceDialog(block) {
     if (!sourceDialog) return;
@@ -2944,7 +3026,7 @@
       clearTimeout(slow);
       sourceHint?.removeAttribute('aria-busy');
       const only = data.matches.length === 1 && data.matches[0].coverage >= 0.5 ? data.matches[0] : null;
-      if (only && !opened) { showInTranscript(only, origin); return; }
+      if (only && !opened) { showInTranscript(only, origin, { passage: text }); return; }
       openList();
       renderSourceMatches(data, text, origin);
     }, error => {
@@ -2990,7 +3072,7 @@
     const host = resultsHost();
     host.setAttribute('aria-busy', 'false');
     if (!data.matches.length) {
-      host.replaceChildren(statusLine(sourceStrings.none, [{ label: sourceStrings.search, handler: () => { sourceModal.close(); openFindFor(text); } }]));
+      host.replaceChildren(statusLine(sourceStrings.none, [{ label: sourceStrings.search, handler: () => sourceModal.close(() => openFindFor(text)) }]));
       return;
     }
     const list = document.createElement('ol');
@@ -3068,19 +3150,15 @@
     play.innerHTML = '<svg class="i" aria-hidden="true"><use href="#i-play"></use></svg>';
     play.append(document.createTextNode(sourceStrings.play));
     play.setAttribute('aria-label', `${sourceStrings.play} ${stamp(match.start)}`);
-    play.addEventListener('click', () => {
-      sourceModal.close();
+    play.addEventListener('click', () => sourceModal.close(() => {
       seekTo(match.start, { play: true, follow: false });
       toast(sourceStrings.playing_from.replace('{time}', stamp(match.start)));
-    }, { signal });
+    }), { signal });
     const show = document.createElement('button');
     show.type = 'button'; show.className = position === 0 ? 'btn' : 'btn sec';
     show.textContent = sourceStrings.show;
     show.setAttribute('aria-label', `${sourceStrings.show} ${stamp(match.start)}`);
-    show.addEventListener('click', () => {
-      sourceModal.close();
-      setTimeout(() => showInTranscript(match, origin), 0);
-    }, { signal });
+    show.addEventListener('click', () => sourceModal.close(() => setTimeout(() => showInTranscript(match, origin), 0)), { signal });
     if (player) actions.append(play);
     actions.append(show);
     item.append(head, excerpt, actions);
@@ -3096,7 +3174,27 @@
     input.dispatchEvent(new Event('input', { bubbles: true }));
     requestAnimationFrame(() => { input.focus({ preventScroll: true }); input.select(); });
   }
-  async function showInTranscript(match, origin) {
+  // Only one passage was close enough to open directly. Say, beside it, that
+  // it was found by wording (notes keep no citations), with a way to search.
+  function captionSourceTarget(seg, passage) {
+    const caption = document.createElement('p');
+    caption.className = 'ws-source-caption';
+    const text = document.createElement('span');
+    text.id = 'ws-source-caption-text';
+    text.textContent = tr('Closest passage by wording. Notes keep no citations, so listen to confirm.');
+    const search = document.createElement('button');
+    search.type = 'button'; search.className = 'ws-source-caption-search';
+    search.textContent = sourceStrings.search;
+    search.addEventListener('click', () => openFindFor(passage), { signal });
+    caption.append(text, ' ', search);
+    ($('.txt', seg) || seg).append(caption);
+    seg.setAttribute('aria-describedby', text.id);
+  }
+  function clearSourceTarget() {
+    $$('.seg.ws-source-target').forEach(item => { item.classList.remove('ws-source-target'); item.removeAttribute('aria-describedby'); });
+    $$('.ws-source-caption').forEach(item => item.remove());
+  }
+  async function showInTranscript(match, origin, { passage = '' } = {}) {
     const tab = document.getElementById('recording-tab-transcript');
     if (!tab || !transcript) return;
     tab.click();
@@ -3116,8 +3214,9 @@
       announceStatus(sourceStrings.playing_from.replace('{time}', stamp(match.start)));
     }
     updateFollowPill();
-    $$('.seg.ws-source-target').forEach(item => item.classList.remove('ws-source-target'));
+    clearSourceTarget();
     seg.classList.add('ws-source-target');
+    if (passage) captionSourceTarget(seg, passage);
     const top = seg.getBoundingClientRect().top - readingTop();
     const room = (window.visualViewport?.height || window.innerHeight) - readingTop();
     scrollBy(top - Math.max(16, Math.min(room * 0.25, 120)));
@@ -3174,42 +3273,23 @@
     $('[data-return-name]', returnButton).textContent = !origin?.ask && origin?.name ? `「${origin.name}」` : '';
     returnButton.title = origin?.ask ? `${tr('Back to Ask')} (Esc)` : origin?.name ? `${sourceStrings.back_to}「${origin.name}」 (Esc)` : '';
   }
-  // Back in a note the transcript has outgrown: the where-you-are row says so
-  // with the next step (regenerate), so nothing covers the passage returned to.
+  // Back in a note the transcript has outgrown: its out-of-date strip stays
+  // pinned under the header (the same place as on the mind map), so the
+  // passage returned to is in view below it and nothing covers the text.
   function showStaleReturnBar(panel) {
-    if (!focusRow || !panel?.querySelector('[data-note-stale]:not([hidden])')) return;
-    let item = $('.ws-focus-stale', focusRow);
-    if (!item) {
-      item = document.createElement('div');
-      item.className = 'ws-focus-item ws-focus-stale';
-      item.dataset.focusFor = 'notes';
-      const icon = document.createElement('span');
-      icon.className = 'ws-focus-stale-icon'; icon.setAttribute('aria-hidden', 'true');
-      icon.innerHTML = '<svg class="i"><use href="#i-alert-circle"></use></svg>';
-      const text = document.createElement('span');
-      text.className = 'ws-focus-text';
-      text.textContent = tr('This note doesn’t include the transcript changes yet.');
-      const regenerate = document.createElement('button');
-      regenerate.type = 'button'; regenerate.className = 'btn sec ws-focus-action';
-      regenerate.textContent = tr('Regenerate');
-      regenerate.setAttribute('aria-label', tr('Regenerate notes…'));
-      regenerate.addEventListener('click', () => document.querySelector('[data-open-note-dialog]')?.click(), { signal });
-      const close = document.createElement('button');
-      close.type = 'button'; close.className = 'icon-btn ws-focus-close';
-      close.setAttribute('aria-label', tr('Dismiss'));
-      close.innerHTML = '<svg class="i" aria-hidden="true"><use href="#i-x"></use></svg>';
-      close.addEventListener('click', () => {
-        item.hidden = true;
-        panel.querySelector('.md')?.focus({ preventScroll: true });
-      }, { signal });
-      item.append(icon, text, regenerate, close);
-      focusRow.prepend(item);
-    }
-    item.dataset.notePanel = panel.dataset.notePanel || '';
-    item.hidden = false;
-    syncFocusRow();
+    const strip = panel?.querySelector('[data-note-stale]:not([hidden])');
+    if (!strip) return;
     announceStatus(tr('This note doesn’t include the transcript changes yet.'));
   }
+  // The strip can stop following the reader; it stays at the top of the note.
+  on(document, 'click', event => {
+    const unpin = event.target.closest?.('[data-stale-unpin]');
+    if (!unpin) return;
+    const strip = unpin.closest('[data-note-stale]');
+    strip?.classList.add('is-unpinned');
+    unpin.hidden = true;
+    strip?.closest('.note-panel')?.querySelector('.md')?.focus({ preventScroll: true });
+  });
   const returnToNote = fromKeyboard => {
     const origin = returnTarget;
     if (!origin) return;
@@ -3229,7 +3309,9 @@
         // The passage returns to the place it was left; if the grown player
         // would cover it, it moves up just enough (never under the header).
         showStaleReturnBar(origin.block.closest('.note-panel'));
-        scrollBlockTo(origin.block, origin.offset);
+        // (Measured before the note had its out-of-date strip: the passage
+        // keeps its place unless the strip would cover it.)
+        scrollBy(origin.block.getBoundingClientRect().top - Math.max(readingTop({ pinned: false }) + origin.offset, readingTop() + 4));
         const box = origin.block.getBoundingClientRect(), floor = visibleBottom() - 8;
         if (box.bottom > floor) scrollBy(Math.min(box.bottom - floor, Math.max(0, box.top - readingTop() - 8)));
         flashNoteBlock(origin.block);
@@ -3256,6 +3338,15 @@
     });
   };
   on(returnButton, 'click', () => returnToNote(returnButton.matches(':focus-visible')));
+  // The browser's Back from the transcript to that note lands like the
+  // button: the passage left is in place and marked. (Runs before the view
+  // change forgets the way back.)
+  on(workspaceShell, 'lp:recording-tab-history', () => {
+    const origin = returnTarget;
+    if (afterOverlayBack || !origin || origin.ask || !currentView.startsWith('transcript')) return;
+    if (workspaceShell.dataset.activePanel !== 'notes' || !origin.block?.isConnected || origin.block.closest('[data-note-panel]')?.hidden) return;
+    requestAnimationFrame(() => { setReturnTarget(origin); returnToNote(false); });
+  });
   on(document, 'click', event => {
     if (leavingAskForCitation || !event.target.closest?.('#close-ask-dock')) return;
     const place = askNotePlace || (returnTarget?.ask ? returnTarget.note : null);

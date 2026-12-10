@@ -1645,6 +1645,10 @@ def test_edit_keeps_stale_notes_readable_and_marks_regeneration_pending(monkeypa
     page = c.get("/file/r1").text
     assert "STALE NOTE" in page
     assert "data-note-stale" in page
+    # One out-of-date strip, pinned with its next step, saying the current
+    # version is kept when notes are regenerated.
+    assert "data-stale-unpin" in page
+    assert "this one stays in version history" in page
     # Reading an explicitly stale artifact must not publish it as current evidence.
     assert "STALE NOTE" not in render_markdown("r1")
     assert "STALE MAP" not in render_markdown("r1")

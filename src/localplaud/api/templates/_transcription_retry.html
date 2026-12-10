@@ -71,6 +71,11 @@
     <button id="retry-resume" type="submit" class="btn sec" aria-describedby="transcription-resume-selection">{{ t('Resume accepted retry') if retry.resume_speech else t('Resume remaining stages') }}</button>
   </form>
   {% endif %}
+  {# A model that ran out of memory or is missing: choosing another model is
+     the first step offered, before retrying with the same one. #}
+  {% set model_reason = failure_reason(retry.error, retry.pipeline_error) or '' %}
+  {% set change_model = 'Settings → Speech' in model_reason %}
+  {% set out_of_memory = 'out of memory' in model_reason %}
   {% if retry.token %}
   <form class="transcription-retry-form" method="post" action="/file/{{ file_id }}/transcription-retry" data-retry-form>
     <input type="hidden" name="selection" value="{{ retry.token }}">
@@ -79,8 +84,10 @@
       {% if retry.fallbacks %}<p class="sub">{{ t('Configured fallbacks') }} · {% for fallback in retry.fallbacks %}{{ [fallback.provider_type or fallback.connection, fallback.model] | select | join(' · ') }}{{ ', ' if not loop.last }}{% endfor %}</p>{% endif %}
       {% if retry.selection.data_egress or retry.fallbacks | selectattr('data_egress') | list %}<p class="sub">{{ t('This profile can send audio outside this host during transcription.') }}</p>{% endif %}
       <p class="sub">{{ t('Runs speech recognition again, then resumes dependent processing. Saved corrections are kept.') }}</p>
+      {% if out_of_memory %}<p class="sub">{{ t('This retry uses the same model. To use a smaller one, choose it in Speech & AI providers first, then retry.') }}</p>{% endif %}
     </div>
-    <button id="retry-start" type="submit" class="btn" aria-describedby="transcription-retry-selection">{{ t('Start new transcription retry') if retry.intent_id else t('Retry transcription') }}</button>
+    {% if change_model %}<a id="retry-choose-model" class="btn" href="/settings#group-processing">{{ t('Choose a smaller speech model') if out_of_memory else t('Choose another speech model') }}</a>{% endif %}
+    <button id="retry-start" type="submit" class="{{ 'btn sec' if change_model else 'btn' }}" aria-describedby="transcription-retry-selection">{{ t('Start new transcription retry') if retry.intent_id else t('Retry transcription') }}</button>
   </form>
   {% endif %}
   {% endif %}

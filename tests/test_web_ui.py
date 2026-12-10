@@ -823,7 +823,8 @@ def test_processing_recording_shows_friendly_progress(monkeypatch, tmp_path):
     state_label = re.search(r'<span\b[^>]*\bid="recording-state-label"[^>]*>([^<]*)</span>', r.text)
     assert state_label is not None
     assert 'aria-live="polite"' in state_label[0]
-    assert state_label[1] == "Generating…"
+    # The chip reads as a word; a pulsing dot (CSS) stands in for "…".
+    assert state_label[1] == "Generating"
     # The poller reuses the existing read-only status endpoint with cleanup.
     assert "/api/imports/plaud/files/r7/audio/status" in r_assets
     assert "if(statusTimer)clearTimeout(statusTimer)" in r_assets

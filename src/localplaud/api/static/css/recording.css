@@ -162,7 +162,9 @@ body:has(#persistent-player.ws-player) .toast-region { bottom: calc(var(--ws-pla
 }
 .recording-shell .seg:hover { background: var(--c-hover, #F7F7F7); }
 .recording-shell .seg .seg-text { color: var(--c-text-body, #3D3D3D); }
-.recording-shell .seg.active { background: color-mix(in srgb, var(--c, var(--fg)) 5%, transparent); box-shadow: inset 2px 0 0 var(--c, var(--fg)); }
+/* Playing is neutral (grey tint, dark edge): speaker colours stay on the dot,
+   blue marks a found or cited passage, green a saved correction. */
+.recording-shell .seg.active { background: color-mix(in srgb, var(--fg) 5%, transparent); box-shadow: inset 3px 0 0 color-mix(in srgb, var(--fg) 70%, transparent); }
 .recording-shell .seg.active .seg-text { color: var(--c-text, #000); }
 .recording-shell .seg.saving { opacity: .7; }
 .recording-shell .seg.saved { box-shadow: inset 3px 0 0 var(--ok); }
@@ -192,7 +194,7 @@ body:has(#persistent-player.ws-player) .toast-region { bottom: calc(var(--ws-pla
 .recording-shell .seg .ts:focus-visible { color: var(--blue); background: var(--blue-soft); outline: 2px solid var(--blue); outline-offset: 1px; }
 .recording-shell .seg-text { margin: 4px 0 0 4px; font-size: 15px; line-height: 1.65; }
 .recording-shell .seg .w { border-radius: 2px; }
-.recording-shell .seg .w.on { text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--c, var(--fg)) 70%, transparent); text-decoration-thickness: 2px; text-underline-offset: 4px; }
+.recording-shell .seg .w.on { text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--fg) 70%, transparent); text-decoration-thickness: 2px; text-underline-offset: 4px; }
 .recording-shell .seg.active .seg-text { color: var(--fg); }
 .recording-shell .segedit { margin-top: 6px; }
 .recording-shell .segedit textarea { width: 100%; min-height: 64px; font: inherit; font-size: 15px; line-height: 1.7; resize: vertical; }
@@ -934,6 +936,9 @@ fieldset.ws-speech-field > label { display: flex; align-items: center; flex-wrap
 @keyframes ws-source-fade { 0%, 55% { opacity: 1; } 100% { opacity: 0; } }
 .recording-shell .seg.ws-source-target { background: color-mix(in srgb, var(--c-accent, #2f6fed) 9%, transparent); box-shadow: inset 3px 0 0 var(--c-accent, #2f6fed); }
 .recording-shell .seg.ws-source-target:focus { outline: none; }
+.recording-shell .ws-source-caption { margin: 6px 0 0; font-size: 13px; line-height: 1.5; color: var(--c-text-body); }
+.recording-shell .ws-source-caption-search { border: 0; background: none; padding: 2px 0; min-height: 24px; font: inherit; color: var(--c-primary, var(--fg)); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.recording-shell .seg.editing .ws-source-caption { display: none; }
 .recording-shell .seg.ws-source-target:focus-visible { outline: 3px solid var(--c-focus, var(--blue-br)); outline-offset: 2px; }
 .ws-return-note {
   display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: min(100%, 360px); min-height: 32px; padding: 0 12px 0 8px;
@@ -1666,3 +1671,55 @@ body:has(.recording-shell .seg.editing) .ws-follow-pill { display: none !importa
 /* The toolbar sticks a few pixels under the tab row; its own background
    reaches up to meet the row, so scrolled text never shows between them. */
 @media (min-width: 821px) { .recording-shell .transcript-toolbar { box-shadow: 0 -6px 0 0 var(--c-bg, var(--panel)); } }
+/* A stale note's strip stays pinned under the header while the note is read
+   (the mind map's sits in the same place, above its map), so the notice and
+   its next step are in one place wherever the reader returns to. Opaque, so
+   the text scrolling under it never shows through. */
+.recording-shell [data-note-stale].ws-stale-strip { margin: 0 0 12px; padding: 6px 4px 6px 10px; }
+.recording-shell [data-note-stale]:not(.is-unpinned) { position: sticky; top: var(--ws-stick, 0px); z-index: 11; box-shadow: 0 6px 10px -8px rgb(0 0 0 / 25%); }
+.recording-shell .ws-stale-strip.ws-status { background: linear-gradient(var(--ws-tier-soft), var(--ws-tier-soft)), var(--c-bg, var(--panel)) !important; }
+.recording-shell .ws-stale-strip-sub { display: block; font-weight: 400; font-size: 12.5px; color: var(--c-text-body); }
+.recording-shell .ws-stale-strip-unpin { flex: none; width: 36px; height: 36px; }
+@media (pointer: coarse) { .recording-shell .ws-stale-strip-unpin { width: 44px; height: 44px; } }
+@media (max-width: 820px) { .recording-shell [data-note-stale].ws-stale-strip { font-size: 13.5px; } }
+/* 150–200 % text on a phone (≤340 px): a compact player (a slim seek strip
+   over one row of controls, no skip buttons) and one row above it, so the
+   text keeps most of the screen. What just happened shrinks to its icon and
+   action beside the way back (its words are still announced and kept as a
+   title). */
+@media (max-width: 340px) {
+  .recording-shell { --ws-player-h: 76px; }
+  #persistent-player.ws-player > .ws-player-row {
+    grid-template-columns: auto minmax(0, 1fr) auto auto !important;
+    grid-template-areas: "wave wave wave wave" "transport current speed help"; gap: 2px 8px;
+  }
+  .ws-player .player-skip { display: none; }
+  .ws-player .player-waveform { height: 22px; }
+  .ws-player .ws-time { font-size: 11px; line-height: 1.2; }
+  #ws-focus:has(.ws-return-note:not([hidden])) { flex-wrap: nowrap; }
+  #ws-focus:has(.ws-return-note:not([hidden])) .ws-focus-notice { flex: 0 1 auto; }
+  #ws-focus:has(.ws-return-note:not([hidden])) .ws-focus-notice-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  #ws-focus:has(.ws-return-note:not([hidden])) .ws-focus-close { display: none; }
+  .recording-shell .ws-stale-strip-sub { display: none; }
+  .recording-shell [data-note-stale].ws-stale-strip { font-size: 13px; padding: 2px 2px 2px 8px; gap: 6px; }
+}
+/* Touch: an inline citation's target is 44 px (the chip drawn inside it stays
+   28 px, and negative margins keep the line spacing of the answer). */
+@media (pointer: coarse) {
+  .ask-cite-ref { position: relative; isolation: isolate; min-width: 44px; height: 44px; margin: -8px -4px; padding: 0 12px; border-color: transparent; background: none; vertical-align: middle; }
+  .ask-cite-ref::before { content: ""; position: absolute; inset: 8px; z-index: -1; border: 1px solid var(--c-accent-border); border-radius: 14px; background: var(--c-accent-soft); }
+  .ask-cite-ref::after { content: none; }
+  .ask-cite-ref:hover { background: none; }
+  .ask-cite-ref:hover::before { background: var(--c-accent); }
+}
+/* The speaker sheet names what its field is for (who said this paragraph,
+   or the speaker's new name), right under the choice of scope. */
+.ws-sheet-field-label { margin-bottom: -6px; font-size: 13px; font-weight: 600; color: var(--c-text); }
+/* The note outline rail is labelled, so the dashes read as sections. */
+.ws-toc-caption { font-size: 11px; line-height: 1.2; color: var(--c-text-body); text-align: center; width: 36px; justify-self: end; }
+.ws-toc.collapsed .ws-toc-caption { display: none; }
+/* A working status chip carries a small pulsing dot instead of "…". */
+.recording-shell .st[data-tier="working"]::before { content: ""; flex: none; width: 6px; height: 6px; margin-right: 5px; border-radius: 50%; background: currentColor; animation: ws-chip-pulse 1.4s ease-in-out infinite; }
+@keyframes ws-chip-pulse { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .recording-shell .st[data-tier="working"]::before { animation: none; } }
+.ws-speaker-sheet .ws-sheet-section[hidden], .ws-speaker-sheet .ws-hint[hidden] { display: none; }
