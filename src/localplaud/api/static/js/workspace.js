@@ -791,11 +791,12 @@
     area.setSelectionRange(area.value.length, area.value.length);
     // Keep the whole editor, Save and Cancel included, clear of the sticky
     // toolbar above and the player below (zoomed and short windows).
-    // The paragraph's own header (time, speaker) stays in view too.
+    // Save and Cancel win over the paragraph's header when both cannot fit
+    // (200 % zoom): the header may slide under the toolbar, Save never hides.
     requestAnimationFrame(() => {
-      const box = form.getBoundingClientRect(), head = seg.getBoundingClientRect();
+      const box = form.getBoundingClientRect(), head = seg.getBoundingClientRect(), area = form.querySelector('textarea').getBoundingClientRect();
       const limit = visibleBottom() - 12, top = readingTop() + 8;
-      if (box.bottom > limit) scrollBy(Math.min(box.bottom - limit, head.top - top));
+      if (box.bottom > limit) scrollBy(Math.min(box.bottom - limit, Math.max(head.top - top, area.top - top)));
       else if (head.top < top) scrollBy(head.top - top);
     });
   }
@@ -899,7 +900,7 @@
         chip = document.createElement('button');
         chip.type = 'button'; chip.className = 'who'; chip.dataset.speakerMenu = '';
         chip.setAttribute('aria-haspopup', 'dialog');
-        chip.innerHTML = '<span class="dot"></span><span class="who-name"></span>';
+        chip.innerHTML = `<span class="dot"></span><span class="visually-hidden">${tr('Speaker')}: </span><span class="who-name"></span>`;
         meta.prepend(chip);
       }
       chip?.classList.remove('who-none');
@@ -1022,7 +1023,7 @@
             toast(error.message || tr('Could not save'), { error: true });
           }
         };
-        toast(tr('Correction saved. The original transcript is kept.'), { action: { label: tr('Undo'), onClick: undo }, short: tr('Correction saved') });
+        toast(tr('Correction saved. The original transcript is kept.'), { action: { label: tr('Undo'), onClick: undo }, short: tr('Saved · original kept') });
         // Local notes were generated from the previous revision: say so now,
         // not only after the next page load.
         $$('[data-note-panel^="sum-"]').forEach(panel => {
@@ -1052,7 +1053,14 @@
           regenerate.textContent = tr('Regenerate');
           regenerate.setAttribute('aria-label', tr('Regenerate notes and mind map…'));
           regenerate.addEventListener('click', () => $('[data-open-note-dialog]')?.click());
-          notice.append(icon, text, regenerate);
+          // Its × matches the note's: the notice steps aside (the map's
+          // header still says "Out of date").
+          const hide = document.createElement('button');
+          hide.type = 'button'; hide.className = 'icon-btn ws-stale-strip-unpin';
+          hide.setAttribute('aria-label', tr('Hide this notice')); hide.title = tr('Hide this notice');
+          hide.innerHTML = '<svg class="i" aria-hidden="true"><use href="#i-x"></use></svg>';
+          hide.addEventListener('click', () => { notice.hidden = true; document.getElementById('mindmap-viewport')?.focus({ preventScroll: true }); });
+          notice.append(icon, text, regenerate, hide);
           mapPanel.prepend(notice);
         }
       }
@@ -1638,9 +1646,10 @@
     });
     const toggleAll = document.getElementById('mm-toggle-all');
     on(toggleAll, 'click', () => {
-      const collapse = toggleAll.getAttribute('aria-pressed') !== 'true';
+      // The button names what it will do next (no pressed state to misread).
+      const collapse = toggleAll.dataset.next === 'collapse';
       $$('.mm-node', tree).forEach(node => { if (!node.classList.contains('mm-root') && node.querySelector('.mm-children')) setCollapsed(node, collapse); });
-      toggleAll.setAttribute('aria-pressed', String(collapse));
+      toggleAll.dataset.next = collapse ? 'expand' : 'collapse';
       toggleAll.textContent = tr(collapse ? 'Expand all' : 'Collapse all');
     });
     const setZoom = value => {
@@ -1777,6 +1786,9 @@
     // An open conversation is read first; the empty state starts typing.
     requestAnimationFrame(() => {
       if (askThreadOpen()) { const answer = document.getElementById('file-answer'); answer.tabIndex = -1; answer.focus({ preventScroll: true }); }
+      // Touch: the on-screen keyboard would cover the suggested questions, so
+      // focus lands on the panel's title and typing starts with a tap.
+      else if (window.matchMedia('(pointer: coarse)').matches) { const title = $('.ask-dock-title'); if (title) { title.tabIndex = -1; title.focus({ preventScroll: true }); } }
       else document.getElementById('ask-q')?.focus();
     });
   });
@@ -2725,6 +2737,9 @@
     const top = start.getBoundingClientRect().top - readingTop();
     // The mind map opens at its very top: when only the short recording
     // header sits above it, show that whole page head rather than a sliver.
+    // Phones: the map starts right under the tabs (the title is already in
+    // the header bar), so the map, not the page head, fills the screen.
+    if (key === 'mindmap' && phone.matches) { scrollBy(top - 4); return; }
     if (key === 'mindmap' && top < 0 && scroller().scrollTop + top < window.innerHeight / 2) { scrollBy(-scroller().scrollTop); return; }
     if (top < 0) scrollBy(top - 8);
   };
@@ -3187,7 +3202,9 @@
     search.textContent = sourceStrings.search;
     search.addEventListener('click', () => openFindFor(passage), { signal });
     caption.append(text, ' ', search);
-    ($('.txt', seg) || seg).append(caption);
+    // At the top of the card, so it is read before the passage and nothing
+    // docked at the bottom of the screen covers it.
+    seg.prepend(caption);
     seg.setAttribute('aria-describedby', text.id);
   }
   function clearSourceTarget() {
@@ -3220,6 +3237,8 @@
     const top = seg.getBoundingClientRect().top - readingTop();
     const room = (window.visualViewport?.height || window.innerHeight) - readingTop();
     scrollBy(top - Math.max(16, Math.min(room * 0.25, 120)));
+    const box = seg.getBoundingClientRect(), floor = visibleBottom() - 8;
+    if (box.bottom > floor) scrollBy(Math.min(box.bottom - floor, Math.max(0, box.top - readingTop() - 8)));
     seg.tabIndex = -1;
     seg.focus({ preventScroll: true });
     recordPosition();
@@ -3290,7 +3309,9 @@
     unpin.hidden = true;
     strip?.closest('.note-panel')?.querySelector('.md')?.focus({ preventScroll: true });
   });
-  const returnToNote = fromKeyboard => {
+  // `quiet`: put the reader back where they were reading (closing Ask)
+  // without marking a passage they never chose.
+  const returnToNote = (fromKeyboard, { quiet = false } = {}) => {
     const origin = returnTarget;
     if (!origin) return;
     // Notices about the transcript stay with the transcript.
@@ -3314,13 +3335,16 @@
         scrollBy(origin.block.getBoundingClientRect().top - Math.max(readingTop({ pinned: false }) + origin.offset, readingTop() + 4));
         const box = origin.block.getBoundingClientRect(), floor = visibleBottom() - 8;
         if (box.bottom > floor) scrollBy(Math.min(box.bottom - floor, Math.max(0, box.top - readingTop() - 8)));
-        flashNoteBlock(origin.block);
+        if (!quiet) flashNoteBlock(origin.block);
         recordPosition();
         // Keyboard users land beside the passage they left; touch and mouse
         // users just see it highlighted.
         // The note itself takes focus with that passage current, so the
         // arrow keys carry on reading from there.
-        if (fromKeyboard) {
+        if (fromKeyboard && quiet) {
+          const body = origin.block.closest('.md');
+          if (body?.tabIndex === 0) { body.focus({ preventScroll: true }); return; }
+        } else if (fromKeyboard) {
           placeSourceHint(origin.block);
           markRead(origin.block);
           const body = origin.block.closest('.md');
@@ -3352,7 +3376,7 @@
     const place = askNotePlace || (returnTarget?.ask ? returnTarget.note : null);
     askNotePlace = null;
     if (!phone.matches || !place?.block?.isConnected) return;
-    requestAnimationFrame(() => { setReturnTarget(place); returnToNote(event.detail === 0); });
+    requestAnimationFrame(() => { setReturnTarget(place); returnToNote(event.detail === 0, { quiet: true }); });
   });
   // Escape from anywhere in the transcript (outside an editor or dialog)
   // goes back to the note passage, however deep the reader went.

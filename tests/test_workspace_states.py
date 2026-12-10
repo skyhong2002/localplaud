@@ -130,6 +130,7 @@ def test_stopped_run_header_and_card_use_the_same_word(monkeypatch, tmp_path):
                                     "file_needs_attention": True}, "attention", "partial", "Transcription interrupted"),
         ({"status": "partial"}, None, "attention", "partial", "partial"),
         ({"status": "done"}, None, "done", "done", "done"),
+        ({"status": "metadata_only"}, None, "idle", "metadata_only", "metadata_only"),
     ],
 )
 def test_status_view_gives_one_tier_and_word_per_state(f, retry, tier, state, label):
@@ -297,7 +298,8 @@ def test_out_of_memory_offers_a_smaller_model_before_the_same_retry():
     assert 'id="retry-choose-model" class="btn" href="/settings#group-processing"' in html
     assert "Choose a smaller speech model" in html
     assert 'id="retry-start" type="submit" class="btn sec"' in html
-    assert "This retry uses the same model." in html
+    assert "Retry with the same model" in html
+    assert "This retry uses the same model." not in html
 
     retry.update(error="connection refused", pipeline_error="worker unreachable")
     html = templates.get_template("_transcription_retry.html").render(retry=retry, file_id="f1", return_to_param="", t=translator("en"))

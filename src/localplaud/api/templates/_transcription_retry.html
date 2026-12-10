@@ -83,11 +83,11 @@
       <p><strong>{{ t('Retry with') }}</strong> {{ [retry.selection.provider_type or retry.selection.connection, retry.selection.model] | select | join(' · ') }}</p>
       {% if retry.fallbacks %}<p class="sub">{{ t('Configured fallbacks') }} · {% for fallback in retry.fallbacks %}{{ [fallback.provider_type or fallback.connection, fallback.model] | select | join(' · ') }}{{ ', ' if not loop.last }}{% endfor %}</p>{% endif %}
       {% if retry.selection.data_egress or retry.fallbacks | selectattr('data_egress') | list %}<p class="sub">{{ t('This profile can send audio outside this host during transcription.') }}</p>{% endif %}
-      <p class="sub">{{ t('Runs speech recognition again, then resumes dependent processing. Saved corrections are kept.') }}</p>
-      {% if out_of_memory %}<p class="sub">{{ t('This retry uses the same model. To use a smaller one, choose it in Speech & AI providers first, then retry.') }}</p>{% endif %}
+      {% if not change_model %}<p class="sub">{{ t('Runs speech recognition again, then resumes dependent processing. Saved corrections are kept.') }}</p>{% endif %}
     </div>
+    {# Two plain choices: pick another model in Settings, or retry as is. #}
     {% if change_model %}<a id="retry-choose-model" class="btn" href="/settings#group-processing">{{ t('Choose a smaller speech model') if out_of_memory else t('Choose another speech model') }}</a>{% endif %}
-    <button id="retry-start" type="submit" class="{{ 'btn sec' if change_model else 'btn' }}" aria-describedby="transcription-retry-selection">{{ t('Start new transcription retry') if retry.intent_id else t('Retry transcription') }}</button>
+    <button id="retry-start" type="submit" class="{{ 'btn sec' if change_model else 'btn' }}" aria-describedby="transcription-retry-selection">{{ t('Retry with the same model') if change_model else (t('Start new transcription retry') if retry.intent_id else t('Retry transcription')) }}</button>
   </form>
   {% endif %}
   {% endif %}

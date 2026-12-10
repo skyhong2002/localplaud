@@ -936,7 +936,7 @@ fieldset.ws-speech-field > label { display: flex; align-items: center; flex-wrap
 @keyframes ws-source-fade { 0%, 55% { opacity: 1; } 100% { opacity: 0; } }
 .recording-shell .seg.ws-source-target { background: color-mix(in srgb, var(--c-accent, #2f6fed) 9%, transparent); box-shadow: inset 3px 0 0 var(--c-accent, #2f6fed); }
 .recording-shell .seg.ws-source-target:focus { outline: none; }
-.recording-shell .ws-source-caption { margin: 6px 0 0; font-size: 13px; line-height: 1.5; color: var(--c-text-body); }
+.recording-shell .ws-source-caption { margin: 0 0 8px; font-size: 14px; line-height: 1.5; color: var(--c-text); }
 .recording-shell .ws-source-caption-search { border: 0; background: none; padding: 2px 0; min-height: 24px; font: inherit; color: var(--c-primary, var(--fg)); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 .recording-shell .seg.editing .ws-source-caption { display: none; }
 .recording-shell .seg.ws-source-target:focus-visible { outline: 3px solid var(--c-focus, var(--blue-br)); outline-offset: 2px; }
@@ -1698,7 +1698,8 @@ body:has(.recording-shell .seg.editing) .ws-follow-pill { display: none !importa
   .ws-player .ws-time { font-size: 11px; line-height: 1.2; }
   #ws-focus:has(.ws-return-note:not([hidden])) { flex-wrap: nowrap; }
   #ws-focus:has(.ws-return-note:not([hidden])) .ws-focus-notice { flex: 0 1 auto; }
-  #ws-focus:has(.ws-return-note:not([hidden])) .ws-focus-notice-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  #ws-focus:has(.ws-return-note:not([hidden])) .ws-focus-notice { flex: 1 1 auto; min-width: 0; }
+  #ws-focus:has(.ws-return-note:not([hidden])) .ws-focus-notice-text { min-width: 3em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #ws-focus:has(.ws-return-note:not([hidden])) .ws-focus-close { display: none; }
   .recording-shell .ws-stale-strip-sub { display: none; }
   .recording-shell [data-note-stale].ws-stale-strip { font-size: 13px; padding: 2px 2px 2px 8px; gap: 6px; }
@@ -1723,3 +1724,18 @@ body:has(.recording-shell .seg.editing) .ws-follow-pill { display: none !importa
 @keyframes ws-chip-pulse { 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) { .recording-shell .st[data-tier="working"]::before { animation: none; } }
 .ws-speaker-sheet .ws-sheet-section[hidden], .ws-speaker-sheet .ws-hint[hidden] { display: none; }
+/* The paragraph editor fits a short window: the speaker choice sits on one
+   line with its label, the way-back row steps aside while a paragraph is
+   being corrected (it returns on Save or Cancel), and the keyboard keys are
+   named beside Save for mouse and keyboard users. */
+.recording-shell .segedit-speaker-row { grid-auto-flow: column; justify-content: start; align-items: center; gap: 10px; }
+.recording-shell:has(.seg.editing) #ws-focus { display: none !important; }
+.recording-shell .segedit .actions { flex-wrap: wrap; align-items: center; }
+.recording-shell .segedit-keys { font-size: 12.5px; color: var(--c-text-2); }
+@media (pointer: coarse) { .recording-shell .segedit-keys { display: none; } }
+/* Ask: once there is an answer, the quick-action note steps aside, and each
+   source carries the number its inline marker shows. */
+.recording-shell .ask-dock:has(#file-answer .ask-thread) .ask-skills-note { display: none; }
+.ask-cite-num { flex: none; display: inline-grid; place-items: center; min-width: 20px; height: 20px; margin-right: 6px; padding: 0 5px; border: 1px solid var(--c-accent-border, #BFD3FB); border-radius: 10px; background: var(--c-accent-soft, #EEF3FF); color: var(--c-accent, #2f6fed); font-size: 12px; font-weight: 700; line-height: 1; }
+/* Waiting on the user (metadata only, audio not imported): neutral. */
+.recording-shell .st[data-tier="idle"] { color: var(--c-text); background: var(--c-subtle, #EBEBEB); }

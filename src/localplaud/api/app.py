@@ -575,7 +575,8 @@ def _failure_reason(*errors) -> str:
 
 
 _STATUS_TIER = {
-    "done": "done", "metadata_only": "done",
+    # Metadata only is neither finished nor in trouble: a neutral chip.
+    "done": "done", "metadata_only": "idle",
     "error": "failed", "failed": "failed",
     "processing": "working", "downloading": "working", "discovered": "working",
 }

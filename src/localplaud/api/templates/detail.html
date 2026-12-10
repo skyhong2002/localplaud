@@ -111,7 +111,7 @@
     </div>
     {% if not f.is_trash and f.has_local_transcript %}<div class="ws-tab-add"><button type="button" class="note-tab note-add-tab" data-open-note-generation aria-label="{{ t('Generate AI note') }}" title="{{ t('Generate AI note') }}">{{ icon('plus', 'xs') }}</button></div>{% endif %}
     </div>
-    <div id="reprocess-msg" class="sub" aria-live="polite" style="margin:6px 0; font-size:13px">{% if f.audio_on_demand %}{{ t('Processing is complete. Audio is stored in Plaud and downloads automatically when played, exported, or reprocessed.') }}{% elif not f.has_audio and f.origin == 'plaud' %}{{ t('Metadata and available Plaud artifacts are local. Import audio only when you are ready to process or play this recording.') }}{% endif %}</div>
+    <div id="reprocess-msg" class="sub" aria-live="polite" style="margin:6px 0; font-size:13px">{% if f.audio_on_demand %}{{ t('Processing is complete. Audio is stored in Plaud and downloads automatically when played, exported, or reprocessed.') }}{% elif not f.has_audio and f.origin == 'plaud' %}{{ t('The audio is not downloaded yet. Import it when you want to play or process this recording; its details are already here.') }}{% endif %}</div>
     <div class="recording-workspace-layout">
       <main class="recording-workspace-main">
     {# Recovery for this recording sits in the reading column, so Ask keeps
@@ -309,7 +309,7 @@
         <span class="ws-progress-icons">{{ icon('rotate-cw', none, cls='generate-progress-icon') }}{{ icon('alert-circle', none, cls='generate-stalled-icon') }}</span>
         <div><strong id="generation-progress-title" data-stalled-title="{{ t('Note generation may have stopped') }}">{{ t('Note generation may have stopped') if notes_stalled else t('Generating notes…') }}</strong><div class="sub" id="generation-progress-note"{% if notes_stalled %} hidden{% endif %}>{{ t('This page updates automatically when results are ready.') }}</div>{% if f.notes_state.started_ms %}<div class="sub ws-elapsed" data-elapsed-since="{{ f.notes_state.started_ms }}" data-elapsed-warn="{{ f.notes_warn_minutes }}"></div>
           {% with stalled = notes_stalled, retry_notes = f.has_local_transcript and not f.is_trash %}{% include "_stalled_notice.html" %}{% endwith %}{% endif %}
-          {% if f.transcript and not notes_stalled %}<button type="button" class="btn sec ws-status-next" data-show-transcript>{{ icon('list-collapse') }}{{ t('Read the transcript meanwhile') }}</button>{% endif %}</div>
+          {% if f.transcript %}<button type="button" class="btn sec ws-status-next" data-show-transcript>{{ icon('list-collapse') }}{{ t('Read the transcript meanwhile') }}</button>{% endif %}</div>
         <span class="ws-progress-bar" aria-hidden="true"><span></span></span>
       </div>
       {% endif %}
@@ -402,7 +402,7 @@
         <div class="ws-empty-secondary">
         {# Optional migration only: never offered beside a failed or running
            transcription, where it would read as the fix. #}
-        {% if f.origin == 'plaud' and (f.has_local_transcript or not f.has_audio) %}<details class="cloud-import-empty"><summary>{{ t('Migrating from Plaud?') }}</summary><p class="sub">{{ t('Already generated notes in Plaud? Import them here with their original content and Plaud source label.') }}</p><button class="text-action" type="button" data-refresh-plaud-cloud>{{ t('Import Plaud notes') }}</button><p class="sub" data-cloud-import-status role="status" aria-live="polite"></p></details>{% endif %}</div>
+        {% if f.origin == 'plaud' and (f.has_local_transcript or not f.has_audio) %}<details class="cloud-import-empty"><summary>{{ t('Have notes made in Plaud? (optional import)') }}</summary><p class="sub">{{ t('Already generated notes in Plaud? Import them here with their original content and Plaud source label.') }}</p><button class="text-action" type="button" data-refresh-plaud-cloud>{{ t('Import Plaud notes') }}</button><p class="sub" data-cloud-import-status role="status" aria-live="polite"></p></details>{% endif %}</div>
         {% endif %}
       </div>{% endif %}
       {% endif %}
@@ -449,7 +449,7 @@
           <input id="mm-zoom" type="range" min="15" max="140" value="100" aria-label="{{ t('Mind map zoom') }}">
           <button class="icon-action icon-only" id="mm-zoom-in" type="button" aria-label="{{ t('Zoom in') }}">{{ icon('plus') }}</button>
           <button class="icon-action" id="mm-fit" type="button">{{ t('Fit') }}</button>
-          <button class="icon-action" id="mm-toggle-all" type="button" aria-pressed="true">{{ t('Expand all') }}</button>
+          <button class="icon-action" id="mm-toggle-all" type="button" data-next="expand">{{ t('Expand all') }}</button>
           <button class="icon-action" id="mm-fullscreen" type="button" aria-pressed="false">{{ t('Full screen') }}</button>
           {% if mindmaps %}<a class="icon-action" href="/file/{{ f.id }}/export/mind-map.png">{{ icon('download') }}{{ t('Export') }}</a>
           {% set history_summary = mindmaps[-1] %}{% set history_tab = 'mindmap' %}{% include '_note_history.html' %}{% endif %}
@@ -1000,7 +1000,7 @@
       label = String(label || '').replace(/…$/, '');
       if (node.textContent !== label) node.textContent = label;
       // Same tiers as the server's status_view.
-      const tier = ({ done: 'done', metadata_only: 'done', error: 'failed', failed: 'failed', stalled: 'attention', processing: 'working', downloading: 'working', discovered: 'working' })[status] || (needsAttention ? 'attention' : 'working');
+      const tier = ({ done: 'done', metadata_only: 'idle', error: 'failed', failed: 'failed', stalled: 'attention', processing: 'working', downloading: 'working', discovered: 'working' })[status] || (needsAttention ? 'attention' : 'working');
       if (node.dataset.tier !== undefined && node.dataset.tier !== tier) node.dataset.tier = tier;
     };
     setBadge(badge);
