@@ -375,7 +375,7 @@
         {% if transcribing %}{{ icon('rotate-cw', none, cls='empty-icon generate-progress-icon') }}
         <strong class="empty-title">{{ t('Transcribing…') }}</strong>
         <span class="sub empty-sub">{{ t('Notes are generated automatically once the transcript is ready. This page updates by itself.') }}</span>
-        {% if f.transcribe_started_ms %}<span class="sub ws-elapsed" data-elapsed-since="{{ f.transcribe_started_ms }}"></span>{% endif %}
+        {% if f.transcribe_started_ms %}<span class="sub ws-elapsed" data-elapsed-since="{{ f.transcribe_started_ms }}" data-elapsed-warn="{{ [60, ((f.duration_ms or 0) / 60000 * 1.5) | round | int] | max }}"></span>{% endif %}
         {% else %}{{ icon('note', none, cls='empty-icon') }}
         <strong class="empty-title">{{ t('No notes yet.') }}</strong>
         <span class="sub empty-sub">{% if f.has_local_transcript %}{{ t('Choose a template to generate a note from the transcript.') }}{% else %}{{ t('Notes can be generated after a local transcript exists.') }}{% endif %}</span>{% endif %}
@@ -422,7 +422,7 @@
         {{ icon('rotate-cw', none, cls='empty-icon') }}
         <strong class="empty-title">{{ t('Mind map is out of date.') }}</strong>
         <span class="sub empty-sub">{{ t('The notes or transcript it was built from have changed. Regenerate notes to rebuild it; the previous mind map stays in version history.') }}</span>
-        {% if f.has_local_transcript and not f.is_trash %}<button class="btn sec generate-cta" type="button" data-open-note-generation>{{ icon('sparkles') }}{{ t('Regenerate notes…') }}</button>{% endif %}
+        {% if f.has_local_transcript and not f.is_trash %}<button class="btn sec generate-cta" type="button" data-open-note-generation>{{ icon('sparkles') }}{{ t('Regenerate notes and mind map…') }}</button>{% endif %}
       </div>
       {% endif %}
       {% endif %}
@@ -541,7 +541,7 @@
           <button class="player-toggle" id="player-toggle" type="button" aria-label="{{ t('Play') }}" title="{{ t('Play') }}"><svg id="player-toggle-icon" class="i" aria-hidden="true" focusable="false"><use href="#i-play"></use></svg></button>
           <button class="player-skip" id="player-forward" type="button" aria-label="{{ t('Forward 15 seconds') }}" title="{{ t('Forward 15 seconds') }}">{{ icon('rotate-cw') }}<span aria-hidden="true">15</span></button>
         </div>
-        <span id="player-current" class="player-clock ws-time" aria-hidden="true">0:00</span>
+        <span id="player-current" class="player-clock ws-time" aria-hidden="true"{% if f.duration_ms %} data-total="{{ f.duration_ms | dur }}"{% endif %}>0:00</span>
         <div class="player-waveform"><canvas id="waveform" height="40" aria-hidden="true"></canvas><input id="player-progress" type="range" min="0" max="1000" value="0" aria-label="{{ t('Playback position') }}" aria-valuetext="0:00"></div>
         <span id="player-clock" class="player-clock" aria-live="off">0:00 / {{ (f.duration_ms | dur) if f.duration_ms else '0:00' }}</span>
         <div class="ws-speed">

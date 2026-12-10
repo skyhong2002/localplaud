@@ -640,6 +640,7 @@
   const autosize = area => { area.style.height = 'auto'; area.style.height = `${Math.min(window.innerHeight * 0.5, area.scrollHeight + 2)}px`; };
   function resetSegmentEditor(form) {
     form.reset();
+    delete form.dataset.discardArmed;
     form.querySelector('[data-segment-status]').textContent = '';
     form.querySelector('[type="submit"]').disabled = false;
     form.hidden = true;
@@ -690,7 +691,13 @@
     window.getSelection?.()?.removeAllRanges?.();
     openSegmentEditor(seg);
   });
-  on(document, 'input', event => { if (event.target.matches?.('.segedit textarea')) autosize(event.target); });
+  on(document, 'input', event => {
+    if (!event.target.matches?.('.segedit textarea')) return;
+    autosize(event.target);
+    // Typing again cancels a pending "press Esc again to discard".
+    const form = event.target.closest('.segedit');
+    if (form?.dataset.discardArmed) { delete form.dataset.discardArmed; form.querySelector('[data-segment-status]').textContent = ''; }
+  });
   // The inline field changes one paragraph; renaming a speaker or applying a
   // change to all their paragraphs lives in the speaker sheet.
   on(document, 'click', event => {
@@ -711,7 +718,21 @@
   on(document, 'keydown', event => {
     const form = event.target.closest?.('.seg .segedit');
     if (!form) return;
-    if (event.key === 'Escape') { event.preventDefault(); form.querySelector('[data-cancel]').click(); }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      // Escape never drops a typed correction silently: the first press says
+      // so, a second press discards.
+      const area = form.querySelector('textarea'), select = form.querySelector('select');
+      const changed = (area && area.value !== area.defaultValue) || (select && [...select.options].some(option => option.selected !== option.defaultSelected));
+      const status = form.querySelector('[data-segment-status]');
+      if (changed && form.dataset.discardArmed !== '1') {
+        form.dataset.discardArmed = '1';
+        if (status) status.textContent = tr('Unsaved correction. Press Esc again to discard it, or Save.');
+        return;
+      }
+      delete form.dataset.discardArmed;
+      form.querySelector('[data-cancel]').click();
+    }
     else if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); form.requestSubmit(); }
   });
 
@@ -837,7 +858,7 @@
           sub.textContent = tr('The notes or transcript it was built from have changed. Regenerate notes to rebuild it; the previous mind map stays in version history.');
           const regenerate = document.createElement('button');
           regenerate.type = 'button'; regenerate.className = 'btn sec generate-cta';
-          regenerate.textContent = tr('Regenerate notes…');
+          regenerate.textContent = tr('Regenerate notes and mind map…');
           regenerate.addEventListener('click', () => $('[data-open-note-dialog]')?.click());
           notice.append(title, sub, regenerate);
           mapPanel.prepend(notice);
@@ -1449,6 +1470,28 @@
     askShown.observe(askPanel, { attributes: true, attributeFilter: ['hidden'] });
     signal.addEventListener('abort', () => askShown.disconnect(), { once: true });
   }
+  // Wide screens: the docked Ask ends at the player wherever it starts (it
+  // sits lower until the page scrolls up to its sticky top), so the composer
+  // is never under the player.
+  if (askPanel) {
+    let askFrame = 0;
+    const fitAsk = () => {
+      askFrame = 0;
+      if (phone.matches || askPanel.hidden) return;
+      const top = Math.max(48, Math.round(askPanel.getBoundingClientRect().top));
+      if (askPanel.style.getPropertyValue('--ws-ask-top') !== `${top}px`) askPanel.style.setProperty('--ws-ask-top', `${top}px`);
+    };
+    const queueFitAsk = () => { if (!askFrame) askFrame = requestAnimationFrame(fitAsk); };
+    on(window, 'scroll', queueFitAsk, { passive: true });
+    on(window, 'resize', queueFitAsk, { passive: true });
+    on(document.querySelector('.recording-pane'), 'scroll', queueFitAsk, { passive: true });
+    const askLayout = new MutationObserver(queueFitAsk);
+    askLayout.observe(askPanel, { attributes: true, attributeFilter: ['hidden'] });
+    const askShell = document.querySelector('.recording-shell');
+    if (askShell) askLayout.observe(askShell, { attributes: true, attributeFilter: ['data-active-panel'] });
+    signal.addEventListener('abort', () => askLayout.disconnect(), { once: true });
+    queueFitAsk();
+  }
   on(document, 'click', event => {
     const opener = event.target.closest('[data-open-ask-sheet]');
     if (!opener) return;
@@ -1564,11 +1607,14 @@
       node.textContent = minutes < 1 ? tr('Started less than a minute ago')
         : minutes < 60 ? tr('Running for {minutes} min').replace('{minutes}', String(minutes))
         : tr('Running for {hours} h {minutes} min').replace('{hours}', String(Math.floor(minutes / 60))).replace('{minutes}', String(minutes % 60));
-      // Past half an hour, say it may be stuck and where to look.
-      if (minutes >= 30 && !node.nextElementSibling?.matches('.ws-elapsed-long')) {
+      // Well past the usual time (half an hour for notes; for transcription,
+      // longer than the recording plus half), say it may be stuck and where to look.
+      if (minutes >= (Number(node.dataset.elapsedWarn) || 30) && !node.nextElementSibling?.matches('.ws-elapsed-long')) {
         const long = document.createElement('span');
         long.className = 'sub ws-elapsed-long';
-        long.append(tr('This is taking longer than usual.'), ' ');
+        long.append(tr('This is taking much longer than usual and may have stopped.'), ' ');
+        // The card stops implying steady progress.
+        node.closest('.ws-progress-card, .empty')?.classList.add('ws-run-long');
         const details = document.createElement('button');
         details.type = 'button'; details.className = 'ws-link-button';
         details.setAttribute('data-open-processing', '');
@@ -2521,16 +2567,7 @@
       tappedAt = performance.now();
       placeSourceHint(next);
       markRead(next);
-      // Focus stays on the note, so name the passage for screen readers.
-      let live = document.getElementById('note-read-live');
-      if (!live) {
-        live = document.createElement('span');
-        live.id = 'note-read-live';
-        live.className = 'visually-hidden';
-        live.setAttribute('aria-live', 'polite');
-        document.getElementById('recording-panel-notes')?.append(live);
-      }
-      live.textContent = blockText(next);
+      announcePassage(next);
     });
     on(document, 'focusout', event => {
       if (event.target.closest?.('#recording-panel-notes .md') && !event.relatedTarget?.closest?.('[data-source-hint]')) markRead(null);
@@ -2749,7 +2786,15 @@
     if (!seg) { toast(sourceStrings.not_loaded, { error: true }); return; }
     following = false;
     // Play then starts at the passage, without interrupting what is playing.
-    if (player?.paused) seekTo(match.start, { follow: false });
+    if (player?.paused) {
+      seekTo(match.start, { follow: false });
+      // Point at the one control that plays it from here.
+      const play = document.getElementById('player-toggle');
+      play?.classList.remove('ws-play-cue');
+      void play?.offsetWidth;
+      play?.classList.add('ws-play-cue');
+      setTimeout(() => play?.classList.remove('ws-play-cue'), 2600);
+    }
     updateFollowPill();
     $$('.seg.ws-source-target').forEach(item => item.classList.remove('ws-source-target'));
     seg.classList.add('ws-source-target');
@@ -2759,6 +2804,19 @@
     seg.tabIndex = -1;
     seg.focus({ preventScroll: true });
     recordPosition();
+  }
+  // Focus stays on the note body, so name the current passage for screen
+  // readers (the note's blocks themselves are never changed).
+  function announcePassage(block, prefix = '') {
+    let live = document.getElementById('note-read-live');
+    if (!live) {
+      live = document.createElement('span');
+      live.id = 'note-read-live';
+      live.className = 'visually-hidden';
+      live.setAttribute('aria-live', 'polite');
+      document.getElementById('recording-panel-notes')?.append(live);
+    }
+    live.textContent = prefix + blockText(block);
   }
   // An overlay, not a class on the block: editable note blocks are compared by
   // their exact HTML to decide what to re-serialize.
@@ -2808,7 +2866,12 @@
           placeSourceHint(origin.block);
           markRead(origin.block);
           const body = origin.block.closest('.md');
-          if (body?.tabIndex === 0) { body.focus({ preventScroll: true }); return; }
+          if (body?.tabIndex === 0) {
+            body.focus({ preventScroll: true });
+            const stale = origin.block.closest('.note-panel')?.querySelector('[data-note-stale]:not([hidden])');
+            announcePassage(origin.block, stale ? `${tr('This note was generated before the transcript changed.')} ` : '');
+            return;
+          }
           if (sourceHint && !sourceHint.hidden) { sourceHint.focus({ preventScroll: true }); return; }
         }
       }

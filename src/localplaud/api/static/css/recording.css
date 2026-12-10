@@ -1311,7 +1311,7 @@ body:has(.recording-shell .seg.editing) .ws-follow-pill { display: none !importa
 /* Wide desktop: the Ask column runs down to the player, with the composer at
    its foot, instead of ending wherever the conversation does. */
 @media (min-width: 1200px) {
-  .recording-shell .ask-dock:not([hidden]) { height: calc(100vh - 48px - var(--ws-player-live, var(--ws-player-h))); max-height: none; }
+  .recording-shell .ask-dock:not([hidden]) { height: calc(100vh - var(--ws-ask-top, 48px) - var(--ws-player-live, var(--ws-player-h))); max-height: none; }
   .recording-shell .ask-dock #file-answer { flex: 1 0 auto; display: flex; flex-direction: column; }
   .recording-shell .ask-dock #file-answer .ask-thread { flex: 1 0 auto; }
   .recording-shell .ask-dock #file-answer form.ask { margin-top: auto !important; }
@@ -1427,3 +1427,34 @@ body:has(.recording-shell .seg.editing) .ws-follow-pill { display: none !importa
 }
 /* Outline rail marks are 24px targets (the dash stays small). */
 .ws-toc-list:not(:hover):not(:focus-within) button { height: 24px; min-width: 24px; }
+
+/* Narrow phones and large text: the speaker name never shrinks below its own
+   width; the "Corrected" badge moves to its own line instead. */
+@media (max-width: 340px) {
+  .recording-shell .seg-meta { flex-wrap: wrap; row-gap: 2px; }
+  .recording-shell .seg .who { flex: 0 0 auto; max-width: 100%; }
+  .recording-shell .seg .who .who-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
+}
+/* After "Show in transcript", the play button pulses twice: it plays from the
+   passage just shown. */
+@keyframes ws-play-cue { 0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--c-accent, #2f6fed) 55%, transparent); } 50% { box-shadow: 0 0 0 10px transparent; } }
+.player-toggle.ws-play-cue { animation: ws-play-cue 1.2s ease-out 2; }
+@media (prefers-reduced-motion: reduce) { .player-toggle.ws-play-cue { animation: none; outline: 3px solid var(--c-accent, #2f6fed); outline-offset: 3px; } }
+/* A run far past its usual time stops animating as if it were progressing and
+   reads as a warning. */
+.ws-run-long .ws-progress-bar { display: none; }
+.ws-run-long .generate-progress-icon { animation: none; color: var(--c-warning, #b26b00); }
+.ws-run-long .ws-elapsed-long { color: var(--c-warning-text, #8a5300); font-weight: 600; }
+/* Phones: the recording's length sits under the current time. */
+@media (max-width: 820px) {
+  .ws-player .ws-time[data-total] { line-height: 1.25; }
+  .ws-player .ws-time[data-total]::after { content: attr(data-total); display: block; color: var(--c-text-3, #8a8f98); font-size: 11px; }
+}
+/* Ask's suggested questions read as quiet suggestions, not primary buttons:
+   left-aligned text on a soft fill, so the composer stays the main control. */
+.recording-shell .ask-dock #ask-chips { gap: 6px; }
+.recording-shell .ask-dock #ask-chips .ask-chip.ask-chip {
+  justify-content: flex-start; text-align: left; font-weight: 500; border: 0 !important;
+  box-shadow: none; background: var(--c-subtle, #F2F2F2); color: var(--c-text-body, var(--fg));
+}
+.recording-shell .ask-dock #ask-chips .ask-chip.ask-chip:hover { background: var(--c-hover, #EBEBEB); }
