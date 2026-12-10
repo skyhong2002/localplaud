@@ -605,7 +605,8 @@
         seekTo(seconds, { play: true });
         if (phone.matches) setReturnTarget({ ask: true });
         else if (anchor) setReturnTarget({ block: anchor.block, offset: anchor.offset, target: noteTarget, name: noteName });
-        toast(tr('Playing from {time}').replace('{time}', stamp(seconds)));
+        // The playing paragraph and the player show it; no toast over the text.
+        announceStatus(tr('Playing from {time}').replace('{time}', stamp(seconds)));
         // Focus follows the passage being played, so the keyboard continues there.
         setTimeout(() => {
           if (!activeSegment || signal.aborted) return;
@@ -652,6 +653,7 @@
   function resetSegmentEditor(form) {
     form.reset();
     form.querySelector('.segedit-confirm')?.remove();
+    syncEditorSpeaker(form);
     form.querySelector('[data-segment-status]').textContent = '';
     form.querySelector('[type="submit"]').disabled = false;
     form.hidden = true;
@@ -666,6 +668,7 @@
     if (!form.hidden) { resetSegmentEditor(form); return; }
     $$('.seg .segedit:not([hidden])').forEach(other => { if (other !== form) resetSegmentEditor(other); });
     clearToasts();
+    syncEditorSpeaker(form);
     form.hidden = false;
     seg.classList.add('editing');
     // While editing, the paragraph's speaker is the field inside the editor;
@@ -812,7 +815,37 @@
       const value = key || '__none__';
       [...select.options].forEach(option => { option.defaultSelected = option.value === value; });
       select.value = value;
+      syncEditorSpeaker(select.form);
     }
+  }
+  // In the paragraph editor the speaker is chosen with the same speaker sheet
+  // as everywhere else (the plain list stays underneath as the form value and
+  // the no-script fallback); "this paragraph" choices are saved with the text.
+  function syncEditorSpeaker(form) {
+    const select = form?.querySelector('select[name="speaker"]');
+    if (!select) return null;
+    let button = form.querySelector('.segedit-speaker');
+    if (!button) {
+      const field = select.closest('label');
+      const row = document.createElement('div');
+      row.className = 'segedit-speaker-row';
+      const label = document.createElement('span');
+      label.className = 'sub';
+      label.textContent = tr('Speaker for this paragraph');
+      button = document.createElement('button');
+      button.type = 'button'; button.className = 'segedit-speaker'; button.dataset.speakerMenu = '';
+      button.setAttribute('aria-haspopup', 'dialog');
+      button.innerHTML = '<span class="dot"></span><span class="who-name"></span><svg class="i" aria-hidden="true"><use href="#i-chevron-down"></use></svg>';
+      row.append(label, button);
+      (field || select).before(row);
+      if (field) field.hidden = true; else select.hidden = true;
+    }
+    const key = select.value === '__none__' ? null : select.value;
+    const name = key ? speakerLabel(key) : tr('No speaker');
+    button.querySelector('.who-name').textContent = name;
+    button.style.setProperty('--c', colorFor(key) || 'var(--c-text-2)');
+    button.setAttribute('aria-label', `${tr('Speaker for this paragraph')}: ${name}`);
+    return button;
   }
 
   const saveErrors = {
@@ -1193,16 +1226,22 @@
     if (!sheet) return;
     const seg = opener.closest('.seg');
     const key = seg?.dataset.spk || null;
-    sheetContext = { opener, seg, key, chosen: key };
+    // From an open paragraph editor, the speaker picked there so far (not yet
+    // saved) is the current choice.
+    const editor = opener.closest('.segedit');
+    const pending = editor?.querySelector('select[name="speaker"]')?.value;
+    const current = editor ? (pending && pending !== '__none__' ? pending : null) : key;
+    // (Renaming or merging from there acts on the speaker shown on its button.)
+    sheetContext = { opener, seg, key: current, chosen: current, editor };
     const input = $('#ws-speaker-name', sheet), choices = $('[data-sheet-choices]', sheet), status = $('[data-sheet-status]', sheet);
-    input.value = key ? (state.speakers.get(key) || '') : '';
-    input.placeholder = key ? speakerLabel(key) : tr('Speaker name');
+    input.value = current ? (state.speakers.get(current) || '') : '';
+    input.placeholder = current ? speakerLabel(current) : tr('Speaker name');
     status.textContent = '';
     choices.replaceChildren(...[...state.speakers.keys()].map(other => {
       const chip = document.createElement('button');
       chip.type = 'button'; chip.className = 'ws-speaker-choice'; chip.dataset.key = other;
       chip.style.setProperty('--c', colorFor(other));
-      chip.setAttribute('aria-pressed', String(other === key));
+      chip.setAttribute('aria-pressed', String(other === current));
       chip.innerHTML = '<span class="dot"></span><span></span>';
       chip.lastChild.textContent = speakerLabel(other);
       return chip;
@@ -1278,11 +1317,22 @@
   on(sheet && $('[data-sheet-form]', sheet), 'submit', async event => {
     event.preventDefault();
     if (!sheetContext) return;
-    const { seg, key } = sheetContext;
+    const { seg, key, editor } = sheetContext;
     const status = $('[data-sheet-status]', sheet), save = $('.ws-sheet-save', sheet);
     const name = $('#ws-speaker-name', sheet).value.trim();
     const scope = sheet.querySelector('input[name="scope"]:checked')?.value || 'all';
     const chosen = sheetContext.chosen;
+    const editorSelect = editor?.querySelector('select[name="speaker"]');
+    // From the paragraph editor, "this paragraph" is part of the correction:
+    // it is saved (or cancelled) together with the text.
+    if (editorSelect && (scope === 'segment' || !key)) {
+      if (!chosen) { status.textContent = tr('Choose a speaker from this recording to reassign this paragraph.'); return; }
+      editorSelect.value = chosen;
+      syncEditorSpeaker(editor);
+      editor.querySelector('.segedit-confirm')?.remove();
+      closeSheet();
+      return;
+    }
     save.disabled = true;
     status.textContent = tr('Saving…');
     try {
@@ -1301,9 +1351,11 @@
         const base = form ? segmentEditBase(form) : null;
         if (!await confirmSpeakerMerge(key, chosen, save)) { status.textContent = ''; save.disabled = false; return; }
         const result = await mergeSpeakers(key, chosen, base);
+        if (editorSelect && editorSelect.value === key) { editorSelect.value = chosen; syncEditorSpeaker(editor); }
         toast(`${tr('Speakers merged')} · ${result.segments || 0}`);
       } else {
         await renameSpeaker(key, name === key ? '' : name);
+        syncEditorSpeaker(editor);
         toast(tr('Speaker renamed'));
       }
       save.disabled = false;
@@ -1549,6 +1601,16 @@
     const fitAsk = () => {
       askFrame = 0;
       if (phone.matches || askPanel.hidden) return;
+      // The column starts level with the recording title, so it stays in one
+      // place instead of starting lower until the page scrolls.
+      const layout = askPanel.closest('.recording-workspace-layout'), head = document.querySelector('.recording-shell .ws-head');
+      if (layout && head) {
+        const pull = Math.max(0, Math.round(layout.getBoundingClientRect().top - head.getBoundingClientRect().top));
+        if (askPanel.style.getPropertyValue('--ws-ask-pull') !== `${pull}px`) askPanel.style.setProperty('--ws-ask-pull', `${pull}px`);
+        const box = scroller(), boxTop = box === pane ? pane.getBoundingClientRect().top : 0;
+        const stick = Math.max(0, Math.round(head.getBoundingClientRect().top - boxTop + box.scrollTop));
+        if (askPanel.style.getPropertyValue('--ws-ask-stick') !== `${stick}px`) askPanel.style.setProperty('--ws-ask-stick', `${stick}px`);
+      }
       const top = Math.max(48, Math.round(askPanel.getBoundingClientRect().top));
       if (askPanel.style.getPropertyValue('--ws-ask-top') !== `${top}px`) askPanel.style.setProperty('--ws-ask-top', `${top}px`);
     };
@@ -1630,6 +1692,7 @@
       answer.tabIndex = -1;
       answer.focus({ preventScroll: true });
       askPanel.scrollTop = 0;
+      answer.querySelector('.ask-thread')?.scrollTo(0, 0);
       return true;
     } catch (error) {
       if (error.name !== 'AbortError') toast(tr('Could not open this conversation.'), { error: true });
@@ -2403,7 +2466,7 @@
     let top = box;
     // Measure sticky chrome where it rests once the content scrolls under it,
     // so positions are the same before and after it becomes stuck.
-    $$('.ws-tabrow, .ws-topbar, .transcript-toolbar').forEach(element => {
+    $$('.ws-tabrow, .ws-topbar, .transcript-toolbar, .note-panel:not([hidden]) .ws-stale-return:not([hidden])').forEach(element => {
       if (!element.getClientRects().length || element.closest('[hidden]')) return;
       const style = getComputedStyle(element);
       if (style.position !== 'sticky' || style.top === 'auto') return;
@@ -2685,7 +2748,8 @@
     toggle.setAttribute('aria-expanded', 'false');
     toggle.setAttribute('aria-label', tr('Details'));
     toggle.title = tr('Details');
-    toggle.innerHTML = '<svg class="i" aria-hidden="true"><use href="#i-info"></use></svg>';
+    toggle.innerHTML = '<svg class="i" aria-hidden="true"><use href="#i-info"></use></svg><span class="ws-prov-label"></span>';
+    toggle.lastChild.textContent = tr('Details');
     toggle.addEventListener('click', () => {
       const open = provenance.classList.toggle('ws-prov-open');
       toggle.setAttribute('aria-expanded', String(open));
@@ -2864,9 +2928,11 @@
     if (!seg) { toast(sourceStrings.not_loaded, { error: true }); return; }
     following = false;
     // Finding where it was said and hearing it is one step: jump and play.
+    // The highlighted paragraph and the player show it; no toast covers the
+    // text that follows (screen readers hear it).
     if (player) {
       seekTo(match.start, { play: true, follow: false });
-      toast(sourceStrings.playing_from.replace('{time}', stamp(match.start)));
+      announceStatus(sourceStrings.playing_from.replace('{time}', stamp(match.start)));
     }
     updateFollowPill();
     $$('.seg.ws-source-target').forEach(item => item.classList.remove('ws-source-target'));
@@ -2877,6 +2943,18 @@
     seg.tabIndex = -1;
     seg.focus({ preventScroll: true });
     recordPosition();
+  }
+  function announceStatus(message) {
+    let live = document.getElementById('ws-status-live');
+    if (!live) {
+      live = document.createElement('span');
+      live.id = 'ws-status-live';
+      live.className = 'visually-hidden';
+      live.setAttribute('role', 'status');
+      live.setAttribute('aria-live', 'polite');
+      document.querySelector('.recording-shell')?.append(live);
+    }
+    live.textContent = message;
   }
   // Focus stays on the note body, so name the current passage for screen
   // readers (the note's blocks themselves are never changed).
@@ -2915,10 +2993,10 @@
     $('[data-return-name]', returnButton).textContent = !origin?.ask && origin?.name ? `「${origin.name}」` : '';
     returnButton.title = origin?.ask ? `${tr('Back to Ask')} (Esc)` : origin?.name ? `${sourceStrings.back_to}「${origin.name}」 (Esc)` : '';
   }
-  // Back in a note the transcript has outgrown: say so where the reader is,
-  // docked above the player at the bottom of this note (never over the
-  // passage just returned to, never over Ask), until dismissed.
-  function showStaleReturnBar(panel, block) {
+  // Back in a note the transcript has outgrown: a one-line strip joins the
+  // sticky header above the note (it counts toward the reading top), so it
+  // never covers the passage returned to or the text after it.
+  function showStaleReturnBar(panel) {
     if (!panel?.querySelector('[data-note-stale]:not([hidden])')) return;
     let bar = panel.querySelector('.ws-stale-return');
     if (!bar) {
@@ -2926,33 +3004,40 @@
       bar.className = 'ws-stale-return';
       bar.setAttribute('role', 'status');
       const text = document.createElement('span');
-      text.textContent = tr('The transcript changed after this note was generated.');
+      text.textContent = tr('This note doesn’t include the transcript changes yet.');
       const regenerate = document.createElement('button');
       regenerate.type = 'button'; regenerate.className = 'btn sec';
-      regenerate.textContent = tr('Regenerate notes…');
+      regenerate.textContent = tr('Regenerate');
+      regenerate.setAttribute('aria-label', tr('Regenerate notes…'));
       regenerate.addEventListener('click', () => document.querySelector('[data-open-note-dialog]')?.click(), { signal });
       const close = document.createElement('button');
       close.type = 'button'; close.className = 'icon-btn ws-stale-close';
       close.setAttribute('aria-label', tr('Dismiss'));
       close.innerHTML = '<svg class="i" aria-hidden="true"><use href="#i-x"></use></svg>';
-      close.addEventListener('click', () => bar.remove(), { signal });
+      close.addEventListener('click', () => {
+        // The text being read stays put when the strip goes.
+        const top = readingTop();
+        const anchor = [...panel.querySelectorAll('.md > *')].find(item => item.getBoundingClientRect().bottom > top);
+        const before = anchor?.getBoundingClientRect().top;
+        bar.remove();
+        if (anchor) scrollBy(anchor.getBoundingClientRect().top - before);
+        panel.querySelector('.md')?.focus({ preventScroll: true });
+      }, { signal });
       bar.append(text, regenerate, close);
-      panel.append(bar);
+      const body = panel.querySelector('.md');
+      if (body) body.before(bar); else panel.append(bar);
     }
-    const s = scroller();
-    const bottom = (s === pane ? pane.getBoundingClientRect().bottom : window.innerHeight) - visibleBottom();
-    bar.style.bottom = `${Math.max(0, bottom) + 8}px`;
-    // On short screens the bar could reach the passage: lift the passage
-    // just clear of it (never under the toolbar above).
-    if (block) requestAnimationFrame(() => {
-      const passage = block.getBoundingClientRect(), barTop = bar.getBoundingClientRect().top;
-      const overlap = passage.bottom - (barTop - 8);
-      if (overlap > 0) scrollBy(Math.min(overlap, Math.max(0, passage.top - readingTop() - 8)));
-    });
+    // It sticks just below the header chrome above it.
+    bar.hidden = true;
+    const box = scroller() === pane ? pane.getBoundingClientRect().top : 0;
+    bar.style.top = `${Math.max(0, Math.round(readingTop() - box))}px`;
+    bar.hidden = false;
   }
   const returnToNote = fromKeyboard => {
     const origin = returnTarget;
     if (!origin) return;
+    // Notices about the transcript stay with the transcript.
+    clearToasts();
     if (origin.ask) {
       setReturnTarget(null);
       ($('[data-open-ask-sheet]:not([hidden])') || document.getElementById('open-ask-dock'))?.click();
@@ -2963,10 +3048,13 @@
     tab.click();
     requestAnimationFrame(() => {
       if (origin.block.isConnected) {
-        scrollBlockTo(origin.block, origin.offset);
+        // The passage returns to the place it was left; only if the stale
+        // strip would cover it does it sit just below that strip.
+        const place = readingTop() + origin.offset;
+        showStaleReturnBar(origin.block.closest('.note-panel'));
+        scrollBy(origin.block.getBoundingClientRect().top - Math.max(place, readingTop() + 8));
         flashNoteBlock(origin.block);
         recordPosition();
-        showStaleReturnBar(origin.block.closest('.note-panel'), origin.block);
         // Keyboard users land beside the passage they left; touch and mouse
         // users just see it highlighted.
         // The note itself takes focus with that passage current, so the

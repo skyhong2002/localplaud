@@ -3474,7 +3474,7 @@ def _transcription_retry_state(
         # The transcription card reports the stopped attempt and offers its
         # retry; the header must not keep saying "Generating…" beside it.
         file_status = "partial" if raw is not None else "downloaded"
-        file_status_label, needs_attention = "Processing paused", True
+        file_status_label, needs_attention = "Transcription interrupted", True
     return {
         "status": status,
         "file_status": file_status,

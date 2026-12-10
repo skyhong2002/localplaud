@@ -1468,22 +1468,23 @@ body:has(.recording-shell .seg.editing) .ws-follow-pill { display: none !importa
 .recording-shell .segedit-confirm .btn { min-height: 40px; padding: 0 16px; font-size: 14px; }
 .recording-shell .segedit-confirm .danger-text { color: var(--c-danger, #C42B1F); }
 @media (pointer: coarse) { .recording-shell .segedit-confirm .btn { min-height: 44px; } }
-/* Returning to a note the transcript has outgrown: a bar docked at the bottom
-   of the note, above the player, until dismissed. */
+/* Returning to a note the transcript has outgrown: a one-line strip that
+   sticks under the header (part of the chrome, never over the note text),
+   until dismissed. */
 .recording-shell .ws-stale-return {
-  position: sticky; z-index: 4; margin: 16px 0 0; display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap;
-  padding: 8px 8px 8px 12px; border-radius: var(--radius-md, 8px); border: 1px solid var(--c-warn);
-  background: var(--c-warn-soft); color: var(--c-text); font-size: 14px; font-weight: 600;
-  box-shadow: 0 6px 18px rgba(0,0,0,.12);
+  position: sticky; z-index: 4; margin: 0 0 12px; display: flex; align-items: center; gap: 4px 8px;
+  padding: 4px 4px 4px 12px; border-left: 3px solid var(--c-warn); border-radius: 0 var(--radius-md, 8px) var(--radius-md, 8px) 0;
+  background: var(--c-warn-soft); color: var(--c-text); font-size: 13px; font-weight: 600; line-height: 1.35;
 }
-.recording-shell .ws-stale-return > span { flex: 1 1 12em; }
-.recording-shell .ws-stale-return .btn { min-height: 36px; font-weight: 500; }
+.recording-shell .ws-stale-return[hidden] { display: none; }
+.recording-shell .ws-stale-return > span { flex: 1 1 auto; min-width: 0; }
+.recording-shell .ws-stale-return .btn { flex: none; min-height: 32px; padding: 0 10px; font-size: 13px; font-weight: 600; white-space: nowrap; }
 .recording-shell .ws-stale-return .ws-stale-close {
   position: static; flex: none; display: inline-grid; place-items: center; width: 36px; height: 36px; padding: 0;
   border: 0; border-radius: var(--radius-md, 8px); background: transparent; color: var(--c-text-body); cursor: pointer;
 }
 .recording-shell .ws-stale-return .ws-stale-close:hover { background: var(--c-hover-ui); }
-@media (pointer: coarse) { .recording-shell .ws-stale-return .btn, .recording-shell .ws-stale-return .ws-stale-close { min-height: 44px; min-width: 44px; } }
+@media (pointer: coarse) { .recording-shell .ws-stale-return .btn, .recording-shell .ws-stale-return .ws-stale-close { min-height: 40px; min-width: 40px; } }
 /* Phones and narrow windows: the first screen is for the note. Folder and tags
    open with the header chevron; the note's name already sits in the picker, so
    its toolbar keeps only the provenance (i) and actions; at 150% text the
@@ -1516,6 +1517,69 @@ body:has(.recording-shell .seg.editing) .ws-follow-pill { display: none !importa
   .recording-shell .transcript-toolbar { margin-inline: calc(-1 * var(--ws-gutter)); padding-inline: var(--ws-gutter); }
 }
 @media (max-width: 340px) {
-  .recording-shell .ws-stale-return { font-size: 13px; padding: 6px 4px 6px 10px; gap: 4px 6px; }
-  .recording-shell .ws-stale-return .btn { min-height: 40px; padding: 0 10px; font-size: 13px; }
+  .recording-shell .ws-stale-return { padding-left: 8px; gap: 2px 4px; }
+  .recording-shell .ws-stale-return .btn { padding: 0 8px; }
 }
+/* In a conversation, Ask's title row and composer stay on screen on every
+   layout that gives Ask its own column or sheet (phones, large text, wide
+   desktop); only the conversation between them scrolls. */
+@media (max-width: 820px), (min-width: 1200px) {
+  .recording-shell .ask-dock:not([hidden]):has(#file-answer > .ask-thread) { overflow: hidden; padding-bottom: 0; }
+  .recording-shell .ask-dock:not([hidden]):has(#file-answer > .ask-thread) > .ask-dock-header { position: static; flex: none; }
+  .recording-shell .ask-dock:has(#file-answer > .ask-thread) #file-answer { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+  .recording-shell .ask-dock #file-answer > .ask-thread { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; margin: 0 !important; }
+  .recording-shell .ask-dock #file-answer > .ask-thread > form.ask {
+    position: sticky; bottom: 0; flex: none; margin: auto 0 0 !important; padding: 8px 0 12px; border-top: 1px solid var(--border); background: var(--panel);
+  }
+}
+/* Wide desktop: Ask starts level with the recording title (the header leaves
+   its column free), so it sits in the same place at any scroll position. */
+@media (min-width: 1200px) {
+  .recording-shell .ask-dock:not([hidden]) { top: var(--ws-ask-stick, 0px); margin-top: calc(-1 * var(--ws-ask-pull, 0px)); }
+}
+/* The first-visit tip is a line of guidance, not a field: no box, no search
+   icon, quiet text with its dismiss button. */
+.recording-shell .ws-source-tip { margin: 0 0 8px; padding: 0 0 0 0; border-radius: 0; background: none; color: var(--c-text-2); font-size: 13px; line-height: 1.45; }
+.recording-shell .ws-source-tip .popover-close { width: 32px; height: 32px; color: var(--c-text-2); }
+@media (pointer: coarse) { .recording-shell .ws-source-tip .popover-close { width: 40px; height: 40px; margin-right: -8px; } }
+/* Paragraph editor: the speaker is a button that opens the speaker sheet
+   (the plain list underneath is only the form value and no-script fallback). */
+.recording-shell .segedit label[hidden] { display: none; }
+.recording-shell .segedit-speaker-row { display: grid; gap: 4px; justify-items: start; }
+.recording-shell .segedit-speaker {
+  display: inline-flex; align-items: center; gap: 8px; min-height: 40px; max-width: 100%; padding: 0 10px 0 12px;
+  border: 1px solid var(--border2); border-radius: 8px; background: var(--panel); color: var(--c-text); font: inherit; font-size: 15px; font-weight: 600; cursor: pointer;
+}
+.recording-shell .segedit-speaker:hover { background: var(--c-hover-ui); }
+.recording-shell .segedit-speaker .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--c); }
+.recording-shell .segedit-speaker .who-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.recording-shell .segedit-speaker .i { flex: none; width: 16px; height: 16px; color: var(--c-text-2); }
+@media (pointer: coarse) { .recording-shell .segedit-speaker { min-height: 44px; } }
+/* Save and Cancel share the size of the speaker sheet's buttons. */
+.recording-shell .segedit .actions .btn { min-height: 40px; padding: 0 16px; font-size: 14px; }
+/* The editor lines up with the paragraph's time and text, inside the card. */
+.recording-shell .seg.editing .segedit { padding-inline: 4px 4px; }
+/* A run that may have stopped shows a warning, not a spinner; the icon sits
+   level with the card's title. */
+.ws-progress-card { align-items: start; }
+.ws-progress-icons { display: inline-grid; padding-top: 2px; }
+.generate-stalled-icon { display: none; color: var(--c-warn); }
+.ws-run-long .generate-progress-icon { display: none; }
+.ws-run-long .generate-stalled-icon { display: inline-block; }
+/* Phones: a status after the date wraps to its own line instead of being cut
+   at the screen edge. */
+@media (max-width: 820px) {
+  .ws-head .recording-meta { flex-wrap: wrap; row-gap: 2px; }
+}
+/* Ask without a transcript: the composer looks as unavailable as it is. */
+.recording-shell .ask-dock .ask input:disabled { border-color: var(--border); background: var(--c-subtle, #F1F1F1); color: var(--c-text-2); box-shadow: none; cursor: not-allowed; }
+/* Phones: the provenance button says what it opens. */
+@media (max-width: 820px) {
+  .ws-prov-toggle { width: auto; gap: 4px; padding: 0 8px 0 6px; border-radius: 999px; font: inherit; font-size: 13px; grid-auto-flow: column; }
+  @media (pointer: coarse) { .ws-prov-toggle { min-height: 40px; } }
+}
+@media (max-width: 340px) { .ws-prov-label { display: none; } .ws-prov-toggle { padding: 0; width: 40px; } }
+.recording-shell .generate-stalled-icon { display: none !important; }
+.recording-shell .ws-run-long .generate-progress-icon { display: none !important; }
+.recording-shell .ws-run-long .generate-stalled-icon { display: block !important; color: var(--c-warn); }
+.recording-shell .ws-progress-card .ws-run-long .generate-stalled-icon, .recording-shell .ws-progress-card.ws-run-long .generate-stalled-icon { display: inline-block !important; }

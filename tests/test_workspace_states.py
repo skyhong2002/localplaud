@@ -98,10 +98,28 @@ def test_badge_and_card_agree_when_a_run_may_have_stopped(monkeypatch, tmp_path)
     assert ">May have stopped</span>" in html
     assert "data-stalled-notice>" in html and "data-stalled-notice hidden" not in html
     assert "ws-run-long" in html
+    # The card carries a warning icon for this state, not only the spinner.
+    assert "generate-stalled-icon" in html
+
+
+def test_stopped_run_header_and_card_use_the_same_word(monkeypatch, tmp_path):
+    c = _client(monkeypatch, tmp_path)
+    # Started recently, but no worker holds it any more: the attempt was interrupted.
+    _seed(leased=False, started_at=datetime.now(UTC) - timedelta(minutes=4), duration_ms=600_000)
+    html = c.get("/file/asr?tab=notes").text
+    badge = html.split('id="recording-state-label"', 1)[1].split("</span>", 1)[0].rsplit(">", 1)[1]
+    assert badge == "Transcription interrupted"
 
 
 def test_stalled_note_generation_offers_retry_in_place(monkeypatch, tmp_path):
-    from localplaud.db.models import FileStatus, PlaudFile, StageName, StageRun, StageStatus, Transcript
+    from localplaud.db.models import (
+        FileStatus,
+        PlaudFile,
+        StageName,
+        StageRun,
+        StageStatus,
+        Transcript,
+    )
     from localplaud.db.session import session_scope
 
     c = _client(monkeypatch, tmp_path)

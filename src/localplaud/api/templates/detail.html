@@ -69,7 +69,7 @@
           <div class="recording-meta">
             <span>{{ f.start_time_ms | dt }}</span><span aria-hidden="true">·</span><span>{{ f.duration_ms | dur }}</span>
             <span aria-hidden="true">·</span><span class="ws-source">{{ t(f.scene_label) if f.origin == 'plaud' else t('Local upload') }}</span>
-            <span data-recording-state-separator aria-hidden="true"{% if file_status == 'done' %} hidden{% endif %}>·</span><span class="st {{ 'stalled' if f.stalled_stage else file_status }}" id="recording-state-label" data-state="{{ 'stalled' if f.stalled_stage else file_status }}" data-needs-attention="{{ 'true' if (f.stalled_stage or (retry.file_needs_attention if retry else f.status in ('error', 'partial'))) else 'false' }}" data-retry-scheduled="{{ 'true' if f.retry.next_at else 'false' }}" aria-live="polite"{% if file_status == 'done' %} hidden{% endif %}>{{ t('May have stopped') if f.stalled_stage else t(retry.file_status_label or (('Transcribing…' if f.transcribe_started_ms else 'Generating…') if file_status == 'processing' else file_status)) }}</span>
+            <span data-recording-state-separator aria-hidden="true"{% if file_status == 'done' %} hidden{% endif %}>·</span><span class="st {{ 'stalled' if f.stalled_stage else file_status }}" id="recording-state-label" data-state="{{ 'stalled' if f.stalled_stage else file_status }}" data-needs-attention="{{ 'true' if (f.stalled_stage or (retry.file_needs_attention if retry else f.status in ('error', 'partial'))) else 'false' }}" data-retry-scheduled="{{ 'true' if f.retry.next_at else 'false' }}" aria-live="polite"{% if file_status == 'done' %} hidden{% endif %}>{{ t('May have stopped') if f.stalled_stage else t('Transcription failed') if (retry and retry.failed and retry.status != 'interrupted' and file_status == 'error') else t(retry.file_status_label or (('Transcribing…' if f.transcribe_started_ms else 'Generating…') if file_status == 'processing' else file_status)) }}</span>
             {% if auto_skipped_overlong %}<span>·</span><span class="sub" style="font-size:11.5px">{{ t('Skipped automatically: recording reaches the length cap and is likely accidental. Use Import audio / Resume processing to run it anyway.') }}</span>{% endif %}
           </div>
           {# Name what a partial result is missing and what that means, instead of a bare "partially complete". #}
@@ -303,14 +303,14 @@
       {% elif f.notes_state.status in ('pending', 'running') and file_status == 'processing' %}
       {% set notes_stalled = f.stalled_stage == 'notes' %}
       <div class="ws-progress-card{% if notes_stalled %} ws-run-long{% endif %}" data-generation-progress data-static-title role="status">
-        {{ icon('rotate-cw', none, cls='generate-progress-icon') }}
+        <span class="ws-progress-icons">{{ icon('rotate-cw', none, cls='generate-progress-icon') }}{{ icon('alert-circle', none, cls='generate-stalled-icon') }}</span>
         <div><strong id="generation-progress-title" data-stalled-title="{{ t('Note generation may have stopped') }}">{{ t('Note generation may have stopped') if notes_stalled else t('Generating notes…') }}</strong><div class="sub" id="generation-progress-note"{% if notes_stalled %} hidden{% endif %}>{{ t('This page updates automatically when results are ready.') }}</div>{% if f.notes_state.started_ms %}<div class="sub ws-elapsed" data-elapsed-since="{{ f.notes_state.started_ms }}" data-elapsed-warn="{{ f.notes_warn_minutes }}"></div>
           {% with stalled = notes_stalled, retry_notes = f.has_local_transcript and not f.is_trash %}{% include "_stalled_notice.html" %}{% endwith %}{% endif %}</div>
         <span class="ws-progress-bar" aria-hidden="true"><span></span></span>
       </div>
       {% endif %}
       {% if notes or f.user_notes %}
-      {% if f.transcript %}<p class="ws-source-tip" data-source-tip hidden>{{ icon('search') }}<span class="ws-tip-fine">{{ t('Tip: click any line of a note (or use ↑ ↓ and Enter) to find where it was said in the transcript and play it.') }}</span><span class="ws-tip-touch">{{ t('Tip: select any line of a note to find where it was said in the transcript and play it.') }}</span><button type="button" class="popover-close" data-source-tip-close aria-label="{{ t('Dismiss') }}">{{ icon('x') }}</button></p>{% endif %}
+      {% if f.transcript %}<p class="ws-source-tip" data-source-tip hidden><span class="ws-tip-fine">{{ t('Tip: click any line of a note (or use ↑ ↓ and Enter) to find where it was said in the transcript and play it.') }}</span><span class="ws-tip-touch">{{ t('Tip: select any line of a note to find where it was said in the transcript and play it.') }}</span><button type="button" class="popover-close" data-source-tip-close aria-label="{{ t('Dismiss') }}">{{ icon('x') }}</button></p>{% endif %}
     {% for s in notes %}
     <div class="note-panel" data-note-panel="sum-{{ s.id }}" {% if ('sum-' ~ s.id) != active_note_target %}hidden{% endif %}>
       <p class="ws-note-stale" data-note-stale role="status" {% if not s.stale %}hidden{% endif %}>{{ t('This note is out of date. You can still read it; regenerate it to include transcript changes.') }}{% if f.has_local_transcript and not f.is_trash %} <button type="button" class="ws-link-button" data-open-note-generation>{{ t('Regenerate notes…') }}</button>{% endif %}</p>
@@ -376,7 +376,7 @@
          story; an empty "No notes yet" card beneath it read as a contradiction. #}
       {% set transcribing = not f.has_local_transcript and f.processing_active and not retry.failed %}
       {% if not notes_generating %}<div class="empty generate-empty ws-notes-empty{% if transcribing and f.stalled_stage == 'transcribe' %} ws-run-long{% endif %}"{% if transcribing %} data-transcribing{% endif %}>
-        {% if transcribing %}{{ icon('rotate-cw', none, cls='empty-icon generate-progress-icon') }}
+        {% if transcribing %}{{ icon('rotate-cw', none, cls='empty-icon generate-progress-icon') }}{{ icon('alert-circle', none, cls='empty-icon generate-stalled-icon') }}
         <strong class="empty-title">{{ t('Transcribing…') }}</strong>
         <span class="sub empty-sub">{{ t('Notes are generated automatically once the transcript is ready. This page updates by itself.') }}</span>
         {% if f.transcribe_started_ms %}<span class="sub ws-elapsed" data-elapsed-since="{{ f.transcribe_started_ms }}" data-elapsed-warn="{{ f.transcribe_warn_minutes }}"></span>
