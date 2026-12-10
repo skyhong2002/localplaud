@@ -1298,9 +1298,12 @@ def test_safe_markdown_renderer_supports_notes_without_html_or_unsafe_links():
     assert 'href="https://example.com/path"' in rendered
     assert 'src="https://tracker.example' not in rendered and "tracking pixel" in rendered
     assert '<img src="/api/files/f/note-assets/0123456789abcdef.png"' in rendered
-    assert '<input class="task-list-item-checkbox" disabled="disabled" type="checkbox">' in rendered
     assert (
-        '<input class="task-list-item-checkbox" checked="checked" '
+        '<input aria-label="Open" class="task-list-item-checkbox" disabled="disabled" '
+        'type="checkbox">'
+    ) in rendered
+    assert (
+        '<input aria-label="Done" class="task-list-item-checkbox" checked="checked" '
         'disabled="disabled" type="checkbox">'
     ) in rendered
 

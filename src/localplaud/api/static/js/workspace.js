@@ -87,8 +87,56 @@
   function clearToasts() {
     $$('#toast-region .toast:not(.toast-error)').forEach(item => item.remove());
     document.getElementById('ws-toast')?.classList.remove('show');
+    hideNotice({ keepErrors: true });
+  }
+  // --------------------------------------------------- where-you-are row
+  // One row at the top of the player says where the reader is and offers the
+  // next step. What just happened (saved, undone, renamed, copied) is said
+  // there too, instead of a toast floating over the text.
+  let noticeTimer = 0;
+  function syncFocusRow() {
+    const row = document.getElementById('ws-focus');
+    if (!row) return;
+    const transcriptOn = !document.getElementById('recording-panel-transcript')?.hidden;
+    const notesOn = !document.getElementById('recording-panel-notes')?.hidden;
+    const view = transcriptOn ? 'transcript' : notesOn ? 'notes' : 'other';
+    if (row.dataset.view !== view) row.dataset.view = view;
+    const stale = row.querySelector('.ws-focus-stale');
+    if (stale) stale.classList.toggle('is-elsewhere', document.querySelector('#recording-panel-notes .note-panel:not([hidden])')?.dataset.notePanel !== stale.dataset.notePanel);
+    const visible = [...row.children].some(item => !item.hidden && !item.classList.contains('is-elsewhere') && (item.dataset.focusFor === 'any' || item.dataset.focusFor === row.dataset.view));
+    if (row.hidden === visible) row.hidden = !visible;
+  }
+  function hideNotice({ keepErrors = false } = {}) {
+    const notice = document.querySelector('#ws-focus .ws-focus-notice');
+    if (!notice || notice.hidden || (keepErrors && notice.classList.contains('is-error'))) return;
+    clearTimeout(noticeTimer);
+    notice.hidden = true;
+    syncFocusRow();
+  }
+  function showNotice(message, { error = false, action = null } = {}) {
+    const notice = document.querySelector('#ws-focus .ws-focus-notice');
+    if (!notice) return false;
+    clearTimeout(noticeTimer);
+    notice.classList.toggle('is-error', error);
+    notice.querySelector('.ws-focus-notice-text').textContent = message;
+    notice.querySelector('.ws-focus-notice-icon use')?.setAttribute('href', error ? '#i-alert-circle' : '#i-circle-check');
+    const button = notice.querySelector('[data-focus-notice-action]');
+    button.hidden = !action;
+    button.textContent = action?.label || '';
+    button.onclick = action ? () => { hideNotice(); action.onClick?.(); } : null;
+    notice.hidden = false;
+    syncFocusRow();
+    announceStatus(message);
+    // It stays while the pointer or focus is on it (time to reach Undo).
+    const wait = error ? 9000 : action ? 8000 : 4500;
+    const schedule = () => { clearTimeout(noticeTimer); noticeTimer = setTimeout(() => hideNotice(), wait); };
+    notice.onpointerenter = notice.onfocusin = () => clearTimeout(noticeTimer);
+    notice.onpointerleave = notice.onfocusout = event => { if (!notice.contains(event.relatedTarget)) schedule(); };
+    if (!notice.contains(document.activeElement)) schedule();
+    return true;
   }
   function toast(message, { error = false, action = null } = {}) {
+    if (!String(message).includes('\n') && showNotice(message, { error, action })) return;
     // Prefer the shared design-system toast (CONVENTIONS: lp.toast) when present.
     if (typeof window.lp?.toast === 'function') { window.lp.toast(message, { type: error ? 'error' : 'success', action, ...(action ? { timeout: 7000 } : {}) }); return; }
     let host = document.getElementById('ws-toast');
@@ -948,9 +996,16 @@
           mapPanel.prepend(notice);
         }
       }
-      // The editor may have scrolled the page to fit; keep the paragraph in view.
-      seg.scrollIntoView({ block: 'nearest', behavior: scrollBehavior() });
+      // The editor may have scrolled the page to fit; keep the paragraph in
+      // view between the sticky chrome and the player (which may just have
+      // grown to say "saved"), bottom first so its edit button stays clear.
       seg.querySelector('.editbtn')?.focus({ preventScroll: true });
+      requestAnimationFrame(() => {
+        if (!seg.isConnected) return;
+        const box = seg.getBoundingClientRect(), floor = visibleBottom() - 8, ceil = readingTop() + 4;
+        if (box.bottom > floor) scrollBy(box.bottom - floor);
+        else if (box.top < ceil) scrollBy(Math.max(box.top - ceil, box.bottom - floor));
+      });
       // On short screens the confirmation toast can sit on the corrected
       // paragraph; lift the paragraph above it once the scroll settles.
       if (result.changed) setTimeout(() => {
@@ -1206,9 +1261,25 @@
     }));
   }
 
+  // While the sheet is open the rest of the page is behind its scrim: make it
+  // inert too, so focus and assistive technology stay inside the sheet.
+  let inerted = [];
+  function setPageInert(on) {
+    inerted.forEach(node => { node.inert = false; });
+    inerted = [];
+    if (!on) return;
+    for (let node = sheet; node && node !== document.body; node = node.parentElement) {
+      for (const sibling of node.parentElement?.children || []) {
+        if (sibling === node || sibling === scrim || sibling.inert || ['SCRIPT', 'STYLE', 'TEMPLATE'].includes(sibling.tagName)) continue;
+        sibling.inert = true;
+        inerted.push(sibling);
+      }
+    }
+  }
   function closeSheet({ restoreFocus = true } = {}) {
     if (!sheet || sheet.hidden) return;
     sheet.hidden = true;
+    setPageInert(false);
     scrim?.remove(); scrim = null;
     document.body.classList.remove('ws-sheet-open');
     if (restoreFocus) sheetContext?.opener?.focus();
@@ -1262,6 +1333,7 @@
     scrim.className = 'ws-scrim';
     scrim.addEventListener('click', () => closeSheet());
     sheet.before(scrim);
+    setPageInert(true);
     if (!phone.matches) {
       const rect = opener.getBoundingClientRect();
       const width = Math.min(340, window.innerWidth - 24);
@@ -1749,6 +1821,7 @@
         notice.hidden = false;
         const card = node.closest('.ws-progress-card, .empty');
         card?.classList.add('ws-run-long');
+        if (card?.dataset.tier) card.dataset.tier = 'attention';
         const title = card?.querySelector('[data-stalled-title]');
         if (title) title.textContent = title.dataset.stalledTitle;
         card?.querySelector('#generation-progress-note')?.setAttribute('hidden', '');
@@ -1757,6 +1830,7 @@
           badge.classList.replace(badge.dataset.state, 'stalled');
           badge.dataset.state = 'stalled';
           badge.dataset.needsAttention = 'true';
+          badge.dataset.tier = 'attention';
           badge.textContent = tr('May have stopped');
         }
       }
@@ -2079,6 +2153,8 @@
         link.dataset.index = String(index);
         link.innerHTML = '<span class="ws-toc-dash" aria-hidden="true"></span><span class="ws-toc-label"></span>';
         link.lastChild.textContent = heading.textContent.trim();
+        link.setAttribute('aria-label', heading.textContent.trim());
+        link.title = heading.textContent.trim();
         item.append(link);
         return item;
       }));
@@ -2088,7 +2164,12 @@
       if (!headings.length || notesPanel.hidden) return;
       let current = 0;
       headings.forEach((heading, index) => { if (heading.getBoundingClientRect().top < 140) current = index; });
-      $$('button[data-index]', list).forEach(link => link.classList.toggle('on', Number(link.dataset.index) === current));
+      $$('button[data-index]', list).forEach(link => {
+        const here = Number(link.dataset.index) === current;
+        link.classList.toggle('on', here);
+        if (here) link.setAttribute('aria-current', 'location');
+        else link.removeAttribute('aria-current');
+      });
     };
     on(list, 'click', event => {
       const link = event.target.closest('button[data-index]');
@@ -2420,12 +2501,20 @@
       }
     }
     // Arrow keys move between items; Tab leaves the menu (and closes it).
+    // (Roving tabindex: the item that holds focus is the menu's one tab stop.)
     $$('button', pickerMenu).forEach(item => { item.tabIndex = -1; });
+    const entry = $('[aria-checked="true"]', pickerMenu) || $('button', pickerMenu);
+    if (entry) entry.tabIndex = 0;
     pickerMenu.hidden = !open;
     pickerButton.setAttribute('aria-expanded', String(open && !top));
     if (!open) pickerOpener = null;
-    if (open) requestAnimationFrame(() => ($('[aria-checked="true"]', pickerMenu) || $('button', pickerMenu))?.focus());
+    if (open) requestAnimationFrame(() => entry?.focus());
   };
+  on(pickerMenu, 'focusin', event => {
+    const item = event.target.closest?.('button');
+    if (!item) return;
+    $$('button', pickerMenu).forEach(other => { other.tabIndex = other === item ? 0 : -1; });
+  });
   on(pickerButton, 'click', event => { event.stopPropagation(); setPicker(pickerMenu.hidden); });
   on(document, 'click', event => { if (pickerMenu && !pickerMenu.hidden && !event.target.closest('.ws-note-picker, #ws-note-picker-menu, [data-m-switch="notes"]')) setPicker(false); });
   on(pickerMenu, 'keydown', event => {
@@ -2466,7 +2555,7 @@
     let top = box;
     // Measure sticky chrome where it rests once the content scrolls under it,
     // so positions are the same before and after it becomes stuck.
-    $$('.ws-tabrow, .ws-topbar, .transcript-toolbar, .note-panel:not([hidden]) .ws-stale-return:not([hidden])').forEach(element => {
+    $$('.ws-tabrow, .ws-topbar, .transcript-toolbar').forEach(element => {
       if (!element.getClientRects().length || element.closest('[hidden]')) return;
       const style = getComputedStyle(element);
       if (style.position !== 'sticky' || style.top === 'auto') return;
@@ -2568,6 +2657,31 @@
   const returnButton = $('[data-return-note]');
   const NOTE_BLOCKS = 'li, p, blockquote, td, th';
   let hintBlock = null, hintHovered = false, returnTarget = null;
+  // The where-you-are row (top of the player) holds the next step for the
+  // current place: find the selected note passage, go back to the note or
+  // Ask, back to the playing paragraph, regenerate a stale note.
+  const focusRow = document.getElementById('ws-focus');
+  if (focusRow) {
+    const adopt = (element, view) => {
+      if (!element) return;
+      element.classList.add('ws-focus-item');
+      element.dataset.focusFor = view;
+      focusRow.append(element);
+    };
+    adopt(sourceHint, 'notes');
+    adopt(returnButton, 'transcript');
+    adopt(followPill, 'transcript');
+    on($('[data-focus-notice-close]', focusRow), 'click', () => hideNotice());
+    const watch = new MutationObserver(syncFocusRow);
+    watch.observe(focusRow, { subtree: true, attributes: true, attributeFilter: ['hidden'] });
+    ['recording-panel-transcript', 'recording-panel-notes', 'recording-panel-mindmap', 'recording-panel-ask'].forEach(id => {
+      const panel = document.getElementById(id);
+      if (panel) watch.observe(panel, { attributes: true, attributeFilter: ['hidden'] });
+    });
+    $$('#recording-panel-notes .note-panel').forEach(panel => watch.observe(panel, { attributes: true, attributeFilter: ['hidden'] }));
+    signal.addEventListener('abort', () => watch.disconnect(), { once: true });
+    syncFocusRow();
+  }
   const noteBlockFrom = node => {
     const element = node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement;
     const block = element?.closest?.(NOTE_BLOCKS);
@@ -2605,65 +2719,46 @@
     const bar = document.getElementById('persistent-player');
     return Math.min(bottom, bar?.getClientRects().length ? bar.getBoundingClientRect().top : bottom);
   };
-  function dockSourceHint() {
-    if (!sourceHint?.classList.contains('ws-source-hint-docked') || sourceHint.hidden) return;
-    sourceHint.style.bottom = `${Math.max(8, window.innerHeight - visibleBottom() + 8)}px`;
+  // A control reached with the keyboard is never left hidden under the
+  // player or the sticky chrome above the text (WCAG 2.4.11).
+  const keepFocusClear = (target = document.activeElement) => {
+    if (!(target instanceof Element) || target.tabIndex < 0 || !target.matches(':focus-visible')) return;
+    if (!shell?.contains(target) || target.closest('#persistent-player, .ws-tabrow, .ws-topbar, .transcript-toolbar, #ws-focus, [role="dialog"], .ask-dock, dialog')) return;
+    const rect = target.getBoundingClientRect();
+    const floor = visibleBottom() - 8, ceil = readingTop() + 4;
+    if (!rect.height || rect.height > (floor - ceil) / 2) return;
+    if (rect.bottom > floor) scrollBy(rect.bottom - floor);
+    else if (rect.top < ceil) scrollBy(rect.top - ceil);
+  };
+  on(document, 'focusin', event => requestAnimationFrame(() => keepFocusClear(event.target)));
+  // The player grows when the where-you-are row says something: keep the
+  // focused control clear of it then too.
+  if (playerBar && 'ResizeObserver' in window) {
+    const watcher = new ResizeObserver(() => requestAnimationFrame(() => keepFocusClear()));
+    watcher.observe(playerBar);
+    signal.addEventListener('abort', () => watcher.disconnect(), { once: true });
   }
+  // The selected passage is named in the where-you-are row with its next
+  // step (find where it was said); the note text itself is never covered.
   const placeSourceHint = block => {
     if (!sourceHint || !block) return;
     const text = blockText(block);
     if (text.length < 4) { hideSourceHint(); return; }
-    const notePanel = block.closest('.note-panel'), body = block.closest('.md');
-    if (sourceHint.parentElement !== notePanel || sourceHint.previousElementSibling !== body) body.after(sourceHint);
     hintBlock = block;
     sourceHint.setAttribute('aria-label', `${sourceStrings.hint_label}: ${text.slice(0, 80)}`);
+    const quote = $('[data-source-hint-quote]', sourceHint);
+    if (quote) quote.textContent = text;
     sourceHint.hidden = false;
-    // Phones: a bar above the player (or the keyboard) that names the passage,
-    // instead of a chip over the next line of text.
-    const docked = phone.matches;
-    sourceHint.classList.toggle('ws-source-hint-docked', docked);
-    if (docked) {
-      const quote = $('[data-source-hint-quote]', sourceHint);
-      if (quote) quote.textContent = text;
-      sourceHint.classList.remove('ws-source-hint-gutter');
-      Object.assign(sourceHint.style, { top: '', left: '', right: '' });
-      dockSourceHint();
-      // The bar must not cover the passage it names: lift the passage clear
-      // of it (short screens, large text), never under the sticky header.
-      requestAnimationFrame(() => {
-        if (sourceHint.hidden || hintBlock !== block) return;
-        const barTop = sourceHint.getBoundingClientRect().top, box = block.getBoundingClientRect();
-        const overlap = box.bottom - (barTop - 8);
-        if (overlap > 0) scroller().scrollBy(0, Math.min(overlap, Math.max(0, box.top - readingTop() - 8)));
-      });
-      return;
-    }
-    sourceHint.style.bottom = '';
-    const panelBox = notePanel.getBoundingClientRect(), blockBox = block.getBoundingClientRect(), bodyBox = body.getBoundingClientRect();
-    const lineHeight = parseFloat(getComputedStyle(block).lineHeight) || 24;
-    const gutter = bodyBox.left - scroller().getBoundingClientRect().left;
-    const wide = !phone.matches && gutter >= 48;
-    sourceHint.classList.toggle('ws-source-hint-gutter', wide);
-    if (wide) {
-      sourceHint.style.top = `${blockBox.top - panelBox.top + (lineHeight - sourceHint.offsetHeight) / 2}px`;
-      sourceHint.style.left = `${bodyBox.left - panelBox.left - sourceHint.offsetWidth - 10}px`;
-      sourceHint.style.right = '';
-    } else {
-      sourceHint.style.top = `${blockBox.bottom - panelBox.top + 2}px`;
-      sourceHint.style.left = '';
-      sourceHint.style.right = `${panelBox.right - bodyBox.right}px`;
-    }
+    syncFocusRow();
+    // The row grows the player: keep the passage clear of it (short screens,
+    // large text), never under the sticky header.
+    requestAnimationFrame(() => {
+      if (sourceHint.hidden || hintBlock !== block) return;
+      const box = block.getBoundingClientRect(), floor = visibleBottom() - 8;
+      if (box.bottom > floor) scrollBy(Math.min(box.bottom - floor, Math.max(0, box.top - readingTop() - 8)));
+    });
   };
   if (sourceHint && sourceStrings) {
-    const finePointer = window.matchMedia('(hover: hover) and (pointer: fine)');
-    on(document, 'pointerover', event => {
-      if (event.pointerType !== 'mouse' || !finePointer.matches) return;
-      if (event.target.closest?.('[data-source-hint]')) { hintHovered = true; return; }
-      hintHovered = false;
-      const block = noteBlockFrom(event.target);
-      if (block) { if (block !== hintBlock) { placeSourceHint(block); markRead(null); } return; }
-      if (!event.target.closest?.('#recording-panel-notes .md') && !document.getSelection()?.anchorNode?.parentElement?.closest?.('#recording-panel-notes .md[contenteditable="true"]:focus')) hideSourceHint();
-    });
     // Keyboard and touch: the block that holds the caret.
     let tappedAt = 0;
     on(document, 'selectionchange', () => {
@@ -2717,25 +2812,25 @@
       const selection = document.getSelection();
       if (!sourceHint.matches(':focus') && !hintHovered && !(selection?.rangeCount && noteBlockFrom(selection.anchorNode))) hideSourceHint();
     }, 0));
+    on(sourceHint, 'pointerenter', () => { hintHovered = true; });
     on(sourceHint, 'pointerleave', () => { hintHovered = false; });
     on(sourceHint, 'click', event => {
       event.preventDefault();
       if (hintBlock) openSourceDialog(hintBlock);
     });
-    on(window, 'resize', () => { if (hintBlock && !sourceHint.hidden) placeSourceHint(hintBlock); });
-    on(window.visualViewport, 'resize', dockSourceHint);
-    on(window.visualViewport, 'scroll', dockSourceHint);
-    // The docked bar follows its passage: once that passage leaves the screen
-    // the bar goes too (unless it holds focus).
+    // The row follows its passage: once that passage leaves the screen the
+    // row lets it go too (unless it holds focus).
     let hintScrollFrame = 0;
-    on(window, 'scroll', () => {
-      if (hintScrollFrame || sourceHint.hidden || !sourceHint.classList.contains('ws-source-hint-docked')) return;
+    const followPassage = () => {
+      if (hintScrollFrame || sourceHint.hidden) return;
       hintScrollFrame = requestAnimationFrame(() => {
         hintScrollFrame = 0;
         const box = hintBlock?.getBoundingClientRect();
         if (!box || box.bottom < readingTop() || box.top > visibleBottom()) hideSourceHint();
       });
-    }, { passive: true });
+    };
+    on(window, 'scroll', followPassage, { passive: true });
+    on(document.querySelector('.recording-pane'), 'scroll', followPassage, { passive: true });
   }
 
   // Phones: a note's provenance (model, time, transcript lineage) folds behind
@@ -2993,45 +3088,41 @@
     $('[data-return-name]', returnButton).textContent = !origin?.ask && origin?.name ? `「${origin.name}」` : '';
     returnButton.title = origin?.ask ? `${tr('Back to Ask')} (Esc)` : origin?.name ? `${sourceStrings.back_to}「${origin.name}」 (Esc)` : '';
   }
-  // Back in a note the transcript has outgrown: a one-line strip joins the
-  // sticky header above the note (it counts toward the reading top), so it
-  // never covers the passage returned to or the text after it.
+  // Back in a note the transcript has outgrown: the where-you-are row says so
+  // with the next step (regenerate), so nothing covers the passage returned to.
   function showStaleReturnBar(panel) {
-    if (!panel?.querySelector('[data-note-stale]:not([hidden])')) return;
-    let bar = panel.querySelector('.ws-stale-return');
-    if (!bar) {
-      bar = document.createElement('div');
-      bar.className = 'ws-stale-return';
-      bar.setAttribute('role', 'status');
+    if (!focusRow || !panel?.querySelector('[data-note-stale]:not([hidden])')) return;
+    let item = $('.ws-focus-stale', focusRow);
+    if (!item) {
+      item = document.createElement('div');
+      item.className = 'ws-focus-item ws-focus-stale';
+      item.dataset.focusFor = 'notes';
+      const icon = document.createElement('span');
+      icon.className = 'ws-focus-stale-icon'; icon.setAttribute('aria-hidden', 'true');
+      icon.innerHTML = '<svg class="i"><use href="#i-alert-circle"></use></svg>';
       const text = document.createElement('span');
+      text.className = 'ws-focus-text';
       text.textContent = tr('This note doesn’t include the transcript changes yet.');
       const regenerate = document.createElement('button');
-      regenerate.type = 'button'; regenerate.className = 'btn sec';
+      regenerate.type = 'button'; regenerate.className = 'btn sec ws-focus-action';
       regenerate.textContent = tr('Regenerate');
       regenerate.setAttribute('aria-label', tr('Regenerate notes…'));
       regenerate.addEventListener('click', () => document.querySelector('[data-open-note-dialog]')?.click(), { signal });
       const close = document.createElement('button');
-      close.type = 'button'; close.className = 'icon-btn ws-stale-close';
+      close.type = 'button'; close.className = 'icon-btn ws-focus-close';
       close.setAttribute('aria-label', tr('Dismiss'));
       close.innerHTML = '<svg class="i" aria-hidden="true"><use href="#i-x"></use></svg>';
       close.addEventListener('click', () => {
-        // The text being read stays put when the strip goes.
-        const top = readingTop();
-        const anchor = [...panel.querySelectorAll('.md > *')].find(item => item.getBoundingClientRect().bottom > top);
-        const before = anchor?.getBoundingClientRect().top;
-        bar.remove();
-        if (anchor) scrollBy(anchor.getBoundingClientRect().top - before);
+        item.hidden = true;
         panel.querySelector('.md')?.focus({ preventScroll: true });
       }, { signal });
-      bar.append(text, regenerate, close);
-      const body = panel.querySelector('.md');
-      if (body) body.before(bar); else panel.append(bar);
+      item.append(icon, text, regenerate, close);
+      focusRow.prepend(item);
     }
-    // It sticks just below the header chrome above it.
-    bar.hidden = true;
-    const box = scroller() === pane ? pane.getBoundingClientRect().top : 0;
-    bar.style.top = `${Math.max(0, Math.round(readingTop() - box))}px`;
-    bar.hidden = false;
+    item.dataset.notePanel = panel.dataset.notePanel || '';
+    item.hidden = false;
+    syncFocusRow();
+    announceStatus(tr('This note doesn’t include the transcript changes yet.'));
   }
   const returnToNote = fromKeyboard => {
     const origin = returnTarget;
@@ -3048,11 +3139,12 @@
     tab.click();
     requestAnimationFrame(() => {
       if (origin.block.isConnected) {
-        // The passage returns to the place it was left; only if the stale
-        // strip would cover it does it sit just below that strip.
-        const place = readingTop() + origin.offset;
+        // The passage returns to the place it was left; if the grown player
+        // would cover it, it moves up just enough (never under the header).
         showStaleReturnBar(origin.block.closest('.note-panel'));
-        scrollBy(origin.block.getBoundingClientRect().top - Math.max(place, readingTop() + 8));
+        scrollBlockTo(origin.block, origin.offset);
+        const box = origin.block.getBoundingClientRect(), floor = visibleBottom() - 8;
+        if (box.bottom > floor) scrollBy(Math.min(box.bottom - floor, Math.max(0, box.top - readingTop() - 8)));
         flashNoteBlock(origin.block);
         recordPosition();
         // Keyboard users land beside the passage they left; touch and mouse

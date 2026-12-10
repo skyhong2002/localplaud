@@ -188,13 +188,15 @@ body:has(#persistent-player.ws-player) .toast-region { bottom: calc(var(--ws-pla
   border: 0; background: none; padding: 2px 4px; border-radius: 5px; cursor: pointer;
   color: var(--c-text-2, #646A73); font: inherit; font-size: 13px; font-variant-numeric: tabular-nums;
 }
-.recording-shell .seg .ts:hover, .recording-shell .seg .ts:focus-visible { color: var(--blue); background: var(--blue-soft); outline: none; }
+.recording-shell .seg .ts:hover { color: var(--blue); background: var(--blue-soft); }
+.recording-shell .seg .ts:focus-visible { color: var(--blue); background: var(--blue-soft); outline: 2px solid var(--blue); outline-offset: 1px; }
 .recording-shell .seg-text { margin: 4px 0 0 4px; font-size: 15px; line-height: 1.65; }
 .recording-shell .seg .w { border-radius: 2px; }
 .recording-shell .seg .w.on { text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--c, var(--fg)) 70%, transparent); text-decoration-thickness: 2px; text-underline-offset: 4px; }
 .recording-shell .seg.active .seg-text { color: var(--fg); }
 .recording-shell .segedit { margin-top: 6px; }
 .recording-shell .segedit textarea { width: 100%; min-height: 64px; font: inherit; font-size: 15px; line-height: 1.7; resize: vertical; }
+.recording-shell .segedit textarea:focus { outline: 2px solid var(--c-focus); outline-offset: 1px; }
 
 .ws-follow-pill {
   position: sticky; bottom: calc(var(--ws-player-h) + 12px); z-index: 31; display: flex; width: fit-content; align-items: center; gap: 7px;
@@ -1468,23 +1470,6 @@ body:has(.recording-shell .seg.editing) .ws-follow-pill { display: none !importa
 .recording-shell .segedit-confirm .btn { min-height: 40px; padding: 0 16px; font-size: 14px; }
 .recording-shell .segedit-confirm .danger-text { color: var(--c-danger, #C42B1F); }
 @media (pointer: coarse) { .recording-shell .segedit-confirm .btn { min-height: 44px; } }
-/* Returning to a note the transcript has outgrown: a one-line strip that
-   sticks under the header (part of the chrome, never over the note text),
-   until dismissed. */
-.recording-shell .ws-stale-return {
-  position: sticky; z-index: 4; margin: 0 0 12px; display: flex; align-items: center; gap: 4px 8px;
-  padding: 4px 4px 4px 12px; border-left: 3px solid var(--c-warn); border-radius: 0 var(--radius-md, 8px) var(--radius-md, 8px) 0;
-  background: var(--c-warn-soft); color: var(--c-text); font-size: 13px; font-weight: 600; line-height: 1.35;
-}
-.recording-shell .ws-stale-return[hidden] { display: none; }
-.recording-shell .ws-stale-return > span { flex: 1 1 auto; min-width: 0; }
-.recording-shell .ws-stale-return .btn { flex: none; min-height: 32px; padding: 0 10px; font-size: 13px; font-weight: 600; white-space: nowrap; }
-.recording-shell .ws-stale-return .ws-stale-close {
-  position: static; flex: none; display: inline-grid; place-items: center; width: 36px; height: 36px; padding: 0;
-  border: 0; border-radius: var(--radius-md, 8px); background: transparent; color: var(--c-text-body); cursor: pointer;
-}
-.recording-shell .ws-stale-return .ws-stale-close:hover { background: var(--c-hover-ui); }
-@media (pointer: coarse) { .recording-shell .ws-stale-return .btn, .recording-shell .ws-stale-return .ws-stale-close { min-height: 40px; min-width: 40px; } }
 /* Phones and narrow windows: the first screen is for the note. Folder and tags
    open with the header chevron; the note's name already sits in the picker, so
    its toolbar keeps only the provenance (i) and actions; at 150% text the
@@ -1515,10 +1500,6 @@ body:has(.recording-shell .seg.editing) .ws-follow-pill { display: none !importa
    row scrolling beneath it never peeks out at the edges. */
 @media (max-width: 820px) {
   .recording-shell .transcript-toolbar { margin-inline: calc(-1 * var(--ws-gutter)); padding-inline: var(--ws-gutter); }
-}
-@media (max-width: 340px) {
-  .recording-shell .ws-stale-return { padding-left: 8px; gap: 2px 4px; }
-  .recording-shell .ws-stale-return .btn { padding: 0 8px; }
 }
 /* In a conversation, Ask's title row and composer stay on screen on every
    layout that gives Ask its own column or sheet (phones, large text, wide
@@ -1583,3 +1564,76 @@ body:has(.recording-shell .seg.editing) .ws-follow-pill { display: none !importa
 .recording-shell .ws-run-long .generate-progress-icon { display: none !important; }
 .recording-shell .ws-run-long .generate-stalled-icon { display: block !important; color: var(--c-warn); }
 .recording-shell .ws-progress-card .ws-run-long .generate-stalled-icon, .recording-shell .ws-progress-card.ws-run-long .generate-stalled-icon { display: inline-block !important; }
+
+/* ------------------------------------------------ where-you-are row
+   The top of the player names where the reader is and the next step: the
+   selected note passage (find it in the transcript), the way back to the
+   note or Ask, back to the playing paragraph, a stale note, and what just
+   happened. One place on every screen; it never floats over the text. */
+.ws-focus { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 0 0 8px; padding: 0 0 8px; border-bottom: 1px solid var(--border); font-size: 14px; }
+.ws-focus[hidden] { display: none !important; }
+.ws-focus > [hidden], .ws-focus > .is-elsewhere,
+.ws-focus[data-view="notes"] > [data-focus-for="transcript"],
+.ws-focus[data-view="transcript"] > [data-focus-for="notes"],
+.ws-focus[data-view="other"] > :not([data-focus-for="any"]) { display: none !important; }
+.ws-focus .ws-focus-action { flex: none; min-height: 36px; padding: 0 12px; font-size: 14px; font-weight: 600; white-space: nowrap; }
+.ws-focus .ws-focus-close { flex: none; display: inline-grid; place-items: center; width: 36px; height: 36px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--c-text-2); cursor: pointer; }
+.ws-focus .ws-focus-close:hover { background: var(--c-hover-ui); }
+.ws-focus .ws-focus-text { flex: 1 1 auto; min-width: 0; }
+/* What just happened. */
+.ws-focus-notice { flex: 1 1 100%; display: flex; align-items: center; gap: 8px; min-width: 0; font-weight: 600; color: var(--c-text); }
+.ws-focus-notice-icon { flex: none; display: inline-grid; color: var(--c-ok); }
+.ws-focus-notice-icon .i { width: 18px; height: 18px; }
+.ws-focus-notice-text { flex: 1 1 auto; min-width: 0; }
+.ws-focus-notice.is-error { color: var(--c-danger); }
+.ws-focus-notice.is-error .ws-focus-notice-icon { color: var(--c-danger); }
+/* A note the transcript has outgrown. */
+.ws-focus-stale { flex: 1 1 100%; display: flex; align-items: center; gap: 8px; min-width: 0; padding: 2px 2px 2px 10px; border-left: 3px solid var(--c-warn); border-radius: 0 8px 8px 0; background: var(--c-warn-soft); font-weight: 600; }
+.ws-focus-stale-icon { flex: none; display: inline-grid; color: var(--c-warn); }
+.ws-focus-stale-icon .i { width: 18px; height: 18px; }
+/* The selected note passage and its next step. */
+#ws-focus .ws-source-hint {
+  position: static !important; inset: auto; flex: 1 1 100%; display: flex; align-items: center; justify-content: flex-start; gap: 8px; min-width: 0; min-height: 40px; padding: 0 12px;
+  border: 1px solid var(--c-accent); border-radius: 8px; background: var(--c-accent-soft, #EEF3FF); color: var(--c-accent); box-shadow: none; font-size: 14px; font-weight: 600; white-space: nowrap;
+}
+#ws-focus .ws-source-hint .ws-source-hint-label { flex: none; }
+#ws-focus .ws-source-hint .ws-source-hint-quote { display: block; flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--c-text-body); font-weight: 400; quotes: "\201C" "\201D"; }
+:lang(zh) #ws-focus .ws-source-hint .ws-source-hint-quote { quotes: "\300C" "\300D"; }
+#ws-focus .ws-source-hint .ws-source-hint-quote::before { content: open-quote; }
+#ws-focus .ws-source-hint .ws-source-hint-quote::after { content: close-quote; }
+/* The way back, and back to the playing paragraph. */
+#ws-focus .ws-return-note { flex: 0 1 auto; min-height: 36px; max-width: 100%; }
+#ws-focus .ws-follow-pill { position: static !important; flex: none; margin: 0; min-height: 36px; padding: 0 12px; border: 1px solid var(--border2); background: var(--panel); color: var(--c-text); box-shadow: none; border-radius: 999px; }
+@media (pointer: coarse) {
+  .ws-focus .ws-focus-action, .ws-focus .ws-focus-close, #ws-focus .ws-return-note, #ws-focus .ws-follow-pill { min-height: 44px; }
+  .ws-focus .ws-focus-close { width: 44px; }
+  #ws-focus .ws-source-hint { min-height: 44px; }
+}
+@media (max-width: 340px) {
+  .ws-focus { font-size: 13px; gap: 4px 6px; }
+  #ws-focus .ws-source-hint { padding: 0 8px; gap: 6px; }
+}
+/* No audio: the row docks at the bottom on its own. */
+.ws-focus-dock { position: sticky; bottom: 0; z-index: 30; padding: 8px 16px 0; background: var(--panel); }
+.ws-focus-dock:has(> .ws-focus[hidden]) { display: none; }
+/* Kept for the editor: the follow pill used to float; while correcting it stays out of the way. */
+
+/* One status component. The header badge, the cards and the in-place
+   notices all read a tier from the same server-side status view, so
+   "working", "needs attention" and "failed" look the same wherever they
+   appear: a coloured edge on a soft wash, with the icon in the tier colour. */
+.recording-shell .ws-status { --ws-tier: var(--c-info); --ws-tier-soft: var(--c-info-soft); border-left: 3px solid var(--ws-tier) !important; background: var(--ws-tier-soft) !important; }
+.recording-shell .ws-status[data-tier="attention"] { --ws-tier: var(--c-warn); --ws-tier-soft: var(--c-warn-soft); }
+.recording-shell .ws-status[data-tier="failed"] { --ws-tier: var(--c-danger); --ws-tier-soft: var(--c-danger-soft); }
+.recording-shell .ws-status[data-tier="done"] { --ws-tier: var(--c-ok); --ws-tier-soft: var(--c-ok-soft); }
+.recording-shell .ws-status > .empty-icon,
+.recording-shell .ws-status > svg:first-child,
+.recording-shell .ws-status .ws-progress-icon { color: var(--ws-tier); }
+.recording-shell .st[data-tier="working"] { color: var(--c-info); background: var(--c-info-soft); }
+.recording-shell .st[data-tier="attention"] { color: var(--c-warn); background: var(--c-warn-soft); }
+.recording-shell .st[data-tier="failed"] { color: var(--c-danger); background: var(--c-danger-soft); }
+.recording-shell .st[data-tier="done"] { color: var(--c-ok); background: var(--c-ok-soft); }
+@media (forced-colors: active) {
+  .recording-shell .ws-status { border-left: 3px solid CanvasText !important; }
+  .recording-shell .st[data-tier] { border: 1px solid CanvasText; }
+}

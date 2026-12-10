@@ -12,6 +12,8 @@
 {% set notes = f.summaries | rejectattr('template', 'equalto', 'mind_map') | list %}
 {% set retry = f.transcription_retry %}
 {% set file_status = retry.file_status or f.status %}
+{# One reading of where the recording stands feeds the badge, the status cards and the banner. #}
+{% set sv = status_view(f, retry) %}
 {# One shared active target keeps the highlighted tab and the initially
    visible panel in lockstep even if either list's ordering changes. #}
 {% set active_note_target = (('saved-' ~ f.selected_note_id) if f.selected_note_id else (('sum-' ~ (f.default_note_id or notes[0].id)) if notes else (('saved-' ~ f.user_notes[0].id) if f.user_notes else none))) %}
@@ -69,7 +71,7 @@
           <div class="recording-meta">
             <span>{{ f.start_time_ms | dt }}</span><span aria-hidden="true">·</span><span>{{ f.duration_ms | dur }}</span>
             <span aria-hidden="true">·</span><span class="ws-source">{{ t(f.scene_label) if f.origin == 'plaud' else t('Local upload') }}</span>
-            <span data-recording-state-separator aria-hidden="true"{% if file_status == 'done' %} hidden{% endif %}>·</span><span class="st {{ 'stalled' if f.stalled_stage else file_status }}" id="recording-state-label" data-state="{{ 'stalled' if f.stalled_stage else file_status }}" data-needs-attention="{{ 'true' if (f.stalled_stage or (retry.file_needs_attention if retry else f.status in ('error', 'partial'))) else 'false' }}" data-retry-scheduled="{{ 'true' if f.retry.next_at else 'false' }}" aria-live="polite"{% if file_status == 'done' %} hidden{% endif %}>{{ t('May have stopped') if f.stalled_stage else t('Transcription failed') if (retry and retry.failed and retry.status != 'interrupted' and file_status == 'error') else t(retry.file_status_label or (('Transcribing…' if f.transcribe_started_ms else 'Generating…') if file_status == 'processing' else file_status)) }}</span>
+            <span data-recording-state-separator aria-hidden="true"{% if file_status == 'done' %} hidden{% endif %}>·</span><span class="st {{ sv.state }}" id="recording-state-label" data-state="{{ sv.state }}" data-tier="{{ sv.tier }}" data-needs-attention="{{ 'true' if (f.stalled_stage or (retry.file_needs_attention if retry else f.status in ('error', 'partial'))) else 'false' }}" data-retry-scheduled="{{ 'true' if f.retry.next_at else 'false' }}" aria-live="polite"{% if file_status == 'done' %} hidden{% endif %}>{{ t(sv.label) }}</span>
             {% if auto_skipped_overlong %}<span>·</span><span class="sub" style="font-size:11.5px">{{ t('Skipped automatically: recording reaches the length cap and is likely accidental. Use Import audio / Resume processing to run it anyway.') }}</span>{% endif %}
           </div>
           {# Name what a partial result is missing and what that means, instead of a bare "partially complete". #}
@@ -78,7 +80,7 @@
           {% if f.transcript and f.diarization and f.diarization.degraded and f.diarization.status not in ('pending', 'running') %}{% set _ = notices.append('Speaker labels unavailable: the transcript is not separated by speaker.') %}{% endif %}
           {% for stage in (f.stages or []) %}{% if stage.status in ('failed', 'degraded') and stage.name in stage_notices %}{% set _ = notices.append(stage_notices[stage.name]) %}{% endif %}{% endfor %}
           {% if notices and file_status != 'processing' %}
-          <div class="ws-stage-notice" role="note">
+          <div class="ws-stage-notice ws-status" data-tier="attention" role="note">
             {{ icon('alert') }}
             <span>{% for notice in notices %}{{ t(notice) }}{% if not loop.last %} {% endif %}{% endfor %}</span>
             {% if (f.has_audio or f.audio_on_demand) and not f.is_trash %}<button type="button" class="btn sec ws-stage-retry" hx-post="/file/{{ f.id }}/reprocess" hx-target="#reprocess-msg" hx-swap="innerHTML">{{ icon('rotate-cw') }}{{ t('Retry failed steps') }}</button>{% endif %}
@@ -115,7 +117,7 @@
     {# Recovery for this recording sits in the reading column, so Ask keeps
        its full-height column beside it. #}
     {% if retry %}
-    <section class="transcription-retry" data-transcription-retry data-status-url="/file/{{ f.id }}/transcription-retry?include_details=true&amp;return_to={{ return_to_param }}" aria-labelledby="transcription-retry-title">
+    <section class="transcription-retry ws-status" data-tier="{{ retry.tier or 'working' }}" data-transcription-retry data-status-url="/file/{{ f.id }}/transcription-retry?include_details=true&amp;return_to={{ return_to_param }}" aria-labelledby="transcription-retry-title">
       <h2 id="transcription-retry-title" tabindex="-1">{{ t('Speech recognition') }}</h2>
       {% with file_id = f.id %}{% include "_transcription_retry.html" %}{% endwith %}
       <p class="transcription-retry-feedback" role="status" aria-atomic="true" data-retry-feedback></p>
@@ -123,7 +125,7 @@
     {% endif %}
     {% set show_processing_error = f.error and not retry.intent_id and (not retry.failed or retry.pipeline_error) %}
     {% if show_processing_error and (notes or retry) %}<details class="recording-recovery" style="margin:8px 0;color:var(--muted);font-size:12px"><summary style="cursor:pointer">{{ t('Processing details') }} · {{ t('Processing paused') }}</summary>{% endif %}
-    {% if show_processing_error %}<div class="recording-alert">{{ icon('alert') }}<div class="recording-alert-body"><strong>{{ t('Processing paused') }}</strong>{% set paused_reason = failure_reason(f.error) %}{% if paused_reason %}<div class="sub">{{ t(paused_reason) }}</div>{% endif %}<div class="sub" style="font-size:11.5px;margin-top:3px">{% if f.retry.exhausted %}{{ t('Resume with the active AI profile and a fresh retry budget.') }}{% elif f.retry.next_at %}{{ t('Automatic retry scheduled for') }} {{ f.retry.next_at }}.{% else %}{{ t('Resume the missing or failed stages when ready.') }}{% endif %}</div><details class="technical-error"><summary>{{ t('Technical details') }}</summary><div>{{ f.error }}</div></details></div>{% if f.has_audio %}<div class="recording-alert-actions"><button class="icon-action" hx-post="/file/{{ f.id }}/reprocess" hx-target="#reprocess-msg" hx-swap="innerHTML">{{ t('Resume') }}</button></div>{% endif %}</div>{% endif %}
+    {% if show_processing_error %}<div class="recording-alert ws-status" data-tier="attention">{{ icon('alert') }}<div class="recording-alert-body"><strong>{{ t('Processing paused') }}</strong>{% set paused_reason = failure_reason(f.error) %}{% if paused_reason %}<div class="sub">{{ t(paused_reason) }}</div>{% endif %}<div class="sub" style="font-size:11.5px;margin-top:3px">{% if f.retry.exhausted %}{{ t('Resume with the active AI profile and a fresh retry budget.') }}{% elif f.retry.next_at %}{{ t('Automatic retry scheduled for') }} {{ f.retry.next_at }}.{% else %}{{ t('Resume the missing or failed stages when ready.') }}{% endif %}</div><details class="technical-error"><summary>{{ t('Technical details') }}</summary><div>{{ f.error }}</div></details></div>{% if f.has_audio %}<div class="recording-alert-actions"><button class="icon-action" hx-post="/file/{{ f.id }}/reprocess" hx-target="#reprocess-msg" hx-swap="innerHTML">{{ t('Resume') }}</button></div>{% endif %}</div>{% endif %}
     {% if show_processing_error and (notes or retry) %}</details>{% endif %}
 
     <div class="tabpanel" id="recording-panel-transcript" role="tabpanel" aria-labelledby="recording-tab-transcript" data-panel="transcript" {% if active_tab != 'transcript' %}hidden{% endif %}>
@@ -278,7 +280,7 @@
       </div>
       {% endif %}
       {% if f.transcript and (notes or f.user_notes) %}<button type="button" class="ws-source-hint" data-source-hint hidden>{{ icon("search") }}<span class="ws-source-hint-label">{{ t('Find in transcript') }}</span><span class="ws-source-hint-quote" data-source-hint-quote aria-hidden="true"></span></button>{% endif %}
-      <p class="ws-note-stale" data-speaker-note-warning role="status" {% if not f.speaker_note_unresolved %}hidden{% endif %}>{{ t('Some older notes contain names that could not be linked safely. Review them before relying on speaker attribution.') }}</p>
+      <p class="ws-note-stale ws-status" data-tier="attention" data-speaker-note-warning role="status" {% if not f.speaker_note_unresolved %}hidden{% endif %}>{{ t('Some older notes contain names that could not be linked safely. Review them before relying on speaker attribution.') }}</p>
       {# QA W2: generation lives in the tab row's + menu (and the empty-state CTA);
          this disclosure only hosts the dialog trigger, so it never renders as a
          second navigation level above the note. #}
@@ -302,7 +304,7 @@
       </div>
       {% elif f.notes_state.status in ('pending', 'running') and file_status == 'processing' %}
       {% set notes_stalled = f.stalled_stage == 'notes' %}
-      <div class="ws-progress-card{% if notes_stalled %} ws-run-long{% endif %}" data-generation-progress data-static-title role="status">
+      <div class="ws-progress-card ws-status{% if notes_stalled %} ws-run-long{% endif %}" data-tier="{{ 'attention' if notes_stalled else 'working' }}" data-generation-progress data-static-title role="status">
         <span class="ws-progress-icons">{{ icon('rotate-cw', none, cls='generate-progress-icon') }}{{ icon('alert-circle', none, cls='generate-stalled-icon') }}</span>
         <div><strong id="generation-progress-title" data-stalled-title="{{ t('Note generation may have stopped') }}">{{ t('Note generation may have stopped') if notes_stalled else t('Generating notes…') }}</strong><div class="sub" id="generation-progress-note"{% if notes_stalled %} hidden{% endif %}>{{ t('This page updates automatically when results are ready.') }}</div>{% if f.notes_state.started_ms %}<div class="sub ws-elapsed" data-elapsed-since="{{ f.notes_state.started_ms }}" data-elapsed-warn="{{ f.notes_warn_minutes }}"></div>
           {% with stalled = notes_stalled, retry_notes = f.has_local_transcript and not f.is_trash %}{% include "_stalled_notice.html" %}{% endwith %}{% endif %}</div>
@@ -313,7 +315,7 @@
       {% if f.transcript %}<p class="ws-source-tip" data-source-tip hidden><span class="ws-tip-fine">{{ t('Tip: click any line of a note (or use ↑ ↓ and Enter) to find where it was said in the transcript and play it.') }}</span><span class="ws-tip-touch">{{ t('Tip: select any line of a note to find where it was said in the transcript and play it.') }}</span><button type="button" class="popover-close" data-source-tip-close aria-label="{{ t('Dismiss') }}">{{ icon('x') }}</button></p>{% endif %}
     {% for s in notes %}
     <div class="note-panel" data-note-panel="sum-{{ s.id }}" {% if ('sum-' ~ s.id) != active_note_target %}hidden{% endif %}>
-      <p class="ws-note-stale" data-note-stale role="status" {% if not s.stale %}hidden{% endif %}>{{ t('This note is out of date. You can still read it; regenerate it to include transcript changes.') }}{% if f.has_local_transcript and not f.is_trash %} <button type="button" class="ws-link-button" data-open-note-generation>{{ t('Regenerate notes…') }}</button>{% endif %}</p>
+      <p class="ws-note-stale ws-status" data-tier="attention" data-note-stale role="status" {% if not s.stale %}hidden{% endif %}>{{ t('This note is out of date. You can still read it; regenerate it to include transcript changes.') }}{% if f.has_local_transcript and not f.is_trash %} <button type="button" class="ws-link-button" data-open-note-generation>{{ t('Regenerate notes…') }}</button>{% endif %}</p>
       <div class="ws-note-head">
         <div class="ws-provenance sub" data-note-provenance>{% if s.source in ('cloud', 'plaud') %}<span class="chip plaud-note-chip">Plaud</span> · {{ t('Read-only') }}{% else %}<span class="ws-prov-template">{{ icon('template') }}{{ s.template_name }}{% if s.template_version %} · v{{ s.template_version }}{% endif %}</span>{% if s.provider %}<span class="ws-prov-model" title="{{ t('Generated by') }}">{{ icon('sparkles') }}{{ s.provider }}{% if s.model %}:{{ s.model }}{% endif %}</span>{% endif %}{% if s.created_at %}<span>{{ s.created_ms | dt if s.created_ms else s.created_at }}</span>{% endif %}<span>{{ t('Generated from') }} {{ lineage(s.lineage_label) }}{% if s.input_transcript_source %} · {{ s.input_transcript_source }}{% endif %}</span>{% if s.restored_from_revision %}<span>{{ t('restored from version') }} {{ s.restored_from_revision }}</span>{% endif %}{% endif %}</div>
         <div style="display:flex;gap:6px;align-items:center;flex:none">
@@ -375,7 +377,7 @@
       {# While notes are being generated the progress card above is the whole
          story; an empty "No notes yet" card beneath it read as a contradiction. #}
       {% set transcribing = not f.has_local_transcript and f.processing_active and not retry.failed %}
-      {% if not notes_generating %}<div class="empty generate-empty ws-notes-empty{% if transcribing and f.stalled_stage == 'transcribe' %} ws-run-long{% endif %}"{% if transcribing %} data-transcribing{% endif %}>
+      {% if not notes_generating %}<div class="empty generate-empty ws-notes-empty{% if transcribing %} ws-status{% endif %}{% if transcribing and f.stalled_stage == 'transcribe' %} ws-run-long{% endif %}"{% if transcribing %} data-transcribing data-tier="{{ 'attention' if f.stalled_stage == 'transcribe' else 'working' }}"{% endif %}>
         {% if transcribing %}{{ icon('rotate-cw', none, cls='empty-icon generate-progress-icon') }}{{ icon('alert-circle', none, cls='empty-icon generate-stalled-icon') }}
         <strong class="empty-title">{{ t('Transcribing…') }}</strong>
         <span class="sub empty-sub">{{ t('Notes are generated automatically once the transcript is ready. This page updates by itself.') }}</span>
@@ -408,13 +410,13 @@
       {% set map_view = mindmaps[-1] if mindmaps else (f.stale_mind_map if f.mind_map_out_of_date else none) %}
       {% if f.mind_map_out_of_date and not mindmaps %}
       {% if f.mind_map_rebuild_in_progress %}
-      <div class="empty generate-empty ws-mm-stale" data-generation-progress data-static-title>
+      <div class="empty generate-empty ws-mm-stale ws-status" data-tier="working" data-generation-progress data-static-title>
         {{ icon('rotate-cw', none, cls='empty-icon generate-progress-icon') }}
         <strong class="empty-title" id="generation-progress-title">{{ t('Rebuilding mind map…') }}</strong>
         <span class="sub empty-sub" aria-live="polite" id="generation-progress-note">{{ t('This page updates automatically when results are ready.') }}</span>
       </div>
       {% elif f.mind_map_rebuild_available %}
-      <div class="empty generate-empty ws-mm-stale">
+      <div class="empty generate-empty ws-mm-stale ws-status" data-tier="attention">
         {{ icon('rotate-cw', none, cls='empty-icon') }}
         <strong class="empty-title">{{ t('Mind map is out of date.') }}</strong>
         <span class="sub empty-sub">{{ t('The notes it was built from have changed. Rebuild it from the current notes — the notes stay untouched and the previous mind map is kept in version history.') }}</span>
@@ -423,7 +425,7 @@
         <span id="mindmap-rebuild-result" class="sub" aria-live="polite"></span>
       </div>
       {% else %}
-      <div class="empty generate-empty ws-mm-stale">
+      <div class="empty generate-empty ws-mm-stale ws-status" data-tier="attention">
         {{ icon('rotate-cw', none, cls='empty-icon') }}
         <strong class="empty-title">{{ t('Mind map is out of date.') }}</strong>
         <span class="sub empty-sub">{{ t('The notes or transcript it was built from have changed. Regenerate notes to rebuild it; the previous mind map stays in version history.') }}</span>
@@ -539,6 +541,7 @@
     {% if ask_enabled %}<button class="ws-ask-pin" type="button" data-open-ask-sheet {% if not f.has_local_transcript %}hidden{% endif %}>{{ icon('sparkles') }}<span>{{ t('Ask about this recording…') }}</span></button>{% endif %}
     {% if f.has_audio or f.audio_on_demand %}
     <section id="persistent-player" class="recording-player ws-player" aria-label="{{ t('Audio player') }}">
+      {% include "_focus_row.html" %}
       <audio id="player" preload="metadata" src="/audio/{{ f.id }}"></audio>
       <div class="ws-player-row">
         <div class="player-transport">
@@ -560,6 +563,8 @@
         <button class="icon-action icon-only ws-shortcuts-btn" type="button" id="player-shortcuts" aria-label="{{ t('Keyboard shortcuts') }}" data-tooltip="{{ t('Keyboard shortcuts') }} (?)">{{ icon('keyboard') }}</button>
       </div>
     </section>
+    {% else %}
+    <div class="ws-focus-dock">{% include "_focus_row.html" %}</div>
     {% endif %}
   </section>
   </div>
@@ -982,6 +987,9 @@
       }
       node.hidden = done;
       if (node.textContent !== label) node.textContent = label;
+      // Same tiers as the server's status_view.
+      const tier = ({ done: 'done', metadata_only: 'done', error: 'failed', failed: 'failed', stalled: 'attention', processing: 'working', downloading: 'working', discovered: 'working' })[status] || (needsAttention ? 'attention' : 'working');
+      if (node.dataset.tier !== undefined && node.dataset.tier !== tier) node.dataset.tier = tier;
     };
     setBadge(badge);
     badgeSeparator.hidden = done;
@@ -1199,6 +1207,7 @@
           const replacement = focused?.id && updated.querySelector('#' + CSS.escape(focused.id));
           body.replaceWith(updated);
           body = updated;
+          if (updated.dataset.tier) retryPanel.dataset.tier = updated.dataset.tier;
           if (focused) (replacement || retryPanel.querySelector('h2')).focus({preventScroll:true});
         }
         const details = recordingShell.querySelector('#processing-details');

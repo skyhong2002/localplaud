@@ -14,6 +14,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 
 def _client(monkeypatch, tmp_path):
     from fastapi.testclient import TestClient
@@ -109,6 +111,52 @@ def test_stopped_run_header_and_card_use_the_same_word(monkeypatch, tmp_path):
     html = c.get("/file/asr?tab=notes").text
     badge = html.split('id="recording-state-label"', 1)[1].split("</span>", 1)[0].rsplit(">", 1)[1]
     assert badge == "Transcription interrupted"
+    assert 'data-tier="attention"' in html.split('id="recording-state-label"', 1)[0][-200:] + html.split('id="recording-state-label"', 1)[1][:200]
+    section = html[html.index('<section class="transcription-retry'):]
+    assert 'data-tier="attention"' in section[: section.index(">")]
+
+
+@pytest.mark.parametrize(
+    ("f", "retry", "tier", "state", "label"),
+    [
+        ({"status": "processing", "stalled_stage": "transcribe"}, None, "attention", "stalled", "May have stopped"),
+        ({"status": "error"}, {"failed": True, "status": "retry_failed", "file_status": "error"},
+         "failed", "error", "Transcription failed"),
+        ({"status": "processing", "transcribe_started_ms": 1}, None, "working", "processing", "Transcribing…"),
+        ({"status": "processing"}, None, "working", "processing", "Generating…"),
+        ({"status": "processing"}, {"file_status": "partial", "file_status_label": "Waiting for processing",
+                                    "file_needs_attention": False}, "working", "partial", "Waiting for processing"),
+        ({"status": "processing"}, {"file_status": "partial", "file_status_label": "Transcription interrupted",
+                                    "file_needs_attention": True}, "attention", "partial", "Transcription interrupted"),
+        ({"status": "partial"}, None, "attention", "partial", "partial"),
+        ({"status": "done"}, None, "done", "done", "done"),
+    ],
+)
+def test_status_view_gives_one_tier_and_word_per_state(f, retry, tier, state, label):
+    from localplaud.api.app import _status_view
+
+    view = _status_view(f, retry)
+    assert (view["tier"], view["state"], view["label"]) == (tier, state, label)
+
+
+@pytest.mark.parametrize(
+    ("status", "problem", "waiting", "tier"),
+    [
+        ("completed", None, False, "done"),
+        ("running", None, False, "working"),
+        ("queued", None, False, "working"),
+        ("queued", None, True, "attention"),
+        ("queued", "Check the active profile before retrying transcription.", False, "failed"),
+        ("interrupted", None, False, "attention"),
+        ("unverified", None, False, "attention"),
+        ("retry_failed", None, False, "failed"),
+        ("failed", None, False, "failed"),
+    ],
+)
+def test_speech_card_tier_matches_its_status(status, problem, waiting, tier):
+    from localplaud.api.app import _retry_tier
+
+    assert _retry_tier(status, problem, waiting) == tier
 
 
 def test_stalled_note_generation_offers_retry_in_place(monkeypatch, tmp_path):

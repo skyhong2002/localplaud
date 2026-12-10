@@ -574,8 +574,49 @@ def _failure_reason(*errors) -> str:
     return ""
 
 
+_STATUS_TIER = {
+    "done": "done", "metadata_only": "done",
+    "error": "failed", "failed": "failed",
+    "processing": "working", "downloading": "working", "discovered": "working",
+}
+
+
+def _retry_tier(status, problem=None, waiting=False) -> str:
+    """One status vocabulary for the speech-recognition card and the header."""
+    if status == "completed":
+        return "done"
+    if status in {"interrupted", "unverified"} or waiting:
+        return "attention"
+    if status in {"running", "queued"} and not problem:
+        return "working"
+    return "failed"
+
+
+def _status_view(f, retry=None) -> dict:
+    """Where a recording stands, judged once for the header badge, the status
+    card and the banner: a tier (working, attention, failed, done), the words
+    to show, and the state name the page's polling script keeps updated."""
+    get = retry.get if isinstance(retry, dict) else (lambda _key, default=None: default)
+    file_status = get("file_status") or f.get("status")
+    stalled = f.get("stalled_stage")
+    if stalled:
+        title = "Transcription may have stopped" if stalled == "transcribe" else "Note generation may have stopped"
+        return {"tier": "attention", "state": "stalled", "label": "May have stopped", "title": title}
+    if get("failed") and get("status") != "interrupted" and file_status == "error":
+        return {"tier": "failed", "state": "error", "label": "Transcription failed", "title": "Transcription failed"}
+    if file_status == "processing":
+        label = get("file_status_label") or ("Transcribing…" if f.get("transcribe_started_ms") else "Generating…")
+        return {"tier": "working", "state": "processing", "label": label, "title": label}
+    label = get("file_status_label") or file_status
+    tier = _STATUS_TIER.get(file_status)
+    if tier is None:
+        tier = "attention" if get("file_needs_attention", file_status in {"partial", "degraded"}) else "working"
+    return {"tier": tier, "state": file_status, "label": label, "title": label}
+
+
 templates.env.filters["dt"] = _fmt_dt
 templates.env.globals["failure_reason"] = _failure_reason
+templates.env.globals["status_view"] = _status_view
 templates.env.filters["dur"] = _fmt_dur
 templates.env.filters["mmss"] = _mmss
 templates.env.filters["markdown"] = _render_markdown
@@ -3530,6 +3571,7 @@ def _transcription_retry_state(
         "unverified_lease": unverified_lease,
         "retry_scheduled": bool(recording.pipeline_next_retry_at),
         "speech_failed": speech_failed,
+        "tier": _retry_tier(status, problem, waiting),
     }
 
 

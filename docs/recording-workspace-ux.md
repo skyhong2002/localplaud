@@ -61,3 +61,21 @@ Six equally weighted dimensions, each scored 0–10 per screen/state and average
 per reviewer before reviewers are averaged with equal weight: task completion,
 information hierarchy, readability and density, interaction and error recovery,
 cross-screen consistency, and accessibility.
+
+## Accessibility evidence
+
+Each round also records automated checks in headless Chromium (Playwright).
+They are not real-device or screen-reader testing, and reports must say so.
+
+- axe-core with the WCAG 2.0/2.1/2.2 A and AA rules on every step of the fixed
+  task (source dialog, paragraph editor, speaker sheet, Ask with citations, mind
+  map) and on each state recording, at `m` and `d`; the target is zero
+  violations, and any remaining one is listed with its cause.
+- An ARIA (accessibility-tree) snapshot of each scanned state.
+- The fixed task done with the keyboard only, logged per key step: focused
+  element, whether it is visible (not under the player or sticky bars), whether
+  a focus ring is drawn, and what the live region announced (`d`, `dL`).
+- `prefers-reduced-motion: reduce` (nothing keeps animating) and
+  `forced-colors: active` (screenshots, and a Tab walk confirming focus
+  outlines stay drawn).
+- 200 % browser zoom is the `dL` viewport.

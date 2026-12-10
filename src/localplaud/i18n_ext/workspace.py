@@ -65,6 +65,7 @@ ZH_HANT_TW = {
     "re-running… refresh in a moment": "正在重新處理，稍後重新整理即可看到結果。",
     "could not start reprocessing": "無法開始重新處理。",
     "Back to Ask": "返回詢問",
+    "Where you are": "目前位置",
     "Correction undone. Both versions stay in the history.": "已復原修正，兩個版本都保留在歷史紀錄中。",
     "Playing from {time}": "從 {time} 開始播放",
     "Migrating from Plaud?": "從 Plaud 搬移？",
