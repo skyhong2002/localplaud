@@ -88,6 +88,7 @@
     {# Two plain choices: pick another model in Settings, or retry as is. #}
     {% if change_model %}<a id="retry-choose-model" class="btn" href="/settings#group-processing">{{ t('Choose a smaller speech model') if out_of_memory else t('Choose another speech model') }}</a>{% endif %}
     <button id="retry-start" type="submit" class="{{ 'btn sec' if change_model else 'btn' }}" aria-describedby="transcription-retry-selection">{{ t('Retry with the same model') if change_model else (t('Start new transcription retry') if retry.intent_id else t('Retry transcription')) }}</button>
+    {% if change_model %}<p class="sub retry-model-scope">{{ t('The speech model is chosen in Settings, so a change applies to this retry and to later recordings.') }}</p>{% endif %}
   </form>
   {% endif %}
   {% endif %}

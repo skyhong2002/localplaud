@@ -77,7 +77,10 @@ def test_without_a_worker_lease_no_progress_is_claimed(monkeypatch, tmp_path):
     html = c.get("/file/asr?tab=notes").text
     assert "data-transcribing" not in html
     assert "data-elapsed-since" not in html
-    assert "No notes yet." in html
+    # The stopped speech-recognition card says what to do; the notes area only
+    # says when notes will come, instead of a second "No notes yet" card.
+    assert "No notes yet." not in html
+    assert "Notes are made from the transcript once speech recognition succeeds." in html
 
 
 def test_a_recent_run_is_not_called_stalled(monkeypatch, tmp_path):

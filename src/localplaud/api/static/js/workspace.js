@@ -692,6 +692,25 @@
       tab?.focus({ preventScroll: true });
     }
   });
+  // The Ask source last played stays marked (in the list and in the answer
+  // text), so coming back to the conversation shows where listening left off.
+  const markPlayedSource = button => {
+    const thread = button.closest('.ask-thread') || button.closest('#recording-panel-ask');
+    const number = button.dataset.cite || button.dataset.citeRef;
+    if (!thread || !number) return;
+    thread.querySelectorAll('.is-played').forEach(item => { item.classList.remove('is-played'); item.removeAttribute('aria-current'); });
+    thread.querySelectorAll('.ask-played-badge').forEach(item => item.remove());
+    thread.querySelectorAll(`[data-cite="${CSS.escape(number)}"], [data-cite-ref="${CSS.escape(number)}"]`).forEach(item => {
+      item.classList.add('is-played');
+      item.setAttribute('aria-current', 'true');
+      if (item.dataset.cite) {
+        const badge = document.createElement('span');
+        badge.className = 'ask-played-badge';
+        badge.textContent = tr('Just played');
+        item.querySelector('.ts')?.append(badge);
+      }
+    });
+  };
   // Click a word or paragraph to seek; timestamp buttons and Ask citations
   // carry data-seek. Editing controls never seek.
   on(document, 'click', event => {
@@ -700,6 +719,7 @@
       event.preventDefault();
       if (!player) return;
       const seconds = parseFloat(seekButton.dataset.seek) || 0;
+      if (seekButton.closest('#recording-panel-ask')) markPlayedSource(seekButton);
       // A played Ask citation is always shown in the transcript, with a way
       // straight back: to the conversation on phones (Ask covers the page),
       // to the note passage on wider screens where Ask stays docked.
@@ -1394,9 +1414,33 @@
     if (input && scope === 'segment') input.placeholder = tr('Speaker name');
     // Names from other recordings, and what renaming to an existing name
     // does, belong to renaming; picking who said one paragraph needs neither.
-    const recent = $('[data-recent-names]', sheet), hint = $('.ws-hint', sheet);
+    const recent = $('[data-recent-names]', sheet);
     if (recent) recent.hidden = scope === 'segment';
-    if (hint) hint.hidden = scope === 'segment';
+    describeSheetEffect();
+  }
+  // One line under the field says exactly what Save will change, before it
+  // is pressed: this paragraph only, a rename, or a merge of two speakers.
+  function describeSheetEffect() {
+    const effect = $('[data-sheet-effect]', sheet), hint = $('.ws-hint', sheet);
+    if (!effect || !sheetContext) return;
+    const scope = sheet.querySelector('input[name="scope"]:checked')?.value || 'all';
+    const { key, chosen } = sheetContext;
+    const typed = $('#ws-speaker-name', sheet)?.value.trim() || '';
+    const quote = value => (document.documentElement.lang || '').startsWith('zh') ? `「${value}」` : `“${value}”`;
+    let text = '', merge = false;
+    if (scope === 'segment' || !key) {
+      text = chosen && chosen !== key
+        ? tr('Only this paragraph changes, to {to}.').replace('{to}', quote(speakerLabel(chosen)))
+        : tr('Only this paragraph changes. Pick who said it.');
+    } else if (chosen && chosen !== key) {
+      merge = true;
+      text = tr('Every paragraph of {from} becomes {to}: the two speakers are merged.').replace('{from}', quote(speakerLabel(key))).replace('{to}', quote(speakerLabel(chosen)));
+    } else if (typed && typed !== speakerLabel(key)) {
+      text = tr('Renames {from} to {to} in every paragraph.').replace('{from}', quote(speakerLabel(key))).replace('{to}', quote(typed));
+    }
+    effect.textContent = text;
+    effect.hidden = !text;
+    if (hint) hint.hidden = !merge;
   }
   on(document, 'change', event => { if (event.target.matches?.('#ws-speaker-sheet input[name="scope"]')) titleSheetForScope(); });
   function openSheet(opener) {
@@ -1486,6 +1530,7 @@
     $('#ws-speaker-name', sheet).value = state.speakers.get(choice.dataset.key) || '';
     $('#ws-speaker-name', sheet).placeholder = speakerLabel(choice.dataset.key);
     $$('.ws-speaker-choice', sheet).forEach(item => item.setAttribute('aria-pressed', String(item === choice)));
+    describeSheetEffect();
   });
   on(sheet && $('#ws-speaker-name', sheet), 'input', () => {
     if (!sheetContext) return;
@@ -1493,6 +1538,7 @@
     const match = [...state.speakers.keys()].find(key => speakerLabel(key) === typed);
     sheetContext.chosen = match || null;
     $$('.ws-speaker-choice', sheet).forEach(item => item.setAttribute('aria-pressed', String(item.dataset.key === match)));
+    describeSheetEffect();
   });
   on(sheet && $('[data-sheet-form]', sheet), 'submit', async event => {
     event.preventDefault();
@@ -3032,8 +3078,8 @@
     on(document.querySelector('.recording-pane'), 'scroll', followPassage, { passive: true });
   }
 
-  // Phones: a note's provenance (model, time, transcript lineage) folds behind
-  // one "Details" button so the note itself starts on the first screen.
+  // A note's provenance (model, time, source) folds behind one "Details"
+  // button so the note itself leads; phones fold the lineage too.
   $$('[data-note-provenance]').forEach(provenance => {
     if (provenance.children.length < 2 || $('.ws-prov-toggle', provenance)) return;
     const toggle = document.createElement('button');
@@ -3048,7 +3094,7 @@
       const open = provenance.classList.toggle('ws-prov-open');
       toggle.setAttribute('aria-expanded', String(open));
     }, { signal });
-    provenance.firstElementChild.after(toggle);
+    (provenance.querySelector(':scope > .ws-prov-lineage') || provenance.firstElementChild).after(toggle);
   });
 
   // One-time tip so "Find in transcript" is discoverable before the first
@@ -3386,10 +3432,10 @@
       setReturnTarget(null);
       ($('[data-open-ask-sheet]:not([hidden])') || document.getElementById('open-ask-dock'))?.click();
       askNotePlace = origin.note || null;
-      // Keyboard: back on the citation that was played, after Ask has placed
-      // its own focus on the conversation.
+      // Back on the citation that was played (now marked), after Ask has
+      // placed its own focus on the conversation: by keyboard or touch alike.
       const cite = origin.cite;
-      if (fromKeyboard && cite) requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (cite) requestAnimationFrame(() => requestAnimationFrame(() => {
         if (cite.isConnected && cite.getClientRects().length) { cite.focus({ preventScroll: true }); cite.scrollIntoView?.({ block: 'nearest' }); }
       }));
       return;

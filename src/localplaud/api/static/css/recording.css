@@ -160,7 +160,9 @@ body:has(#persistent-player.ws-player) .toast-region { bottom: calc(var(--ws-pla
   position: relative; padding: 16px 12px; margin: 0; border-radius: 6px;
   transition: background-color .3s ease, color .3s ease; scroll-margin: 112px 0 120px;
 }
-.recording-shell .seg:hover { background: var(--c-hover, #F7F7F7); }
+/* Hover is a faint tint only; the playing paragraph keeps the stronger tint
+   and the bar on its left, so the two never look alike. */
+.recording-shell .seg:hover { background: color-mix(in srgb, var(--fg) 2.5%, transparent); }
 .recording-shell .seg .seg-text { color: var(--c-text-body, #3D3D3D); }
 /* Playing is neutral (grey tint, dark edge): speaker colours stay on the dot,
    blue marks a found or cited passage, green a saved correction. */
@@ -194,7 +196,7 @@ body:has(#persistent-player.ws-player) .toast-region { bottom: calc(var(--ws-pla
 .recording-shell .seg .ts:focus-visible { color: var(--blue); background: var(--blue-soft); outline: 2px solid var(--blue); outline-offset: 1px; }
 .recording-shell .seg-text { margin: 4px 0 0 4px; font-size: 15px; line-height: 1.65; }
 .recording-shell .seg .w { border-radius: 2px; }
-.recording-shell .seg .w.on { text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--fg) 70%, transparent); text-decoration-thickness: 2px; text-underline-offset: 4px; }
+.recording-shell .seg .w.on { background: color-mix(in srgb, var(--c-accent, #0062CC) 13%, transparent); border-radius: 3px; box-decoration-break: clone; -webkit-box-decoration-break: clone; text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--fg) 70%, transparent); text-decoration-thickness: 2px; text-underline-offset: 4px; }
 .recording-shell .seg.active .seg-text { color: var(--fg); }
 .recording-shell .segedit { margin-top: 6px; }
 .recording-shell .segedit textarea { width: 100%; min-height: 64px; font: inherit; font-size: 15px; line-height: 1.7; resize: vertical; }
@@ -275,9 +277,11 @@ body:has(#persistent-player.ws-player) .toast-region { bottom: calc(var(--ws-pla
   border: 1px solid var(--border); border-radius: 12px; background: linear-gradient(180deg, var(--panel), color-mix(in srgb, #8F53ED 5%, var(--panel)));
 }
 .ws-progress-card :is(.nav-icon, .i) { width: 20px; height: 20px; }
-.ws-progress-bar { grid-column: 1 / -1; height: 4px; border-radius: 999px; background: var(--panel2); overflow: hidden; }
-.ws-progress-bar span { display: block; width: 35%; height: 100%; border-radius: inherit; background: var(--ws-ai-gradient); animation: ws-progress 1.6s ease-in-out infinite; }
-@keyframes ws-progress { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
+.ws-progress-bar { grid-column: 1 / -1; height: 6px; border-radius: 999px; background: var(--panel2); overflow: hidden; }
+/* No percentage is known, so the bar never looks like one: moving stripes
+   across the whole track (still stripes with reduced motion). */
+.ws-progress-bar span { display: block; width: 100%; height: 100%; border-radius: inherit; background: repeating-linear-gradient(-45deg, color-mix(in srgb, #8F53ED 55%, transparent) 0 8px, color-mix(in srgb, #8F53ED 18%, transparent) 8px 16px); background-size: 45.25px 100%; animation: ws-progress 1.2s linear infinite; }
+@keyframes ws-progress { to { background-position: 45.25px 0; } }
 .ws-empty-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 4px; }
 
 /* Template chooser dialog */
@@ -303,6 +307,11 @@ body:has(#persistent-player.ws-player) .toast-region { bottom: calc(var(--ws-pla
 .recording-shell .mindmap-tree { justify-content: safe center; }
 .recording-shell .mm-label { position: relative; border-color: color-mix(in srgb, var(--mm-branch, var(--border2)) 45%, var(--border2)); }
 .recording-shell .mm-node:not(.mm-root) > .mm-label { box-shadow: inset 3px 0 0 var(--mm-branch, transparent); }
+/* Readable node text, and room so the branch-count badge on the right edge
+   never sits on the words. */
+.recording-shell .mm-label { padding-right: 20px; font-size: 14px; }
+.recording-shell .mm-root > .mm-label { font-size: 15px; }
+.recording-shell .mm-label:not(:has(> .mm-toggle)) { padding-right: 11px; }
 .recording-shell .mm-toggle {
   position: absolute; right: -11px; top: 50%; transform: translateY(-50%); z-index: 1;
   min-width: 20px; height: 20px; padding: 0 5px; border: 1px solid var(--border2); border-radius: 999px;
@@ -498,7 +507,7 @@ body.ws-mm-full-open { overflow: hidden; }
 
 @media (prefers-reduced-motion: reduce) {
   .recording-shell .seg, .recording-shell .seg .w, .ws-toast, .ws-switch input, .ws-switch input::after { transition: none; }
-  .ws-progress-bar span { animation: none; width: 100%; opacity: .5; }
+  .ws-progress-bar span { animation: none; }
 }
 
 /* Template categories, Name speakers dialog, scoped export dialog */
@@ -631,6 +640,9 @@ body.ws-mm-full-open { overflow: hidden; }
 
 /* Empty notes: one primary Generate entry; manual note / Plaud import secondary. */
 .ws-notes-empty { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.ws-notes-after-asr { display: flex; align-items: center; gap: 8px; margin: 14px 2px; font-size: 14px; color: var(--muted); }
+.ws-notes-after-asr svg { flex: none; width: 16px; height: 16px; }
+.transcription-retry .retry-model-scope { flex-basis: 100%; margin: 2px 0 0; font-size: 13px; }
 .ws-notes-empty .ws-generate-primary { min-width: min(320px, 100%); min-height: 44px; justify-content: center; margin-top: 6px; }
 .ws-empty-secondary { display: flex; flex-direction: column; align-items: center; gap: 4px; }
 .ws-empty-secondary .text-action { min-height: 36px; padding: 6px 10px; font-size: 13.5px; color: var(--c-text-body, #3D3D3D); text-decoration: underline; text-underline-offset: 3px; }
@@ -1212,9 +1224,15 @@ body:has(.recording-shell .seg.editing) .ws-follow-pill { display: none !importa
 
 .ws-note-picker-menu button.ws-note-picker-generate { margin-top: 8px; border-top: 1px solid var(--c-border); border-radius: 0; color: var(--c-accent, #007AFF); font-weight: 600; justify-content: flex-start; }
 .ws-note-picker-menu button.ws-note-picker-generate::before { content: "+"; margin-right: 8px; font-size: 18px; font-weight: 500; }
-/* Note provenance: the template name stays; the rest opens from "Details". */
-.ws-prov-toggle { display: none; }
+/* Note provenance: the template name (and on wider screens, which transcript
+   revision it came from) stays; model, date and source open from "Details". */
+.ws-prov-toggle { display: inline-grid; place-items: center; width: 28px; height: 28px; margin: -6px 0; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--c-text-2, #6b6b6b); cursor: pointer; }
+.ws-prov-toggle .i { width: 16px; height: 16px; }
+.ws-prov-toggle:hover { background: var(--c-hover-ui, #EBEBEB); }
+.ws-prov-toggle[aria-expanded="true"] { color: var(--c-accent, #007AFF); background: var(--c-accent-soft, #EBF4FF); }
+.ws-provenance:not(.ws-prov-open) > :not(.ws-prov-template, .ws-prov-lineage, .ws-prov-toggle) { display: none; }
 @media (max-width: 820px) {
+  .ws-provenance:not(.ws-prov-open) > .ws-prov-lineage { display: none; }
   .ws-prov-toggle { display: inline-grid; place-items: center; width: 32px; height: 32px; margin: -6px 0; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--c-text-2, #6b6b6b); cursor: pointer; }
   .ws-prov-toggle .i { width: 16px; height: 16px; }
   .ws-prov-toggle[aria-expanded="true"] { color: var(--c-accent, #007AFF); background: var(--c-accent-soft, #EBF4FF); }
@@ -1561,9 +1579,10 @@ body:has(.recording-shell .seg.editing) .ws-follow-pill { display: none !importa
 }
 /* Ask without a transcript: the composer looks as unavailable as it is. */
 .recording-shell .ask-dock .ask input:disabled { border-color: var(--border); background: var(--c-subtle, #F1F1F1); color: var(--c-text-2); box-shadow: none; cursor: not-allowed; }
-/* Phones: the provenance button says what it opens. */
+/* The provenance button says what it opens. */
+.ws-prov-toggle { width: auto; gap: 4px; padding: 0 8px 0 6px; border-radius: 999px; font: inherit; font-size: 12px; grid-auto-flow: column; }
 @media (max-width: 820px) {
-  .ws-prov-toggle { width: auto; gap: 4px; padding: 0 8px 0 6px; border-radius: 999px; font: inherit; font-size: 13px; grid-auto-flow: column; }
+  .ws-prov-toggle { font-size: 13px; }
   @media (pointer: coarse) { .ws-prov-toggle { min-height: 40px; } }
 }
 @media (max-width: 340px) { .ws-prov-label { display: none; } .ws-prov-toggle { padding: 0; width: 40px; } }
@@ -1651,7 +1670,10 @@ body:has(.recording-shell .seg.editing) .ws-follow-pill { display: none !importa
    player, so the text being corrected keeps the screen. */
 @media (max-width: 820px) {
   #ws-focus .ws-focus-notice { flex: 1 1 12em; }
-  #ws-focus .ws-return-note .ws-return-name, #ws-focus .ws-return-note .ws-return-kbd { display: none; }
+  /* The way back names the note (shortened when long), as on desktop. */
+  #ws-focus .ws-return-note { min-width: 0; }
+  #ws-focus .ws-return-note .ws-return-name { max-width: 8em; }
+  #ws-focus .ws-return-note .ws-return-kbd { display: none; }
 }
 /* "Out of date" reads the same on a note and on the mind map: one line with
    its next step. */
@@ -1681,7 +1703,11 @@ body:has(.recording-shell .seg.editing) .ws-follow-pill { display: none !importa
 .recording-shell .ws-stale-strip-sub { display: block; font-weight: 400; font-size: 12.5px; color: var(--c-text-body); }
 .recording-shell .ws-stale-strip-unpin { flex: none; width: 36px; height: 36px; }
 @media (pointer: coarse) { .recording-shell .ws-stale-strip-unpin { width: 44px; height: 44px; } }
-@media (max-width: 820px) { .recording-shell [data-note-stale].ws-stale-strip { font-size: 13.5px; } }
+@media (max-width: 820px) {
+  .recording-shell [data-note-stale].ws-stale-strip { font-size: 13.5px; }
+  /* Phones: one line over the note; what Regenerate keeps is still read out. */
+  .recording-shell .ws-stale-strip-sub { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+}
 /* 150–200 % text on a phone (≤340 px): a compact player (a slim seek strip
    over one row of controls, no skip buttons) and one row above it, so the
    text keeps most of the screen. What just happened shrinks to its icon and
@@ -1701,7 +1727,6 @@ body:has(.recording-shell .seg.editing) .ws-follow-pill { display: none !importa
   #ws-focus:has(.ws-return-note:not([hidden])) { flex-wrap: wrap; }
   #ws-focus:has(.ws-return-note:not([hidden])) .ws-focus-notice { flex: 1 1 100%; min-width: 0; }
   #ws-focus .ws-focus-notice-text { white-space: normal; }
-  #ws-focus:has(.ws-return-note:not([hidden])) .ws-focus-close { display: none; }
   /* Out-of-date strips stack: the notice on one line, its buttons below. */
   .recording-shell .ws-stale-strip { flex-wrap: wrap; row-gap: 4px; }
   .recording-shell .ws-stale-strip-text { flex: 1 1 calc(100% - 30px); }
@@ -1756,3 +1781,18 @@ body:has(.recording-shell .seg.editing) .ws-follow-pill { display: none !importa
 .recording-shell .ask-dock #ask-chips .ask-chip:hover { background: var(--c-hover-ui, #F2F2F2) !important; }
 /* The mind map's source line breaks between its parts, never inside a word. */
 .recording-shell #recording-panel-mindmap .mindmap-toolbar .sub { word-break: keep-all; overflow-wrap: anywhere; }
+/* The Ask source last played: filled number chip, a tinted row and a small
+   "Just played" label, in the list and in the answer text alike. */
+.ask-cite.is-played { background: var(--c-accent-soft) !important; box-shadow: inset 3px 0 0 var(--c-accent); border-radius: 6px; }
+.ask-cite.is-played .ask-cite-num { background: var(--c-accent); border-color: var(--c-accent); color: #fff; }
+.ask-played-badge { margin-left: 8px; padding: 1px 6px; border-radius: 8px; background: var(--c-accent); color: #fff; font-size: 12px; font-weight: 600; line-height: 1.4; }
+.ask-cite-ref.is-played { background: var(--c-accent); border-color: var(--c-accent); color: #fff; }
+@media (pointer: coarse) {
+  .ask-cite-ref.is-played { border-color: transparent; background: none; color: #fff; }
+  .ask-cite-ref.is-played::before { background: var(--c-accent); border-color: var(--c-accent); }
+}
+/* What Save will change, in one plain line under the speaker field. */
+.ws-sheet-effect { margin: 0; padding: 7px 10px; border-radius: 8px; background: var(--c-accent-soft); color: var(--c-text); font-size: 13px; line-height: 1.45; }
+/* Text scrolling under the pinned transcript toolbar fades out instead of
+   showing a cut-off half line just below it. */
+.recording-shell .transcript-toolbar::after { content: ""; position: absolute; left: 0; right: 0; top: 100%; height: 16px; background: linear-gradient(var(--c-bg, var(--panel)), transparent); pointer-events: none; }

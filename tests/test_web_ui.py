@@ -540,6 +540,10 @@ def test_metadata_only_recording_guides_audio_import(monkeypatch, tmp_path):
     assert "Import the original audio from Plaud first — everything else is generated here afterwards." in r.text
     assert "configured providers" not in r.text.split("Audio not imported yet", 1)[1].split("</div>", 2)[0]
     assert "data-import-audio" in r.text
+    notes_tab = c.get("/file/r3?tab=notes").text
+    # The notes area leads with what is actually missing: the audio.
+    assert "Import the audio to make notes" in notes_tab
+    assert "No notes yet." not in notes_tab
     # Without local audio there is nothing to generate from yet.
     assert 'id="generate-backdrop"' not in r.text
 
@@ -621,7 +625,7 @@ def test_note_tabs_scan_outputs_and_mark_editable_copies(monkeypatch, tmp_path):
     # Generated-note provenance now carries version and creation time.
     assert _re.search(
         r" · v3</span>(?:<span[^>]*>.*?</span>)?<span>[A-Z][a-z]{2} \d{2}, \d{4} · \d{2}:\d{2}"
-        r"</span><span>Generated from",
+        r'</span><span class="ws-prov-lineage">Generated from',
         r.text,
     )
     # Lockstep invariant: the highlighted tab's target is exactly the one

@@ -82,7 +82,7 @@
         sources.forEach((source,index)=>{
           const ref=document.createElement(source.tagName==='A'?'a':'button');
           if(ref.tagName==='A')ref.href=source.getAttribute('href');else{ref.type='button';ref.dataset.seek=source.dataset.seek;}
-          ref.className='ask-cite-ref';ref.textContent=numbers[index];
+          ref.className='ask-cite-ref';ref.dataset.citeRef=numbers[index];ref.textContent=numbers[index];
           const stampText=(source.querySelector('.ask-cite-time')||source.querySelector('.ts'))?.textContent.trim();ref.setAttribute('aria-label',`${tr('Source')} ${numbers[index]}${stampText?(source.querySelector('.ask-cite-time')?` · ${tr('Play from')} ${stampText}`:` · ${stampText}`):''}`);
           group.append(ref);
         });
