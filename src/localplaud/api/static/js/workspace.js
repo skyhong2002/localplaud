@@ -824,6 +824,24 @@
           const stale = panel.querySelector('[data-note-stale]');
           if (stale && panel.querySelector('.ws-prov-template')) stale.hidden = false;
         });
+        // So was the mind map: label it now, as a reload would.
+        const mapPanel = document.getElementById('recording-panel-mindmap');
+        if (mapPanel && $('#mindmap-viewport', mapPanel) && !$('.ws-mm-stale', mapPanel)) {
+          const notice = document.createElement('div');
+          notice.className = 'empty generate-empty ws-mm-stale';
+          const title = document.createElement('strong');
+          title.className = 'empty-title';
+          title.textContent = tr('Mind map is out of date.');
+          const sub = document.createElement('span');
+          sub.className = 'sub empty-sub';
+          sub.textContent = tr('The notes or transcript it was built from have changed. Regenerate notes to rebuild it; the previous mind map stays in version history.');
+          const regenerate = document.createElement('button');
+          regenerate.type = 'button'; regenerate.className = 'btn sec generate-cta';
+          regenerate.textContent = tr('Regenerate notes…');
+          regenerate.addEventListener('click', () => $('[data-open-note-dialog]')?.click());
+          notice.append(title, sub, regenerate);
+          mapPanel.prepend(notice);
+        }
       }
       // The editor may have scrolled the page to fit; keep the paragraph in view.
       seg.scrollIntoView({ block: 'nearest', behavior: scrollBehavior() });
@@ -1425,6 +1443,12 @@
   // ------------------------------------------------- panels, sheets, menus
   const askPanel = document.getElementById('recording-panel-ask');
   const askThreadOpen = () => Boolean(askPanel?.querySelector('#file-answer .ask-thread'));
+  // Earlier confirmations must not sit on the Ask composer once Ask opens.
+  if (askPanel) {
+    const askShown = new MutationObserver(() => { if (!askPanel.hidden) clearToasts(); });
+    askShown.observe(askPanel, { attributes: true, attributeFilter: ['hidden'] });
+    signal.addEventListener('abort', () => askShown.disconnect(), { once: true });
+  }
   on(document, 'click', event => {
     const opener = event.target.closest('[data-open-ask-sheet]');
     if (!opener) return;
@@ -1540,6 +1564,18 @@
       node.textContent = minutes < 1 ? tr('Started less than a minute ago')
         : minutes < 60 ? tr('Running for {minutes} min').replace('{minutes}', String(minutes))
         : tr('Running for {hours} h {minutes} min').replace('{hours}', String(Math.floor(minutes / 60))).replace('{minutes}', String(minutes % 60));
+      // Past half an hour, say it may be stuck and where to look.
+      if (minutes >= 30 && !node.nextElementSibling?.matches('.ws-elapsed-long')) {
+        const long = document.createElement('span');
+        long.className = 'sub ws-elapsed-long';
+        long.append(tr('This is taking longer than usual.'), ' ');
+        const details = document.createElement('button');
+        details.type = 'button'; details.className = 'ws-link-button';
+        details.setAttribute('data-open-processing', '');
+        details.textContent = tr('Processing details');
+        long.append(details);
+        node.after(long);
+      }
     });
     paintElapsed();
     const elapsedTimer = setInterval(paintElapsed, 30000);
@@ -2122,6 +2158,9 @@
   });
   const pickerButton = $('[data-note-picker]');
   const pickerMenu = document.getElementById('ws-note-picker-menu');
+  // The menu is a sheet over the whole workspace; it lives outside the notes
+  // panel so it still opens while the mind map (or another view) hides that panel.
+  if (pickerMenu && shell && pickerMenu.parentElement !== shell) shell.append(pickerMenu);
   let pickerOpener = null;
   // Focus goes back to whichever switcher is on screen (phones hide the
   // in-page picker button behind the header's).
@@ -2204,7 +2243,7 @@
     if (open) requestAnimationFrame(() => ($('[aria-checked="true"]', pickerMenu) || $('button', pickerMenu))?.focus());
   };
   on(pickerButton, 'click', event => { event.stopPropagation(); setPicker(pickerMenu.hidden); });
-  on(document, 'click', event => { if (pickerMenu && !pickerMenu.hidden && !event.target.closest('.ws-note-picker, [data-m-switch="notes"]')) setPicker(false); });
+  on(document, 'click', event => { if (pickerMenu && !pickerMenu.hidden && !event.target.closest('.ws-note-picker, #ws-note-picker-menu, [data-m-switch="notes"]')) setPicker(false); });
   on(pickerMenu, 'keydown', event => {
     const items = $$('button', pickerMenu), index = items.indexOf(document.activeElement);
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); items[(index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus(); }
@@ -2295,7 +2334,11 @@
   const showViewStart = key => {
     const root = viewRoot(key);
     if (!root) return;
-    const start = (key.startsWith('notes:') ? root : root.firstElementChild) || root;
+    // (The panel's first child can be its sticky toolbar, which never scrolls
+    // off; measure the first real block instead, so no line starts cut off.)
+    const selector = blockSelector(key);
+    const first = !key.startsWith('notes:') && selector && $$(selector, root).find(element => element.getClientRects().length);
+    const start = first || (key.startsWith('notes:') ? root : root.firstElementChild) || root;
     const top = start.getBoundingClientRect().top - readingTop();
     if (top < 0) scrollBy(top - 8);
   };
@@ -2757,13 +2800,6 @@
         scrollBlockTo(origin.block, origin.offset);
         flashNoteBlock(origin.block);
         recordPosition();
-        // The note's "out of date" notice sits at its top, off screen here:
-        // say it where the reader is, with the way to regenerate.
-        const stale = origin.block.closest('.note-panel')?.querySelector('[data-note-stale]:not([hidden])');
-        if (stale && stale.getBoundingClientRect().bottom < readingTop()) {
-          const regenerate = stale.querySelector('[data-open-note-generation]');
-          toast(tr('The transcript changed since this note was generated.'), regenerate ? { action: { label: tr('Regenerate notes…'), onClick: () => regenerate.click() } } : {});
-        }
         // Keyboard users land beside the passage they left; touch and mouse
         // users just see it highlighted.
         // The note itself takes focus with that passage current, so the

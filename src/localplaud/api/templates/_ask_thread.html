@@ -58,7 +58,7 @@
   {% if thread.thread_id %}
   <form class="ask" data-ask-request data-ask-status="{{ 'file-ask-status' if file_id else 'library-ask-status' }}" hx-post="{% if file_id %}/file/{{ file_id }}/ask{% else %}/ask{% endif %}" hx-target="#{{ target }}" hx-sync="#{{ target }}:drop" hx-swap="innerHTML" style="margin:2px 0 0">
     <input type="hidden" name="thread_id" value="{{ thread.thread_id }}">
-    <input data-ask-question name="q" placeholder="{{ t('Ask a follow-up…') }}" autocomplete="off" required>
+    <input data-ask-question name="q" aria-label="{{ t('Ask a follow-up…') }}" placeholder="{{ t('Ask a follow-up…') }}" autocomplete="off" required>
     <button class="btn" type="submit">{{ t('Follow up') }}</button>
   </form>
   {% endif %}

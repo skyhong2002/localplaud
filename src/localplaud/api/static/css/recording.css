@@ -1193,9 +1193,10 @@ body:has(.recording-shell .seg.editing) .ws-follow-pill { display: none !importa
   .recording-shell .detail-body > .recording-pane { flex: 1 0 auto; }
   .recording-pane > #persistent-player { margin-top: auto; }
 }
-/* Narrow screens: the arrow says "back"; the room goes to the note's name. */
+/* Narrow screens: the button keeps saying "Back to note"; the note's name
+   stays for screen readers only. */
 @media (max-width: 340px) {
-  .ws-return-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .ws-return-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 }
 /* Ask without a transcript says why, instead of only greying its controls. */
 .ws-ask-unavailable { display: flex; gap: 8px; align-items: flex-start; margin: 0 0 12px; padding: 10px 12px; border-radius: 8px; background: var(--c-subtle, #F2F2F2); color: var(--c-text-body, var(--fg)); font-size: 13px; line-height: 1.5; }
@@ -1391,3 +1392,38 @@ body:has(.recording-shell .seg.editing) .ws-follow-pill { display: none !importa
   .recording-shell .mm-label > .mm-toggle { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); min-width: 28px; height: 28px; font-size: 12px; line-height: 26px; }
   .recording-shell .mindmap-zoom > :is(#mm-zoom-out, #mm-zoom, #mm-zoom-in, #mm-fit) { display: none; }
 }
+
+/* An out-of-date mind map stays readable under a compact notice that says
+   so and offers the rebuild; the map is labelled, never exported as current. */
+.recording-shell .ws-mm-stale.empty { display: grid; grid-template-columns: auto 1fr; align-items: center; justify-items: start; gap: 4px 12px; margin: 0 0 12px; padding: 12px 14px; min-height: 0; text-align: left; border: 1px solid color-mix(in srgb, var(--c-warning, #b26b00) 35%, transparent); border-radius: 10px; background: color-mix(in srgb, var(--c-warning, #b26b00) 8%, var(--c-surface, #fff)); }
+.recording-shell .ws-mm-stale.empty > .empty-icon { grid-row: span 2; width: 20px; height: 20px; margin: 0; color: var(--c-warning, #b26b00); }
+.recording-shell .ws-mm-stale.empty > .empty-title { font-size: 15px; margin: 0; }
+.recording-shell .ws-mm-stale.empty > :is(.empty-sub, .generate-cta, #mindmap-rebuild-result) { grid-column: 2; margin: 0; max-width: 60ch; }
+.recording-shell .ws-mm-stale.empty > .generate-cta { margin-top: 6px; }
+.ws-prov-stale { color: var(--c-warning-text, #8a5300); font-weight: 600; }
+.recording-shell .ws-mm-stale.empty:not(:has(> .empty-icon)) { grid-template-columns: 1fr; }
+.recording-shell .ws-mm-stale.empty:not(:has(> .empty-icon)) > * { grid-column: 1; }
+
+/* Touch screens keep no hover look after a tap: a tapped paragraph must not
+   read as a second selected one. */
+@media (hover: none) {
+  .recording-shell .seg:hover:not(.active):not(.ws-source-target):not(.saved):not(.editing) { background: none; }
+  .recording-shell .seg .ts:hover:not(:focus-visible) { color: var(--c-text-2, #646A73); background: none; }
+}
+/* Keyboard and mouse users see the return shortcut on the button itself. */
+.ws-return-kbd { display: none; }
+@media (hover: hover) and (pointer: fine) and (min-width: 821px) {
+  .ws-return-kbd { display: inline-block; flex: none; margin-left: 2px; padding: 0 5px; border: 1px solid color-mix(in srgb, currentColor 30%, transparent); border-radius: 4px; font: 600 11px/16px var(--font-mono, ui-monospace, monospace); opacity: .75; }
+}
+/* Phones: a clamped title gets an explicit expand control beside it. */
+.ws-title-more { display: none; }
+@media (max-width: 820px) {
+  .ws-head .recording-title-row:has(.ws-title-more:not([hidden])) { display: flex; align-items: flex-start; gap: 4px; }
+  .ws-head .recording-title-row:has(.ws-title-more:not([hidden])) #recording-title-display { flex: 1; min-width: 0; }
+  .ws-title-more:not([hidden]) { display: inline-grid; place-items: center; flex: none; width: 44px; height: 44px; margin: -2px -10px 0 0; padding: 0; border: 0; border-radius: 22px; background: none; color: var(--c-text-2, #646A73); }
+  .ws-title-more :is(.i, .nav-icon) { width: 20px; height: 20px; transition: transform .15s; }
+  .ws-title-more[aria-expanded="true"] :is(.i, .nav-icon) { transform: rotate(180deg); }
+  .ws-title-more:focus-visible { outline: 2px solid var(--c-accent, #2563eb); outline-offset: -2px; }
+}
+/* Outline rail marks are 24px targets (the dash stays small). */
+.ws-toc-list:not(:hover):not(:focus-within) button { height: 24px; min-width: 24px; }

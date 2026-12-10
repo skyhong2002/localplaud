@@ -3902,6 +3902,20 @@ def file_detail(
             "mind_map_rebuild_available": mind_map_rebuild_available,
             "mind_map_rebuild_in_progress": mind_map_rebuild_in_progress,
             "mind_map_rebuild_error": mind_map_rebuild_error,
+            # The out-of-date map stays readable, labelled as such; it is still
+            # never exported or reused as current.
+            "stale_mind_map": next(
+                (
+                    {
+                        "content_md": s.content_md,
+                        "created_ms": _epoch_ms(s.created_at),
+                        "lineage_label": _lineage_label(s.input_transcript_revision),
+                    }
+                    for s in r.summaries
+                    if mind_map_out_of_date and s.source == "local" and s.template == "mind_map"
+                ),
+                None,
+            ),
             "error": r.error,
             "retry": {
                 "count": r.pipeline_retry_count or 0,

@@ -69,7 +69,7 @@
           <div class="recording-meta">
             <span>{{ f.start_time_ms | dt }}</span><span aria-hidden="true">·</span><span>{{ f.duration_ms | dur }}</span>
             <span aria-hidden="true">·</span><span class="ws-source">{{ t(f.scene_label) if f.origin == 'plaud' else t('Local upload') }}</span>
-            <span data-recording-state-separator aria-hidden="true"{% if file_status == 'done' %} hidden{% endif %}>·</span><span class="st {{ file_status }}" id="recording-state-label" data-state="{{ file_status }}" data-needs-attention="{{ 'true' if (retry.file_needs_attention if retry else f.status in ('error', 'partial')) else 'false' }}" data-retry-scheduled="{{ 'true' if f.retry.next_at else 'false' }}" aria-live="polite"{% if file_status == 'done' %} hidden{% endif %}>{{ t(retry.file_status_label or ('Generating…' if file_status == 'processing' else file_status)) }}</span>
+            <span data-recording-state-separator aria-hidden="true"{% if file_status == 'done' %} hidden{% endif %}>·</span><span class="st {{ file_status }}" id="recording-state-label" data-state="{{ file_status }}" data-needs-attention="{{ 'true' if (retry.file_needs_attention if retry else f.status in ('error', 'partial')) else 'false' }}" data-retry-scheduled="{{ 'true' if f.retry.next_at else 'false' }}" aria-live="polite"{% if file_status == 'done' %} hidden{% endif %}>{{ t(retry.file_status_label or (('Transcribing…' if f.transcribe_started_ms else 'Generating…') if file_status == 'processing' else file_status)) }}</span>
             {% if auto_skipped_overlong %}<span>·</span><span class="sub" style="font-size:11.5px">{{ t('Skipped automatically: recording reaches the length cap and is likely accidental. Use Import audio / Resume processing to run it anyway.') }}</span>{% endif %}
           </div>
           {# Name what a partial result is missing and what that means, instead of a bare "partially complete". #}
@@ -179,7 +179,7 @@
       </div>
       {% endif %}
       <div class="transcript-toolbar">
-        {% if notes or f.user_notes %}<button type="button" class="ws-return-note" data-return-note hidden><span class="ws-return-icon" aria-hidden="true">{{ icon('arrow-left') }}</span><span class="ws-return-label">{{ t('Back to note') }}</span><span class="ws-return-name" data-return-name></span></button>{% endif %}
+        {% if notes or f.user_notes %}<button type="button" class="ws-return-note" data-return-note hidden><span class="ws-return-icon" aria-hidden="true">{{ icon('arrow-left') }}</span><span class="ws-return-label">{{ t('Back to note') }}</span><span class="ws-return-name" data-return-name></span><kbd class="ws-return-kbd" aria-hidden="true">Esc</kbd></button>{% endif %}
         {% if f.has_corrected %}
         <div class="transcript-view-notice" aria-label="{{ t('Transcript view') }}">
           {% if f.transcript.kind == 'raw ASR' %}<span>{{ t('Viewing the raw transcript.') }}</span><a href="/file/{{ f.id }}?view=corrected&amp;tab=transcript{% if f.transcript_source == 'local' %}&amp;source=local{% endif %}&amp;return_to={{ return_to_param }}">{{ t('Back to polished view') }}</a><span class="visually-hidden">{{ t('raw ASR') }}</span>{% else %}<span>{{ t('Transcript rechecked against audio.') if f.speech_cleanup else t('Transcript polished.') }}</span><a href="/file/{{ f.id }}?view=raw&amp;tab=transcript{% if f.transcript_source == 'local' %}&amp;source=local{% endif %}&amp;return_to={{ return_to_param }}">{{ t('View raw transcript') }}</a><span class="visually-hidden">{{ t('Corrected') }} (rev {{ f.corrected_revision }})</span>{% endif %}
@@ -400,31 +400,16 @@
     </div>
 
     <div class="tabpanel" id="recording-panel-mindmap" role="tabpanel" aria-labelledby="recording-tab-mindmap" data-panel="mindmap" {% if active_tab != 'mindmap' %}hidden{% endif %}>
-      {% if mindmaps %}
-      <div class="mindmap-toolbar">
-        <div><strong>{{ t('Mind map') }}</strong><div class="sub" style="font-size:11.5px">{% if mindmaps[-1].provider %}{{ mindmaps[-1].provider }}{% if mindmaps[-1].model %}:{{ mindmaps[-1].model }}{% endif %} · {% endif %}{% if mindmaps[-1].created_at %}{{ mindmaps[-1].created_ms | dt if mindmaps[-1].created_ms else mindmaps[-1].created_at }} · {% endif %}{{ t('Generated from') }} {{ lineage(mindmaps[-1].lineage_label) }}{% if mindmaps[-1].restored_from_revision %} · {{ t('restored from version') }} {{ mindmaps[-1].restored_from_revision }}{% endif %}</div></div>
-        <div class="mindmap-zoom">
-          <button class="icon-action icon-only" id="mm-zoom-out" type="button" aria-label="{{ t('Zoom out') }}">{{ icon('minus') }}</button>
-          <input id="mm-zoom" type="range" min="15" max="140" value="100" aria-label="{{ t('Mind map zoom') }}">
-          <button class="icon-action icon-only" id="mm-zoom-in" type="button" aria-label="{{ t('Zoom in') }}">{{ icon('plus') }}</button>
-          <button class="icon-action" id="mm-fit" type="button">{{ t('Fit') }}</button>
-          <button class="icon-action" id="mm-toggle-all" type="button" aria-pressed="true">{{ t('Expand all') }}</button>
-          <button class="icon-action" id="mm-fullscreen" type="button" aria-pressed="false">{{ t('Full screen') }}</button>
-          <a class="icon-action" href="/file/{{ f.id }}/export/mind-map.png">{{ icon('download') }}{{ t('Export') }}</a>
-          {% set history_summary = mindmaps[-1] %}{% set history_tab = 'mindmap' %}{% include '_note_history.html' %}
-        </div>
-      </div>
-      <div id="mindmap-src" hidden>{{ mindmaps[-1].content_md }}</div>
-      <div id="mindmap-viewport" class="mindmap-viewport" tabindex="0" aria-label="{{ t('Mind map canvas. Drag to pan, pinch or Ctrl+scroll to zoom.') }}"><div id="mindmap-tree" class="mindmap-tree"></div></div>
-      {% elif f.mind_map_out_of_date %}
+      {% set map_view = mindmaps[-1] if mindmaps else (f.stale_mind_map if f.mind_map_out_of_date else none) %}
+      {% if f.mind_map_out_of_date and not mindmaps %}
       {% if f.mind_map_rebuild_in_progress %}
-      <div class="empty generate-empty" data-generation-progress data-static-title>
+      <div class="empty generate-empty ws-mm-stale" data-generation-progress data-static-title>
         {{ icon('rotate-cw', none, cls='empty-icon generate-progress-icon') }}
         <strong class="empty-title" id="generation-progress-title">{{ t('Rebuilding mind map…') }}</strong>
         <span class="sub empty-sub" aria-live="polite" id="generation-progress-note">{{ t('This page updates automatically when results are ready.') }}</span>
       </div>
       {% elif f.mind_map_rebuild_available %}
-      <div class="empty generate-empty">
+      <div class="empty generate-empty ws-mm-stale">
         {{ icon('rotate-cw', none, cls='empty-icon') }}
         <strong class="empty-title">{{ t('Mind map is out of date.') }}</strong>
         <span class="sub empty-sub">{{ t('The notes it was built from have changed. Rebuild it from the current notes — the notes stay untouched and the previous mind map is kept in version history.') }}</span>
@@ -433,14 +418,31 @@
         <span id="mindmap-rebuild-result" class="sub" aria-live="polite"></span>
       </div>
       {% else %}
-      <div class="empty generate-empty">
+      <div class="empty generate-empty ws-mm-stale">
         {{ icon('rotate-cw', none, cls='empty-icon') }}
         <strong class="empty-title">{{ t('Mind map is out of date.') }}</strong>
         <span class="sub empty-sub">{{ t('The notes or transcript it was built from have changed. Regenerate notes to rebuild it; the previous mind map stays in version history.') }}</span>
         {% if f.has_local_transcript and not f.is_trash %}<button class="btn sec generate-cta" type="button" data-open-note-generation>{{ icon('sparkles') }}{{ t('Regenerate notes…') }}</button>{% endif %}
       </div>
       {% endif %}
-      {% else %}
+      {% endif %}
+      {% if map_view %}
+      <div class="mindmap-toolbar">
+        <div><strong>{{ t('Mind map') }}</strong>{% if mindmaps %}<div class="sub" style="font-size:11.5px">{% if mindmaps[-1].provider %}{{ mindmaps[-1].provider }}{% if mindmaps[-1].model %}:{{ mindmaps[-1].model }}{% endif %} · {% endif %}{% if mindmaps[-1].created_at %}{{ mindmaps[-1].created_ms | dt if mindmaps[-1].created_ms else mindmaps[-1].created_at }} · {% endif %}{{ t('Generated from') }} {{ lineage(mindmaps[-1].lineage_label) }}{% if mindmaps[-1].restored_from_revision %} · {{ t('restored from version') }} {{ mindmaps[-1].restored_from_revision }}{% endif %}</div>{% else %}<div class="sub ws-mm-stale-label" style="font-size:11.5px"><span class="ws-prov-stale">{{ t('Out of date') }}</span> · {% if map_view.created_ms %}{{ map_view.created_ms | dt }} · {% endif %}{{ t('Generated from') }} {{ lineage(map_view.lineage_label) }}</div>{% endif %}</div>
+        <div class="mindmap-zoom">
+          <button class="icon-action icon-only" id="mm-zoom-out" type="button" aria-label="{{ t('Zoom out') }}">{{ icon('minus') }}</button>
+          <input id="mm-zoom" type="range" min="15" max="140" value="100" aria-label="{{ t('Mind map zoom') }}">
+          <button class="icon-action icon-only" id="mm-zoom-in" type="button" aria-label="{{ t('Zoom in') }}">{{ icon('plus') }}</button>
+          <button class="icon-action" id="mm-fit" type="button">{{ t('Fit') }}</button>
+          <button class="icon-action" id="mm-toggle-all" type="button" aria-pressed="true">{{ t('Expand all') }}</button>
+          <button class="icon-action" id="mm-fullscreen" type="button" aria-pressed="false">{{ t('Full screen') }}</button>
+          {% if mindmaps %}<a class="icon-action" href="/file/{{ f.id }}/export/mind-map.png">{{ icon('download') }}{{ t('Export') }}</a>
+          {% set history_summary = mindmaps[-1] %}{% set history_tab = 'mindmap' %}{% include '_note_history.html' %}{% endif %}
+        </div>
+      </div>
+      <div id="mindmap-src" hidden>{{ map_view.content_md }}</div>
+      <div id="mindmap-viewport" class="mindmap-viewport" tabindex="0" aria-label="{{ t('Mind map canvas. Drag to pan, pinch or Ctrl+scroll to zoom.') }}"><div id="mindmap-tree" class="mindmap-tree"></div></div>
+      {% elif not f.mind_map_out_of_date %}
       <div class="empty">{{ icon('sparkles', none, cls='empty-icon') }}{{ t('Mind map is not available yet.') }}</div>
       {% endif %}
     </div>
@@ -451,7 +453,7 @@
       <div class="ask-dock-header"><strong class="ask-dock-title">{{ t('Ask') }}</strong><div class="ask-dock-actions"><button class="icon-action ask-new" type="button" data-ask-new>{{ icon('plus') }}<span class="ask-action-label">{{ t('New question') }}</span></button><button class="icon-action" type="button" data-open-ask-history>{{ icon('history') }}<span class="ask-action-label">{{ t('History') }}</span></button><button class="icon-action icon-only ask-dock-close" id="close-ask-dock" type="button" aria-label="{{ t('Close') }}">{{ icon('x') }}</button></div></div>
       <form class="ask" data-ask-request data-ask-status="file-ask-status" hx-post="/file/{{ f.id }}/ask" hx-target="#file-answer" hx-sync="#file-answer:drop" hx-swap="innerHTML"
             hx-indicator="#file-ask-spin">
-        <input type="text" data-ask-question name="q" id="ask-q" placeholder="{{ t('Ask a question about this recording…') }}"
+        <input type="text" data-ask-question name="q" id="ask-q" aria-label="{{ t('Ask a question about this recording…') }}" placeholder="{{ t('Ask a question about this recording…') }}"
           autocomplete="off" required {% if not f.has_local_transcript %}disabled{% endif %}>
         <button class="btn" type="submit" {% if not f.has_local_transcript %}disabled{% endif %}>{{ t('Ask') }}</button>
       </form>
@@ -799,7 +801,7 @@
   const focusTitle=()=>{const node=titleNodes.find(item=>item.offsetParent!==null);if(!node)return;if(touchTitle)makeEditable(node);node.focus();const range=document.createRange();range.selectNodeContents(node);const selection=getSelection();selection.removeAllRanges();selection.addRange(range);};
   document.getElementById('menu-edit-title')?.addEventListener('click',event=>{event.currentTarget.closest('details').open=false;focusTitle();});
   titleNodes.forEach(titleNode=>{
-    if(touchTitle){titleNode.contentEditable='false';const toggleTitle=()=>{if(titleNode.isContentEditable)return;const open=titleNode.classList.toggle('ws-title-open');titleNode.setAttribute('aria-description',open?'':t_title_more);};const t_title_more={{ t('Tap to show the full title') | tojson }};titleNode.tabIndex=0;titleNode.setAttribute('aria-description',t_title_more);titleNode.addEventListener('click',toggleTitle);titleNode.addEventListener('keydown',event=>{if(!titleNode.isContentEditable&&(event.key==='Enter'||event.key===' ')){event.preventDefault();toggleTitle();}});titleNode.addEventListener('blur',()=>{titleNode.contentEditable='false';});}
+    if(touchTitle){titleNode.contentEditable='false';const more=document.createElement('button');more.type='button';more.className='ws-title-more';more.setAttribute('aria-expanded','false');more.setAttribute('aria-label',{{ t('Show the full title') | tojson }});more.innerHTML={{ icon('chevron-down') | string | tojson }};titleNode.after(more);const syncMore=()=>{more.hidden=!titleNode.classList.contains('ws-title-open')&&titleNode.scrollHeight<=titleNode.clientHeight+2;};const toggleTitle=()=>{if(titleNode.isContentEditable)return;const open=titleNode.classList.toggle('ws-title-open');more.setAttribute('aria-expanded',String(open));more.setAttribute('aria-label',open?{{ t('Show less of the title') | tojson }}:{{ t('Show the full title') | tojson }});};requestAnimationFrame(syncMore);titleNode.addEventListener('click',toggleTitle);more.addEventListener('click',toggleTitle);titleNode.addEventListener('blur',()=>{titleNode.contentEditable='false';});}
     else if(titleNode.contentEditable!=='plaintext-only')titleNode.contentEditable='true';
     const saveTitle=async()=>{const value=titleNode.textContent.replace(/\s+/g,' ').trim(),saved=titleNode.dataset.titleSaved;titleNode.textContent=value||saved;if(!value||value===saved)return;const response=await fetch('/api/files/{{ f.id }}/title',{method:'PATCH',headers:{'content-type':'application/json'},body:JSON.stringify({title:value})}),data=await response.json().catch(()=>({}));if(!response.ok){titleNode.textContent=saved;document.getElementById('reprocess-msg').textContent=typeof data.detail==='string'?data.detail:tr('Save failed');return;}const title=data.title||value;document.title=`${title} — localplaud`;titleNodes.forEach(node=>{node.dataset.titleSaved=title;});document.querySelectorAll(`#recording-title-display, .ws-crumb-title, .card[data-recording-id=${JSON.stringify('{{ f.id }}')}] .ct`).forEach(node=>{if(node!==document.activeElement)node.textContent=title;node.title=title;});};
     titleNode.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();titleNode.blur();}else if(event.key==='Escape'){event.preventDefault();titleNode.textContent=titleNode.dataset.titleSaved;titleNode.blur();}});

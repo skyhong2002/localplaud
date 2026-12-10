@@ -541,15 +541,17 @@ def test_restore_marks_dependent_mind_map_out_of_date(monkeypatch, tmp_path):
     denied = c.get("/file/r1/export/mind-map.png")
     assert denied.status_code == 409
     assert "out of date" in denied.json()["detail"]
-    # The workspace says so instead of showing the outdated tree — and since
-    # the inputs (restored notes + local transcript) are current, it offers
-    # the mind-map-only rebuild instead of a full notes regeneration.
+    # The workspace says so above the outdated tree, which stays readable but
+    # labelled and not exportable — and since the inputs (restored notes +
+    # local transcript) are current, it offers the mind-map-only rebuild
+    # instead of a full notes regeneration.
     page = c.get("/file/r1")
     assert "Mind map is out of date." in page.text
     assert 'id="rebuild-mindmap"' in page.text
     assert "Rebuild it from the current notes" in page.text
-    assert 'id="mindmap-src"' not in page.text
-    assert "Sync topics" not in page.text
+    assert 'id="mindmap-src"' in page.text
+    assert 'class="ws-prov-stale"' in page.text
+    assert 'class="icon-action" href="/file/r1/export/mind-map.png"' not in page.text
 
 
 def test_mind_map_and_unrelated_template_restores_stale_nothing(monkeypatch, tmp_path):

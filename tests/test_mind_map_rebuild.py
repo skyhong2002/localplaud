@@ -1141,7 +1141,10 @@ def test_mindmap_tab_offers_rebuild_when_inputs_are_current(monkeypatch, tmp_pat
     assert "Rebuild it from the current notes" in page.text
     assert "Rebuild mind map" in page.text
     assert "The last rebuild failed:" not in page.text
-    assert 'id="mindmap-src"' not in page.text
+    # The previous map stays readable, labelled out of date, never exported.
+    assert 'id="mindmap-src"' in page.text
+    assert 'class="ws-prov-stale"' in page.text
+    assert 'class="icon-action" href="/file/r1/export/mind-map.png"' not in page.text
     # The rebuild endpoint is wired to the button handler.
     assert "/file/r1/rebuild-mind-map" in page.text
 
