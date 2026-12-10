@@ -223,4 +223,6 @@ ZH_HANT_TW = {
     "Not saved: the server cannot be reached. Your text is kept; try Save again when you are back online.": "沒有儲存：目前連不上伺服器。文字已保留，恢復連線後再按「儲存」。",
     "Paragraph reassigned. The original transcript is kept.": "已重新指派段落，原始逐字稿仍保留。",
     "Reassigned · original kept": "已改講者，原稿保留",
+    "Not undone: the server cannot be reached. Try again when you are back online.": "沒有復原：目前連不上伺服器。恢復連線後再試一次。",
+    "Not saved: the server cannot be reached. Try again when you are back online.": "沒有儲存：目前連不上伺服器。恢復連線後再試一次。",
 }
