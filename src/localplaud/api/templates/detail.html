@@ -55,7 +55,7 @@
         <button id="menu-processing-details" type="button">{{ icon('activity') }}{{ t('Processing details') }}</button>
       </div></details>
       {% if ask_enabled %}<span class="ws-divider" aria-hidden="true"></span>
-      <button class="icon-action ws-ask-button" id="open-ask-dock" type="button" aria-controls="recording-panel-ask" aria-expanded="false" {% if not f.has_local_transcript %}title="{{ t('A local transcript is required first.') }}"{% endif %}>{{ icon('sparkles') }}<span class="action-label">{{ t('Ask') }}</span></button>{% endif %}
+      <button class="icon-action ws-ask-button" id="open-ask-dock" type="button" aria-controls="recording-panel-ask" aria-expanded="false" aria-keyshortcuts="A" {% if not f.has_local_transcript %}title="{{ t('A local transcript is required first.') }}"{% endif %}>{{ icon('sparkles') }}<span class="action-label">{{ t('Ask') }}</span></button>{% endif %}
     </div>
   </header>
   <div class="detail-body">
@@ -308,7 +308,7 @@
       <div class="ws-progress-card ws-status{% if notes_stalled %} ws-run-long{% endif %}" data-tier="{{ 'attention' if notes_stalled else 'working' }}" data-generation-progress data-static-title role="status">
         <span class="ws-progress-icons">{{ icon('rotate-cw', none, cls='generate-progress-icon') }}{{ icon('alert-circle', none, cls='generate-stalled-icon') }}</span>
         <div><strong id="generation-progress-title" data-stalled-title="{{ t('Note generation may have stopped') }}">{{ t('Note generation may have stopped') if notes_stalled else t('Generating notes…') }}</strong><div class="sub" id="generation-progress-note"{% if notes_stalled %} hidden{% endif %}>{{ t('This page updates automatically when results are ready.') }}</div>{% if f.notes_state.started_ms %}<div class="sub ws-elapsed" data-elapsed-since="{{ f.notes_state.started_ms }}" data-elapsed-warn="{{ f.notes_warn_minutes }}"></div>
-          {% with stalled = notes_stalled, retry_notes = f.has_local_transcript and not f.is_trash %}{% include "_stalled_notice.html" %}{% endwith %}{% endif %}
+          {% with stalled = notes_stalled, retry_notes = f.has_local_transcript and not f.is_trash, show_transcript = f.transcript %}{% include "_stalled_notice.html" %}{% endwith %}{% endif %}
           {% if f.transcript %}<button type="button" class="btn sec ws-status-next" data-show-transcript>{{ icon('list-collapse') }}{{ t('Read the transcript meanwhile') }}</button>{% endif %}</div>
         <span class="ws-progress-bar" aria-hidden="true"><span></span></span>
       </div>
@@ -389,7 +389,7 @@
         <strong class="empty-title">{{ t('Transcribing…') }}</strong>
         <span class="sub empty-sub">{{ t('Notes are generated automatically once the transcript is ready. This page updates by itself.') }}</span>
         {% if f.transcribe_started_ms %}<span class="sub ws-elapsed" data-elapsed-since="{{ f.transcribe_started_ms }}" data-elapsed-warn="{{ f.transcribe_warn_minutes }}"></span>
-        {% with stalled = f.stalled_stage == 'transcribe', retry_notes = false %}{% include "_stalled_notice.html" %}{% endwith %}{% endif %}
+        {% with stalled = f.stalled_stage == 'transcribe', retry_notes = false, show_transcript = false %}{% include "_stalled_notice.html" %}{% endwith %}{% endif %}
         {% if (f.has_audio or f.audio_on_demand) and f.stalled_stage != 'transcribe' %}<button type="button" class="btn sec generate-cta ws-status-next" data-play-recording>{{ icon('play') }}{{ t('Listen while it transcribes') }}</button>{% endif %}
         {% else %}{{ icon('note', none, cls='empty-icon') }}
         <strong class="empty-title">{{ t('No notes yet.') }}</strong>
@@ -467,15 +467,6 @@
     <aside class="tabpanel ask-dock" id="recording-panel-ask" role="tabpanel" aria-labelledby="recording-tab-ask" data-panel="ask" {% if active_tab != 'ask' %}hidden{% endif %}>
       <div class="ask-dock-header"><strong class="ask-dock-title">{{ t('Ask') }}</strong><div class="ask-dock-actions"><button class="icon-action ask-new" type="button" data-ask-new>{{ icon('plus') }}<span class="ask-action-label">{{ t('New question') }}</span></button><button class="icon-action" type="button" data-open-ask-history>{{ icon('history') }}<span class="ask-action-label">{{ t('History') }}</span></button><button class="icon-action icon-only ask-dock-close" id="close-ask-dock" type="button" aria-label="{{ t('Close') }}">{{ icon('x') }}</button></div></div>
       {% if (f.stages or []) | selectattr('name', 'equalto', 'index') | selectattr('status', 'in', ['failed', 'degraded']) | list %}<p class="ask-index-note ws-status" data-tier="attention" role="note">{{ icon('alert') }}<span>{{ t('This recording’s search index failed, so answers may miss passages until “Retry failed steps” rebuilds it.') }}</span></p>{% endif %}
-      <form class="ask" data-ask-request data-ask-status="file-ask-status" hx-post="/file/{{ f.id }}/ask" hx-target="#file-answer" hx-sync="#file-answer:drop" hx-swap="innerHTML"
-            hx-indicator="#file-ask-spin">
-        <input type="text" data-ask-question name="q" id="ask-q" aria-label="{{ t('Ask a question about this recording…') }}" placeholder="{{ t('Ask a question about this recording…') }}"
-          autocomplete="off" required {% if not f.has_local_transcript %}disabled{% endif %}>
-        <button class="btn" type="submit" {% if not f.has_local_transcript %}disabled{% endif %}>{{ t('Ask') }}</button>
-      </form>
-      <div id="file-ask-spin" class="htmx-indicator sub" style="margin:-6px 2px 8px"{% if f.has_local_transcript %} data-busy-only{% endif %}>{% if not f.has_local_transcript %}{{ t('A local transcript is required first.') }}{% else %}{{ t('thinking…') }}{% endif %}</div>
-      {% if not f.has_local_transcript %}<p class="ws-ask-unavailable" role="note">{{ icon('info') }}<span>{{ t('Ask answers from the transcript of this recording. It becomes available once a local transcript exists.') }}</span></p>{% endif %}
-      <div id="file-ask-status" class="ask-request-status" role="status" aria-live="polite"></div>
       <div id="ask-chips" style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:11px">
         {% for chip in ["What was decided?", "List action items with owners", "What are the key topics?"] %}
         <button type="button" class="btn sec ask-chip" data-q="{{ t(chip) }}"
@@ -492,6 +483,16 @@
         {% endfor %}
       </div>
       {% if f.ask_threads %}<div class="ask-recent" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:-4px 0 10px"><span class="sub ask-recent-label">{{ t('Recent threads') }}</span>{% for thread in f.ask_threads %}<a class="chip {% if f.selected_ask_thread and f.selected_ask_thread.thread_id == thread.id %}on{% endif %}" href="/file/{{ f.id }}?tab=ask&amp;ask_thread={{ thread.id }}&amp;return_to={{ return_to_param }}">{{ thread.title | truncate(34) }}</a>{% endfor %}</div>{% endif %}
+      {# The question box follows the suggestions in reading and Tab order (it is drawn at the bottom). #}
+      <form class="ask" data-ask-request data-ask-status="file-ask-status" hx-post="/file/{{ f.id }}/ask" hx-target="#file-answer" hx-sync="#file-answer:drop" hx-swap="innerHTML"
+            hx-indicator="#file-ask-spin">
+        <input type="text" data-ask-question name="q" id="ask-q" aria-label="{{ t('Ask a question about this recording…') }}" placeholder="{{ t('Ask a question about this recording…') }}"
+          autocomplete="off" required {% if not f.has_local_transcript %}disabled{% endif %}>
+        <button class="btn" type="submit" {% if not f.has_local_transcript %}disabled{% endif %}>{{ t('Ask') }}</button>
+      </form>
+      <div id="file-ask-spin" class="htmx-indicator sub" style="margin:-6px 2px 8px"{% if f.has_local_transcript %} data-busy-only{% endif %}>{% if not f.has_local_transcript %}{{ t('A local transcript is required first.') }}{% else %}{{ t('thinking…') }}{% endif %}</div>
+      {% if not f.has_local_transcript %}<p class="ws-ask-unavailable" role="note">{{ icon('info') }}<span>{{ t('Ask answers from the transcript of this recording. It becomes available once a local transcript exists.') }}</span></p>{% endif %}
+      <div id="file-ask-status" class="ask-request-status" role="status" aria-live="polite"></div>
       <div id="file-answer" role="region" aria-label="{{ t('Answer') }}">{% if f.selected_ask_thread %}{% set thread=f.selected_ask_thread %}{% set file_id=f.id %}{% set target='file-answer' %}{% include '_ask_thread.html' %}{% endif %}</div>
     </aside>
     {% endif %}

@@ -593,6 +593,20 @@
         if (event.target?.closest?.('[role="tablist"],#player-progress')) return;
         event.preventDefault();
         skip((key === 'ArrowRight' ? 1 : -1) * (event.shiftKey ? 30 : 5));
+      } else if ((key === 'a' || key === 'A') && !event.target?.closest?.('dialog, [role="dialog"], .ask-dock')) {
+        // A: ask about this recording from anywhere in the workspace.
+        const askBox = document.getElementById('recording-panel-ask');
+        if (!askBox) return;
+        event.preventDefault();
+        if (askBox.hidden) {
+          const visible = item => item?.getClientRects().length && getComputedStyle(item).visibility !== 'hidden';
+          [...document.querySelectorAll('[data-open-ask-sheet]'), document.getElementById('open-ask-dock')].find(visible)?.click();
+        }
+        requestAnimationFrame(() => {
+          const input = document.getElementById('ask-q');
+          if (askBox.querySelector('#file-answer .ask-thread')) { const answer = document.getElementById('file-answer'); answer.tabIndex = -1; answer.focus({ preventScroll: true }); }
+          else if (input && !input.disabled) input.focus();
+        });
       } else if (key === 'j' || key === 'J') { event.preventDefault(); skip(-15); }
       else if (key === 'l' || key === 'L') { event.preventDefault(); skip(15); }
       else if (key === '[' || key === ']') {
@@ -701,7 +715,9 @@
         document.getElementById('recording-tab-transcript')?.click();
         seekTo(seconds, { play: true });
         if (phone.matches) setReturnTarget({ ask: true, note: notePlace });
-        else if (anchor) setReturnTarget(notePlace);
+        // Wider screens: back to the note where it was being read (nothing
+        // marked there), with focus back on this citation in the docked Ask.
+        else if (anchor) setReturnTarget({ ...notePlace, quiet: true, cite: seekButton });
         // The playing paragraph and the player show it; no toast over the text.
         announceStatus(tr('Playing from {time}').replace('{time}', stamp(seconds)));
         // Focus follows the passage being played, so the keyboard continues there.
@@ -1191,6 +1207,19 @@
     loadOutline();
     return result;
   }
+  // A rename reads as what changed and can be undone, like a text correction.
+  async function renameSpeakerWithUndo(key, name) {
+    const before = state.speakers.get(key) || '', beforeLabel = speakerLabel(key);
+    await renameSpeaker(key, name);
+    const afterLabel = speakerLabel(key);
+    const message = tr('Renamed “{before}” to “{after}”').replace('{before}', beforeLabel).replace('{after}', afterLabel);
+    toast(message, {
+      short: `「${beforeLabel}」→「${afterLabel}」`,
+      action: { label: tr('Undo'), onClick: async () => {
+        try { await renameSpeaker(key, before); toast(tr('Rename undone')); } catch (error) { if (error.name !== 'AbortError') toast(error.message || tr('Could not rename speaker'), { error: true }); }
+      } },
+    });
+  }
   async function renameSpeakers(names) {
     const body = new URLSearchParams({ names: JSON.stringify(names), return_to: '/', t: '' });
     const suggested = Object.keys(names).filter(key => document.querySelector(`[data-suggestion-for="${CSS.escape(key)}"]`)?.dataset.suggestionName === names[key]);
@@ -1237,10 +1266,9 @@
     form.setAttribute('aria-busy', 'true');
     if (status) status.textContent = tr('Saving…');
     try {
-      await renameSpeaker(key, name);
+      await renameSpeakerWithUndo(key, name);
       if (status) status.textContent = '';
       form.closest('details')?.removeAttribute('open');
-      toast(tr('Speaker renamed'));
     } catch (error) { if (error.name !== 'AbortError' && status) status.textContent = error.message; }
     finally { form.removeAttribute('aria-busy'); }
   });
@@ -1506,9 +1534,8 @@
         if (editorSelect && editorSelect.value === key) { editorSelect.value = chosen; syncEditorSpeaker(editor); }
         toast(`${tr('Speakers merged')} · ${result.segments || 0}`);
       } else {
-        await renameSpeaker(key, name === key ? '' : name);
+        await renameSpeakerWithUndo(key, name === key ? '' : name);
         syncEditorSpeaker(editor);
-        toast(tr('Speaker renamed'));
       }
       save.disabled = false;
       closeSheet();
@@ -1745,6 +1772,36 @@
     const askShown = new MutationObserver(() => { if (!askPanel.hidden) clearToasts(); });
     askShown.observe(askPanel, { attributes: true, attributeFilter: ['hidden'] });
     signal.addEventListener('abort', () => askShown.disconnect(), { once: true });
+    // Desktop below 1600 px: docking Ask folds the file list away so the
+    // note keeps its reading width, and brings it back when Ask closes
+    // (unless the reader showed or hid the list meanwhile).
+    const askNeedsRoom = window.matchMedia('(min-width: 821px) and (max-width: 1599px)');
+    let listFoldedForAsk = false;
+    const fitListToAsk = () => {
+      const root = document.documentElement, open = !askPanel.hidden && askNeedsRoom.matches;
+      if (open && !root.classList.contains('lp-list-collapsed')) { root.classList.add('lp-list-collapsed'); listFoldedForAsk = true; }
+      else if (!open && listFoldedForAsk) { root.classList.remove('lp-list-collapsed'); listFoldedForAsk = false; }
+      else return;
+      document.dispatchEvent(new CustomEvent('lp:panels-sync'));
+    };
+    const askRoom = new MutationObserver(fitListToAsk);
+    askRoom.observe(askPanel, { attributes: true, attributeFilter: ['hidden'] });
+    on(askNeedsRoom, 'change', fitListToAsk);
+    on(document, 'click', event => { if (event.target.closest?.('[data-collapse-toggle="list"]')) listFoldedForAsk = false; }, { capture: true });
+    fitListToAsk();
+    // On phones Ask is a sheet over the page: a dialog (not modal, since the
+    // player above its scrim stays usable and in the Tab loop); on wider
+    // screens it is a panel beside the note.
+    const syncAskRole = () => {
+      if (phone.matches) { askPanel.setAttribute('role', 'dialog'); askPanel.setAttribute('aria-label', tr('Ask')); askPanel.removeAttribute('aria-labelledby'); }
+      else { askPanel.setAttribute('role', 'tabpanel'); askPanel.removeAttribute('aria-label'); askPanel.setAttribute('aria-labelledby', 'recording-tab-ask'); }
+    };
+    syncAskRole();
+    on(phone, 'change', syncAskRole);
+    signal.addEventListener('abort', () => {
+      askRoom.disconnect();
+      if (listFoldedForAsk) { document.documentElement.classList.remove('lp-list-collapsed'); document.dispatchEvent(new CustomEvent('lp:panels-sync')); }
+    }, { once: true });
   }
   // Wide screens: the docked Ask ends at the player wherever it starts (it
   // sits lower until the page scrolls up to its sticky top), so the composer
@@ -1901,7 +1958,14 @@
       const since = Number(node.dataset.elapsedSince);
       if (!since) return;
       const minutes = Math.max(0, Math.floor((Date.now() - since) / 60000));
-      node.textContent = minutes < 1 ? tr('Started less than a minute ago')
+      const stalledNotice = node.parentElement?.querySelector('[data-stalled-notice]');
+      const stalledNow = stalledNotice && (!stalledNotice.hidden || minutes >= (Number(node.dataset.elapsedWarn) || 30));
+      // A run that may have stopped says when it started, not that it is
+      // "running", so the two lines never contradict each other.
+      const span = minutes < 60 ? tr('{minutes} min').replace('{minutes}', String(minutes))
+        : tr('{hours} h {minutes} min').replace('{hours}', String(Math.floor(minutes / 60))).replace('{minutes}', String(minutes % 60));
+      node.textContent = stalledNow ? tr('Started {duration} ago, with no progress since').replace('{duration}', span)
+        : minutes < 1 ? tr('Started less than a minute ago')
         : minutes < 60 ? tr('Running for {minutes} min').replace('{minutes}', String(minutes))
         : tr('Running for {hours} h {minutes} min').replace('{hours}', String(Math.floor(minutes / 60))).replace('{minutes}', String(minutes % 60));
       // Well past the usual time (the server's threshold, the same one that
@@ -1978,6 +2042,7 @@
       `J / L · 15 s`,
       `[ ] · ${tr('Playback speed')}`,
       `Ctrl/⌘ F · ${tr('Find in transcript')}`,
+      `A · ${tr('Ask about this recording')}`,
     ].join('\n'));
   });
 
@@ -3311,9 +3376,10 @@
   });
   // `quiet`: put the reader back where they were reading (closing Ask)
   // without marking a passage they never chose.
-  const returnToNote = (fromKeyboard, { quiet = false } = {}) => {
+  const returnToNote = (fromKeyboard, { quiet: quietRequest = false } = {}) => {
     const origin = returnTarget;
     if (!origin) return;
+    const quiet = quietRequest || Boolean(origin.quiet);
     // Notices about the transcript stay with the transcript.
     clearToasts();
     if (origin.ask) {
@@ -3342,6 +3408,8 @@
         // The note itself takes focus with that passage current, so the
         // arrow keys carry on reading from there.
         if (fromKeyboard && quiet) {
+          const cite = origin.cite;
+          if (cite?.isConnected && cite.getClientRects().length) { cite.focus({ preventScroll: true }); cite.scrollIntoView?.({ block: 'nearest' }); return; }
           const body = origin.block.closest('.md');
           if (body?.tabIndex === 0) { body.focus({ preventScroll: true }); return; }
         } else if (fromKeyboard) {

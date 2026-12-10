@@ -5,6 +5,7 @@
   <span>{{ t('This is taking much longer than usual and may have stopped.') }}</span>
   <span class="ws-stalled-actions">
     {% if retry_notes %}<button type="button" class="btn sec" data-open-note-dialog>{{ icon('rotate-cw') }}{{ t('Try again') }}</button>{% endif %}
-    <button type="button" class="ws-link-button" data-open-processing>{{ t('Processing details') }}</button>
+    {% if show_transcript %}<button type="button" class="btn sec" data-show-transcript>{{ icon('list-collapse') }}{{ t('Read the transcript meanwhile') }}</button>{% endif %}
+    <button type="button" class="ws-link-button ws-stalled-details" data-open-processing>{{ t('Processing details') }}</button>
   </span>
 </div>

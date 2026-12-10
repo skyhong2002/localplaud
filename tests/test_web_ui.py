@@ -1163,8 +1163,9 @@ def test_detail_page_renders(monkeypatch, tmp_path):
     assert 'data-panel="notes" >' in searched.text
     notes_workspace = c.get("/file/r1?tab=notes")
     assert '/file/r1?return_to=%2F&amp;tab=notes' in notes_workspace.text
-    assert notes_workspace.text.index('class="ask"') < notes_workspace.text.index(
-        'id="ask-chips"'
+    # The question box is drawn below the suggestions, so it follows them in Tab order too.
+    assert notes_workspace.text.index('id="ask-chips"') < notes_workspace.text.index(
+        'id="ask-q"'
     )
     evidence = c.get("/api/files/r1/acceptance")
     assert evidence.status_code == 200

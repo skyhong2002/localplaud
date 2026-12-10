@@ -30,7 +30,7 @@
           </a>
           {% elif file_id %}
           <button type="button" class="seg ask-cite" data-cite="{{ loop.index }}" data-seek="{{ source.start or 0 }}" style="width:100%;text-align:left;background:none;border:0;padding:5px 8px">
-            <div class="ts"><span class="ask-cite-num" aria-hidden="true">{{ loop.index }}</span><svg class="i ask-cite-play" aria-hidden="true"><use href="#i-play"></use></svg><span class="visually-hidden">{{ t('Source') }} {{ loop.index }} · {{ t('Play from') }} </span>{{ source.start | mmss }}</div><div class="txt">{% if source.speaker %}<strong>{{ source.speaker }}</strong> {% endif %}{{ source.text | truncate(140) }}</div>
+            <div class="ts"><span class="ask-cite-num" aria-hidden="true">{{ loop.index }}</span><svg class="i ask-cite-play" aria-hidden="true"><use href="#i-play"></use></svg><span class="visually-hidden">{{ t('Source') }} {{ loop.index }} · {{ t('Play from') }} </span><span class="ask-cite-time">{{ source.start | mmss }}</span></div><div class="txt">{% if source.speaker %}<strong>{{ source.speaker }}</strong> {% endif %}{{ source.text | truncate(140) }}</div>
           </button>
           {% else %}
           <a class="seg" data-cite="{{ loop.index }}" href="{{ source.url or ('/file/' ~ source.file_id) }}" style="padding:5px 8px">
@@ -83,7 +83,7 @@
           const ref=document.createElement(source.tagName==='A'?'a':'button');
           if(ref.tagName==='A')ref.href=source.getAttribute('href');else{ref.type='button';ref.dataset.seek=source.dataset.seek;}
           ref.className='ask-cite-ref';ref.textContent=numbers[index];
-          const stampText=source.querySelector('.ts')?.textContent.trim();ref.setAttribute('aria-label',`${tr('Source')} ${numbers[index]}${stampText?` · ${stampText}`:''}`);
+          const stampText=(source.querySelector('.ask-cite-time')||source.querySelector('.ts'))?.textContent.trim();ref.setAttribute('aria-label',`${tr('Source')} ${numbers[index]}${stampText?(source.querySelector('.ask-cite-time')?` · ${tr('Play from')} ${stampText}`:` · ${stampText}`):''}`);
           group.append(ref);
         });
         const trailing=(parts[partIndex+1]||'').match(/^[。．.，,、；;：:！!？?」』）)]+/);

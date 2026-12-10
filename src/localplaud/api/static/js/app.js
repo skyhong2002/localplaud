@@ -879,7 +879,7 @@
       sync();
       if (toggle.dataset.collapseToggle === 'nav') requestAnimationFrame(() => document.querySelector(collapsed ? '.nav-expand' : '.sidebar-collapse')?.focus());
     });
-    document.addEventListener('htmx:afterSwap', sync); sync();
+    document.addEventListener('htmx:afterSwap', sync); document.addEventListener('lp:panels-sync', sync); sync();
 
     // Sidebar groups (Folders, Comes from) remember their open state.
     const groupKey = name => `localplaud:nav-group:${name}`;

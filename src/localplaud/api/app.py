@@ -556,7 +556,7 @@ def _mmss(seconds) -> str:
 # technical details; this only names what the reader can act on.
 _FAILURE_REASONS = (
     (re.compile(r"out of memory|\bOOM\b|cannot allocate|CUDA error: out", re.I),
-     "The speech model ran out of memory on this machine. Try again, or choose a smaller model in Settings → Speech."),
+     "The speech model ran out of memory on this machine. Choose a smaller model in Settings → Speech, or try the same one again."),
     (re.compile(r"model[^.]*(not found|could not be found|missing|not installed)|no such model", re.I),
      "The selected model is not installed. Install it or choose another model in Settings → Speech."),
     (re.compile(r"ffmpeg|could not decode|invalid data found|corrupt", re.I),

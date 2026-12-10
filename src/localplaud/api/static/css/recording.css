@@ -1696,13 +1696,19 @@ body:has(.recording-shell .seg.editing) .ws-follow-pill { display: none !importa
   .ws-player .player-skip { display: none; }
   .ws-player .player-waveform { height: 22px; }
   .ws-player .ws-time { font-size: 11px; line-height: 1.2; }
-  #ws-focus:has(.ws-return-note:not([hidden])) { flex-wrap: nowrap; }
-  #ws-focus:has(.ws-return-note:not([hidden])) .ws-focus-notice { flex: 0 1 auto; }
-  #ws-focus:has(.ws-return-note:not([hidden])) .ws-focus-notice { flex: 1 1 auto; min-width: 0; }
-  #ws-focus:has(.ws-return-note:not([hidden])) .ws-focus-notice-text { min-width: 3em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* What just happened keeps its words on its own line; its action and the
+     way back share the line below. */
+  #ws-focus:has(.ws-return-note:not([hidden])) { flex-wrap: wrap; }
+  #ws-focus:has(.ws-return-note:not([hidden])) .ws-focus-notice { flex: 1 1 100%; min-width: 0; }
+  #ws-focus .ws-focus-notice-text { white-space: normal; }
   #ws-focus:has(.ws-return-note:not([hidden])) .ws-focus-close { display: none; }
+  /* Out-of-date strips stack: the notice on one line, its buttons below. */
+  .recording-shell .ws-stale-strip { flex-wrap: wrap; row-gap: 4px; }
+  .recording-shell .ws-stale-strip-text { flex: 1 1 calc(100% - 30px); }
+  .recording-shell .ws-stale-strip .btn { margin-left: 26px; }
+  .recording-shell .ws-stale-strip-unpin { margin-left: auto; }
   .recording-shell .ws-stale-strip-sub { display: none; }
-  .recording-shell [data-note-stale].ws-stale-strip { font-size: 13px; padding: 2px 2px 2px 8px; gap: 6px; }
+  .recording-shell [data-note-stale].ws-stale-strip { font-size: 13px; padding: 4px 2px 4px 8px; gap: 6px; }
 }
 /* Touch: an inline citation's target is 44 px (the chip drawn inside it stays
    28 px, and negative margins keep the line spacing of the answer). */
@@ -1739,3 +1745,14 @@ body:has(.recording-shell .seg.editing) .ws-follow-pill { display: none !importa
 .ask-cite-num { flex: none; display: inline-grid; place-items: center; min-width: 20px; height: 20px; margin-right: 6px; padding: 0 5px; border: 1px solid var(--c-accent-border, #BFD3FB); border-radius: 10px; background: var(--c-accent-soft, #EEF3FF); color: var(--c-accent, #2f6fed); font-size: 12px; font-weight: 700; line-height: 1; }
 /* Waiting on the user (metadata only, audio not imported): neutral. */
 .recording-shell .st[data-tier="idle"] { color: var(--c-text); background: var(--c-subtle, #EBEBEB); }
+/* A run that may have stopped: its next steps sit together (try again, read
+   the transcript), with the processing details as a quieter line below. */
+.ws-stalled-actions .ws-stalled-details { flex-basis: 100%; justify-self: start; text-align: start; width: max-content; padding-left: 0; font-size: 13px; }
+.ws-run-long .ws-status-next[data-show-transcript] { display: none; }
+/* The note's found passage: its caption lines up with the paragraph text. */
+.recording-shell .seg > .ws-source-caption { padding-left: 4px; }
+/* Suggested questions read as buttons, the same family as quick actions. */
+.recording-shell .ask-dock #ask-chips .ask-chip { border: 1px solid var(--border2) !important; background: var(--panel) !important; box-shadow: none; }
+.recording-shell .ask-dock #ask-chips .ask-chip:hover { background: var(--c-hover-ui, #F2F2F2) !important; }
+/* The mind map's source line breaks between its parts, never inside a word. */
+.recording-shell #recording-panel-mindmap .mindmap-toolbar .sub { word-break: keep-all; overflow-wrap: anywhere; }
