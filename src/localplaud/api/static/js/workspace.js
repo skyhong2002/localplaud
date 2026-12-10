@@ -1784,10 +1784,11 @@
     };
     // Until the reader zooms or pans, the map keeps fitting its frame (Ask
     // opening or closing beside it, a resized window); after that it stays where they put it.
-    let adjusted = false;
+    let adjusted = false, frameWidth = 0;
     const adjust = value => { adjusted = true; setZoom(value); };
     const fit = () => {
       adjusted = false;
+      frameWidth = viewport.clientWidth;
       const natural = naturalSize();
       setZoom(Math.min(100, ((viewport.clientWidth - 24) / natural.width) * 100, ((viewport.clientHeight - 24) / natural.height) * 100));
       viewport.scrollTo({ left: 0, top: 0, behavior: scrollBehavior() });
@@ -1797,13 +1798,18 @@
     on(document.getElementById('mm-zoom-in'), 'click', () => adjust(Number(zoom.value) + 10));
     on(document.getElementById('mm-fit'), 'click', fit);
     on(viewport, 'keydown', event => {
+      if (/^(Arrow|Page)|^(Home|End)$/.test(event.key)) adjusted = true;
       if (event.key === '+' || event.key === '=') { event.preventDefault(); adjust(Number(zoom.value) + 10); }
       else if (event.key === '-') { event.preventDefault(); adjust(Number(zoom.value) - 10); }
       else if (event.key === '0') { event.preventDefault(); fit(); }
     });
     // Ctrl/⌘ + wheel (and trackpad pinch, which browsers report the same way) zooms.
     on(viewport, 'wheel', event => {
-      if (!event.ctrlKey && !event.metaKey) return;
+      if (!event.ctrlKey && !event.metaKey) {
+        // A plain wheel or two-finger scroll over an overflowing map is a pan.
+        if (viewport.scrollWidth > viewport.clientWidth || viewport.scrollHeight > viewport.clientHeight) adjusted = true;
+        return;
+      }
       event.preventDefault();
       adjust(Number(zoom.value) * (event.deltaY < 0 ? 1.08 : 0.92));
     }, { passive: false });
@@ -1829,9 +1835,10 @@
         const [a, b] = [...pointers.values()];
         adjust(pinch.zoom * (Math.hypot(a.x - b.x, a.y - b.y) / Math.max(1, pinch.distance)));
       } else if (pan) {
-        if (Math.abs(event.clientX - pan.x) + Math.abs(event.clientY - pan.y) > 4) adjusted = true;
+        const before = viewport.scrollLeft + viewport.scrollTop;
         viewport.scrollLeft = pan.left - (event.clientX - pan.x);
         viewport.scrollTop = pan.top - (event.clientY - pan.y);
+        if (viewport.scrollLeft + viewport.scrollTop !== before) adjusted = true;
       }
     });
     const release = event => {
@@ -1857,12 +1864,13 @@
     const fitWhenVisible = () => { if (!fitted && !panel.hidden && viewport.clientWidth > 0) { fitted = true; fit(); } };
     const visibility = new MutationObserver(fitWhenVisible);
     visibility.observe(panel, { attributes: true, attributeFilter: ['hidden'] });
-    let frameWidth = viewport.clientWidth, refit = 0;
+    let refit = 0;
     const resized = new ResizeObserver(() => {
       const width = viewport.clientWidth;
       if (!width || width === frameWidth) return;
+      if (!fitted) { fitWhenVisible(); return; }
       frameWidth = width;
-      if (fitted && !adjusted && !panel.hidden && !refit) refit = requestAnimationFrame(() => { refit = 0; fit(); });
+      if (!adjusted && !panel.hidden && !refit) refit = requestAnimationFrame(() => { refit = 0; fit(); });
     });
     resized.observe(viewport);
     signal.addEventListener('abort', () => { visibility.disconnect(); resized.disconnect(); }, { once: true });
