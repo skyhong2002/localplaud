@@ -1398,7 +1398,7 @@ body:has(.recording-shell .seg.editing) .ws-follow-pill { display: none !importa
 .recording-shell .ws-mm-stale.empty { display: grid; grid-template-columns: auto 1fr; align-items: center; justify-items: start; gap: 4px 12px; margin: 0 0 12px; padding: 12px 14px; min-height: 0; text-align: left; border: 1px solid color-mix(in srgb, var(--c-warning, #b26b00) 35%, transparent); border-radius: 10px; background: color-mix(in srgb, var(--c-warning, #b26b00) 8%, var(--c-surface, #fff)); }
 .recording-shell .ws-mm-stale.empty > .empty-icon { grid-row: span 2; width: 20px; height: 20px; margin: 0; color: var(--c-warning, #b26b00); }
 .recording-shell .ws-mm-stale.empty > .empty-title { font-size: 15px; margin: 0; }
-.recording-shell .ws-mm-stale.empty > :is(.empty-sub, .generate-cta, #mindmap-rebuild-result) { grid-column: 2; margin: 0; max-width: 60ch; }
+.recording-shell .ws-mm-stale.empty > :is(.sub, .generate-cta) { grid-column: 2; margin: 0; max-width: 60ch; }
 .recording-shell .ws-mm-stale.empty > .generate-cta { margin-top: 6px; }
 .ws-prov-stale { color: var(--c-warning-text, #8a5300); font-weight: 600; }
 .recording-shell .ws-mm-stale.ws-mm-stale-plain.empty { grid-template-columns: 1fr; }
