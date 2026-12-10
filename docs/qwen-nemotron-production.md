@@ -46,6 +46,22 @@ Keep `datasets` and `fsspec` compatible with each other and with the base image'
 `huggingface-hub`; the overlay deliberately does not replace the base Hub client.
 Keep the base image's immutable image ID with the deployment record.
 
+A deployment that pins an image by ID keeps that image's packages even after
+`requirements/speech-cuda.txt` changes. Verify the candidate image before a
+cutover and the running container afterwards, on the worker's Docker host:
+
+```bash
+python3 scripts/maintenance/verify_speech_worker.py --image <candidate-image-id>
+python3 scripts/maintenance/verify_speech_worker.py --container localplaud-localplaud-gpu-1
+```
+
+The check fails when a pinned package is missing or the Korean/Japanese
+alignment tokenizers do not run; version drift is reported and fails only with
+`--strict`. It prints package names, versions and status, never environment or
+runtime output. (On 2026-12-10 an image pinned since 2026-09-24 lacked `nagisa`
+and `soynlp`, so Japanese and Korean recordings failed only after a full ASR
+pass at alignment.)
+
 Apply `docker-compose.speech.yml` after the existing compose files. It selects
 the isolated interpreter for both speech stages. Download these pinned models
 into the normal persistent Hugging Face cache before activation:

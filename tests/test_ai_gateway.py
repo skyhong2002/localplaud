@@ -14,12 +14,18 @@ from localplaud.config import AiGatewayLlmConfig, Settings
 from localplaud.llm import ai_gateway
 from localplaud.llm.ai_gateway import AiGatewayLLM, alias_policy
 from localplaud.llm.base import (
+    LLMContentFiltered,
+    LLMError,
+    LLMInputTooLarge,
     LLMQuotaExhausted,
+    LLMStreamInterrupted,
     LLMTimeout,
     LLMTransientError,
     LLMUnavailable,
     build_llm,
+    capture_provider_retries,
     capture_resolved_models,
+    provider_retry_summary,
 )
 from localplaud.llm.codex_quota import CodexQuotaReader
 from localplaud.providers.contracts import Capability, StageCapabilities
@@ -38,17 +44,50 @@ SCHEMA = {
 }
 
 
+class _FakeClock:
+    """Monotonic clock whose sleeps advance time instantly and are recorded."""
+
+    def __init__(self) -> None:
+        self.now = 1_000.0
+        self.sleeps: list[float] = []
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+@pytest.fixture(autouse=True)
+def clock(monkeypatch):
+    """Retries never really sleep, and no backoff leaks between tests."""
+    fake = _FakeClock()
+    monkeypatch.setattr(ai_gateway, "_GATE", ai_gateway._RetryGate(fake.monotonic, fake.sleep))
+    # Deterministic jitter: always the upper bound of the window.
+    monkeypatch.setattr(ai_gateway.random, "uniform", lambda low, high: high)
+    return fake
+
+
 def _config(**updates) -> AiGatewayLlmConfig:
     return AiGatewayLlmConfig(api_key="client-key", base_url="http://gateway.test/v1", **updates)
 
 
-def _fake_openai(monkeypatch, events=None, error=None):
+def _fake_openai(monkeypatch, events=None, error=None, outcomes=None):
+    """Fake the SDK. ``outcomes`` scripts one result per request, in order:
+    an exception to raise, a list of stream events, a generator, or a buffered
+    response object."""
     calls: list[dict] = []
     clients: list[dict] = []
 
     class Responses:
         def create(self, **kwargs):
             calls.append(kwargs)
+            if outcomes is not None:
+                outcome = outcomes[len(calls) - 1]
+                if isinstance(outcome, BaseException):
+                    raise outcome
+                return iter(outcome) if isinstance(outcome, list) else outcome
             if error is not None:
                 raise error
             return iter(events or [])
@@ -310,3 +349,316 @@ def test_fresh_quota_reading_is_shared_by_overlapping_calls_but_failures_never_a
     with pytest.raises(LLMQuotaExhausted, match="reserve protected"):
         provider.complete("text")
     assert len(calls) == 6
+
+
+_REQUEST = httpx.Request("POST", "http://gateway.test/v1/responses")
+
+
+def _overloaded():
+    """The in-stream error the gateway forwards after it has committed a 200."""
+    return openai.APIError(
+        "Our servers are currently overloaded. Please try again later.",
+        request=_REQUEST,
+        body={
+            "message": "Our servers are currently overloaded. Please try again later.",
+            "type": "service_unavailable_error",
+            "code": "server_is_overloaded",
+            "headers": {"retry-after": "354"},
+        },
+    )
+
+
+def _broken_stream(error):
+    def stream():
+        yield SimpleNamespace(type="response.created")
+        yield SimpleNamespace(type="response.output_text.delta", delta='{"ok":')
+        raise error
+
+    return stream()
+
+
+def _ok(text='{"ok":true}', model="upstream-model"):
+    return [SimpleNamespace(type="response.output_text.delta", delta=text), _completed(model)]
+
+
+def _status(cls, status, *, headers=None, body=None):
+    # The SDK's own message format: the body is part of str(error).
+    return cls(
+        f"Error code: {status} - {body}",
+        response=httpx.Response(status, headers=headers or {}, request=_REQUEST),
+        body=body,
+    )
+
+
+def _provider(**updates):
+    return AiGatewayLLM(_config(quota_guard=False, **updates))
+
+
+def test_mid_stream_overload_is_retried_and_recorded(monkeypatch, clock):
+    calls, _ = _fake_openai(monkeypatch, outcomes=[_broken_stream(_overloaded()), _ok()])
+
+    with capture_provider_retries() as record:
+        assert _provider().complete("text", json_schema=SCHEMA) == '{"ok":true}'
+
+    # The partial output of the broken stream is discarded, not concatenated.
+    assert len(calls) == 2
+    assert [call["stream"] for call in calls] == [True, True]
+    assert clock.sleeps == [4.0]
+    summary = provider_retry_summary(record)
+    assert summary["retries"] == 1
+    assert "server_is_overloaded" in summary["last_error"]
+    assert "(retryable)" in summary["last_error"]
+
+
+def test_last_attempt_after_broken_streams_asks_for_a_buffered_reply(monkeypatch, clock):
+    buffered = SimpleNamespace(status="completed", output_text='{"ok":true}', model="m-buffered")
+    calls, _ = _fake_openai(
+        monkeypatch,
+        outcomes=[
+            _broken_stream(_overloaded()),
+            _broken_stream(openai.APIConnectionError(request=_REQUEST)),
+            buffered,
+        ],
+    )
+
+    with capture_resolved_models() as resolved:
+        assert _provider().complete("text") == '{"ok":true}'
+
+    assert [call["stream"] for call in calls] == [True, True, False]
+    # Exponential backoff with jitter: base 4s, then 8s (upper bound here).
+    assert clock.sleeps == [4.0, 8.0]
+    assert resolved == {"sky-quality": ["m-buffered"]}
+
+
+def test_stream_that_ends_without_completion_is_retried(monkeypatch):
+    calls, _ = _fake_openai(
+        monkeypatch,
+        outcomes=[[SimpleNamespace(type="response.output_text.delta", delta="half")], _ok()],
+    )
+    assert _provider().complete("text") == '{"ok":true}'
+    assert len(calls) == 2
+
+
+def test_gateway_5xx_is_retried(monkeypatch, clock):
+    calls, _ = _fake_openai(
+        monkeypatch,
+        outcomes=[_status(openai.InternalServerError, 502), _ok()],
+    )
+    assert _provider().complete("text") == '{"ok":true}'
+    assert len(calls) == 2
+    # The SSE stream never opened, so the retry still streams.
+    assert calls[1]["stream"] is True
+
+
+def test_rate_limit_honours_a_short_retry_after(monkeypatch, clock):
+    calls, _ = _fake_openai(
+        monkeypatch,
+        outcomes=[_status(openai.RateLimitError, 429, headers={"retry-after": "2"}), _ok()],
+    )
+    assert _provider().complete("text") == '{"ok":true}'
+    assert len(calls) == 2
+    assert clock.sleeps == [2.0]
+
+
+def test_rate_limit_with_a_long_retry_after_fails_now_as_retryable(monkeypatch, clock):
+    from localplaud.providers.fallback import is_retryable_fallback_error
+
+    calls, _ = _fake_openai(
+        monkeypatch,
+        outcomes=[_status(openai.RateLimitError, 429, headers={"retry-after": "600"})],
+    )
+    with capture_provider_retries() as record, pytest.raises(LLMQuotaExhausted) as raised:
+        _provider().complete("text")
+    # The stage scheduler's backoff owns a ten-minute wait, not a blocked call.
+    assert len(calls) == 1
+    assert clock.sleeps == []
+    assert "(retryable)" in str(raised.value)
+    assert is_retryable_fallback_error(raised.value)
+    assert provider_retry_summary(record) == {"retries": 0, "last_error": str(raised.value)}
+
+
+def test_exhausted_retries_fail_with_the_upstream_reason(monkeypatch, clock):
+    calls, _ = _fake_openai(
+        monkeypatch,
+        # The buffered last attempt fails before any reply body, as an error event would.
+        outcomes=[_broken_stream(_overloaded()), _broken_stream(_overloaded()), _overloaded()],
+    )
+    with capture_provider_retries() as record, pytest.raises(LLMTransientError) as raised:
+        _provider().complete("text")
+    assert len(calls) == 3
+    assert str(raised.value) == (
+        "AI gateway stream failed: upstream server_is_overloaded (retryable)"
+    )
+    assert provider_retry_summary(record)["retries"] == 2
+
+
+@pytest.mark.parametrize(
+    ("error", "expected", "message"),
+    [
+        (
+            _status(
+                openai.BadRequestError,
+                400,
+                body={"type": "invalid_request_error", "code": "unsupported_parameter"},
+            ),
+            LLMError,
+            "HTTP 400: upstream unsupported_parameter (not retryable)",
+        ),
+        (
+            _status(openai.NotFoundError, 404, body={"code": "model_not_found"}),
+            LLMError,
+            "HTTP 404: upstream model_not_found (not retryable)",
+        ),
+        (
+            _status(openai.AuthenticationError, 401),
+            LLMUnavailable,
+            "rejected the client key",
+        ),
+        (
+            _status(
+                openai.BadRequestError,
+                400,
+                body={"message": "maximum context length is 400000 tokens"},
+            ),
+            LLMInputTooLarge,
+            "exceeded the model context",
+        ),
+        (
+            openai.APIError(
+                "refused",
+                request=_REQUEST,
+                body={"type": "invalid_request_error", "code": "content_policy_violation"},
+            ),
+            LLMContentFiltered,
+            "refused the content: upstream content_policy_violation",
+        ),
+        (
+            openai.APIError(
+                "bad schema",
+                request=_REQUEST,
+                body={"type": "invalid_request_error", "code": "invalid_json_schema"},
+            ),
+            LLMError,
+            "upstream invalid_json_schema (not retryable)",
+        ),
+        (
+            openai.APITimeoutError(request=_REQUEST),
+            LLMTimeout,
+            "timed out",
+        ),
+    ],
+)
+def test_non_retryable_failures_are_sent_once(monkeypatch, clock, error, expected, message):
+    calls, _ = _fake_openai(monkeypatch, outcomes=[error, _ok()])
+    with pytest.raises(expected) as raised:
+        _provider().complete("text")
+    assert len(calls) == 1
+    assert clock.sleeps == []
+    assert message in str(raised.value)
+    assert not isinstance(raised.value, LLMTransientError) or expected is LLMTimeout
+
+
+def test_typed_stream_error_events_keep_their_code(monkeypatch):
+    failed = SimpleNamespace(
+        type="response.failed",
+        response=SimpleNamespace(
+            error=SimpleNamespace(message="busy", code="server_is_overloaded", type=None)
+        ),
+    )
+    refused = SimpleNamespace(
+        type="error",
+        error=SimpleNamespace(message="no", code="content_filter", type=None),
+    )
+    calls, _ = _fake_openai(monkeypatch, outcomes=[[failed], [refused]])
+    with pytest.raises(LLMContentFiltered):
+        _provider().complete("text")
+    assert len(calls) == 2
+
+
+def test_buffered_reply_is_validated_like_a_stream(monkeypatch):
+    incomplete = SimpleNamespace(
+        status="incomplete",
+        incomplete_details=SimpleNamespace(reason="max_output_tokens"),
+        output_text="{",
+        model="m",
+    )
+    _fake_openai(
+        monkeypatch,
+        outcomes=[_broken_stream(_overloaded()), _broken_stream(_overloaded()), incomplete],
+    )
+    with pytest.raises(LLMError, match=r"incomplete \(max_output_tokens\)"):
+        _provider().complete("text")
+
+
+def test_single_attempt_configuration_disables_retries(monkeypatch):
+    calls, _ = _fake_openai(monkeypatch, outcomes=[_broken_stream(_overloaded()), _ok()])
+    with pytest.raises(LLMTransientError):
+        _provider(retry_attempts=1).complete("text")
+    assert len(calls) == 1
+
+
+def test_a_retry_backoff_pauses_every_caller_in_the_process(clock):
+    gate = ai_gateway._GATE
+    gate.trip(5.0)
+    gate.wait()
+    assert clock.sleeps == [5.0]
+    # Once the pause has elapsed, callers proceed immediately.
+    gate.wait()
+    assert clock.sleeps == [5.0]
+    # A shorter later backoff never shortens an active pause.
+    gate.trip(10.0)
+    gate.trip(1.0)
+    gate.wait()
+    assert clock.sleeps == [5.0, 10.0]
+
+
+def test_parallel_failures_retry_one_at_a_time(monkeypatch):
+    import threading
+
+    in_flight = 0
+    peak = 0
+    lock = threading.Lock()
+    barrier = threading.Barrier(4)
+
+    failed_once = threading.local()
+
+    class Responses:
+        # A fresh client is built per call, so remember failures per thread.
+        def create(self, **kwargs):
+            nonlocal in_flight, peak
+            if not getattr(failed_once, "value", False):
+                failed_once.value = True
+                barrier.wait(timeout=5)
+                raise _overloaded()
+            with lock:
+                in_flight += 1
+                peak = max(peak, in_flight)
+            try:
+                threading.Event().wait(0.02)
+                return iter(_ok())
+            finally:
+                with lock:
+                    in_flight -= 1
+
+    module = SimpleNamespace(**{name: getattr(openai, name) for name in dir(openai)})
+    module.OpenAI = lambda **_kwargs: SimpleNamespace(responses=Responses())
+    monkeypatch.setitem(sys.modules, "openai", module)
+    provider = _provider()
+    results: list[str] = []
+
+    def call():
+        results.append(provider.complete("text"))
+
+    threads = [threading.Thread(target=call) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+    assert results == ['{"ok":true}'] * 4
+    assert peak == 1
+
+
+def test_stream_interruption_is_a_transient_stage_error_for_plain_openai_too():
+    from localplaud.providers.fallback import is_retryable_fallback_error
+
+    assert is_retryable_fallback_error(LLMStreamInterrupted("ended early"))

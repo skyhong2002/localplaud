@@ -47,7 +47,12 @@ from ..db.models import Summary as SummaryRow
 from ..db.models import Transcript as TranscriptRow
 from ..db.session import session_scope
 from ..db.tenancy import scoped_to_file
-from ..llm.base import build_llm, capture_resolved_models
+from ..llm.base import (
+    build_llm,
+    capture_provider_retries,
+    capture_resolved_models,
+    provider_retry_summary,
+)
 from ..note_speakers import SPEAKER_ATTRIBUTION_PROMPT_VERSION, anonymous_summary_content
 from ..providers.fallback import candidate_snapshots, is_retryable_fallback_error
 from ..providers.service import lock_library_profile_resolution, resolve_recording_profile
@@ -642,6 +647,7 @@ def _set_stage_in_session(
     model: str | None = None,
     artifact_source: str | None = None,
     detail: dict | None = None,
+    merge_detail: dict | None = None,
     usage: dict | None = None,
     error: str | None = None,
     expected_stale_generation: object = _STALE_GENERATION_UNSET,
@@ -705,6 +711,8 @@ def _set_stage_in_session(
         run.artifact_source = artifact_source
     if detail is not None:
         run.detail = detail
+    if merge_detail:
+        run.detail = dict(run.detail or {}) | merge_detail
     run.error = error[:2000] if error else None
     if status in {
         StageStatus.completed,
@@ -876,13 +884,21 @@ def _skip_stage(file_id: str, stage: StageName, reason: str) -> None:
     _set_stage(file_id, stage, StageStatus.skipped, detail={"reason": reason})
 
 
-def _fail_stage(file_id: str, stage: StageName, exc: Exception, *, degraded=False) -> None:
+def _fail_stage(
+    file_id: str,
+    stage: StageName,
+    exc: Exception,
+    *,
+    degraded=False,
+    merge_detail: dict | None = None,
+) -> None:
     assessment = getattr(exc, "assessment", None)
     _set_stage(
         file_id,
         stage,
         StageStatus.degraded if degraded or assessment else StageStatus.failed,
         error=str(exc),
+        merge_detail=merge_detail,
         **(
             {"detail": {"transcript_quality": assessment, "needs_audio_review": True}}
             if assessment
@@ -1117,6 +1133,7 @@ def _run_fallback_stage(
     failures: list[dict] = []
     for position, candidate in enumerate(candidates):
         token = _PROFILE_SNAPSHOT.set(candidate)
+        provider_retries: dict | None = None
         stale_generation = _begin_stage(file_id, durable_stage)
         try:
             _renew_processing_claim(file_id)
@@ -1128,12 +1145,15 @@ def _run_fallback_stage(
             with (
                 _SPEECH_STAGE_LOCK if speech_stage else nullcontext(),
                 capture_resolved_models() as resolved_models,
+                capture_provider_retries() as provider_retries,
             ):
                 outcome = operation(candidate)
             detail = dict(outcome.get("detail") or {}) | {
                 "fallback": candidate["fallback"],
                 "fallback_failures": failures,
             }
+            if retry_summary := provider_retry_summary(provider_retries):
+                detail["provider_retries"] = retry_summary
             usage = outcome.get("usage")
             if resolved_models:
                 # The requested model may be an alias; keep what actually answered.
@@ -1152,6 +1172,8 @@ def _run_fallback_stage(
             )
             return outcome.get("value"), candidate
         except Exception as exc:  # noqa: BLE001 - classified by provider contract
+            retry_summary = provider_retry_summary(provider_retries)
+            retry_detail = {"provider_retries": retry_summary} if retry_summary else None
             with session_scope() as session:
                 run = session.scalar(
                     select(StageRun).where(
@@ -1172,10 +1194,10 @@ def _run_fallback_stage(
                 else:
                     # Preserve the newer stale-generation detail while closing
                     # this attempt and keeping scoped retry/error UI actionable.
-                    _fail_stage(file_id, durable_stage, exc)
+                    _fail_stage(file_id, durable_stage, exc, merge_detail=retry_detail)
                 raise
             retryable = is_retryable_fallback_error(exc)
-            _fail_stage(file_id, durable_stage, exc)
+            _fail_stage(file_id, durable_stage, exc, merge_detail=retry_detail)
             selection = candidate["stages"].get(profile_stage) or {}
             failures.append(
                 {
@@ -3754,6 +3776,10 @@ def _transcript_lineage(file_id: str, settings: Settings) -> dict | None:
 _EXECUTION_ONLY_KEYS = frozenset(
     {
         "timeout_seconds",
+        "retry_attempts",
+        "retry_base_seconds",
+        "retry_max_seconds",
+        "retry_concurrency",
         "quota_guard",
         "quota_reserve_percent",
         "quota_call_headroom_percent",

@@ -12,7 +12,14 @@ from ..openai_budget import (
     assert_openai_free_pool,
     is_real_openai_base_url,
 )
-from .base import LLMContentFiltered, LLMError, LLMTimeout, LLMUnavailable, note_resolved_model
+from .base import (
+    LLMContentFiltered,
+    LLMError,
+    LLMStreamInterrupted,
+    LLMTimeout,
+    LLMUnavailable,
+    note_resolved_model,
+)
 
 if TYPE_CHECKING:
     from ..config import OpenAILlmConfig
@@ -60,7 +67,10 @@ class OpenAILLM:
         temperature: float = 0.3,
         max_tokens: int = 2048,
         json_schema: dict | None = None,
+        *,
+        stream: bool = True,
     ) -> str:
+        """``stream=False`` asks for one buffered Responses API reply instead."""
         if not self.cfg.api_key:
             raise LLMUnavailable("OpenAI LLM: no API key configured")
         if not self.cfg.model:
@@ -88,7 +98,7 @@ class OpenAILLM:
 
         if self.cfg.api_mode == "responses":
             return self._complete_via_responses(
-                client, messages, temperature, max_tokens, json_schema
+                client, messages, temperature, max_tokens, json_schema, stream=stream
             )
 
         request: dict[str, object] = {
@@ -126,6 +136,8 @@ class OpenAILLM:
         temperature: float,
         max_tokens: int,
         json_schema: dict | None,
+        *,
+        stream: bool = True,
     ) -> str:
         """Stream the Responses API and return the assembled output text.
 
@@ -139,7 +151,7 @@ class OpenAILLM:
             "model": self.cfg.model,
             "input": messages,
             "max_output_tokens": max_tokens,
-            "stream": True,
+            "stream": stream,
         }
         if self.cfg.reasoning_effort is not None:
             request["reasoning"] = {"effort": self.cfg.reasoning_effort}
@@ -154,6 +166,8 @@ class OpenAILLM:
                     "schema": json_schema,
                 }
             }
+        if not stream:
+            return self._buffered_response(client.responses.create(**request))
         parts: list[str] = []
         incomplete: str | None = None
         completed = False
@@ -171,26 +185,55 @@ class OpenAILLM:
                     self.cfg.model, getattr(getattr(event, "response", None), "model", None)
                 )
             elif kind == "response.failed":
-                detail = getattr(getattr(event.response, "error", None), "message", None)
-                raise LLMError(f"OpenAI LLM: response failed: {detail or 'unknown error'}")
+                error = getattr(event.response, "error", None)
+                raise _event_error("response failed", error)
             elif kind in {"error", "response.error"}:
-                detail = getattr(getattr(event, "error", None), "message", None)
-                detail = detail or getattr(event, "message", None)
-                raise LLMError(f"OpenAI LLM: stream error: {detail or 'unknown error'}")
+                raise _event_error("stream error", getattr(event, "error", None) or event)
             elif kind == "response.incomplete":
                 reason = getattr(
                     getattr(event.response, "incomplete_details", None), "reason", None
                 )
                 incomplete = reason or "unknown reason"
-        if incomplete is not None:
-            # Truncation here silently drops transcript, so it must not pass as
-            # a usable completion.
-            if incomplete == "content_filter":
-                raise LLMContentFiltered("OpenAI LLM: response incomplete (content_filter)")
-            raise LLMError(f"OpenAI LLM: response incomplete ({incomplete})")
+        _raise_incomplete(incomplete)
         if not completed:
-            raise LLMError("OpenAI LLM: response stream ended before completion")
+            raise LLMStreamInterrupted("OpenAI LLM: response stream ended before completion")
         content = "".join(parts)
         if not content.strip():
             raise LLMError("OpenAI LLM: empty completion")
         return content
+
+    def _buffered_response(self, response) -> str:
+        """Validate a non-streamed Responses API reply like its streamed form."""
+        status = getattr(response, "status", None)
+        if status == "failed":
+            raise _event_error("response failed", getattr(response, "error", None))
+        if status == "incomplete":
+            reason = getattr(getattr(response, "incomplete_details", None), "reason", None)
+            _raise_incomplete(reason or "unknown reason")
+        if status not in (None, "completed"):
+            raise LLMError(f"OpenAI LLM: response not completed ({status})")
+        note_resolved_model(self.cfg.model, getattr(response, "model", None))
+        content = getattr(response, "output_text", None) or ""
+        if not content.strip():
+            raise LLMError("OpenAI LLM: empty completion")
+        return content
+
+
+def _event_error(what: str, error) -> LLMError:
+    """Build the stage error for a provider-reported failure, keeping its code."""
+    detail = getattr(error, "message", None)
+    exc = LLMError(f"OpenAI LLM: {what}: {detail or 'unknown error'}")
+    # Callers that front a gateway classify retryability from these fields.
+    exc.code = getattr(error, "code", None)
+    exc.error_type = getattr(error, "type", None)
+    return exc
+
+
+def _raise_incomplete(reason: str | None) -> None:
+    if reason is None:
+        return
+    # Truncation here silently drops transcript, so it must not pass as a
+    # usable completion.
+    if reason == "content_filter":
+        raise LLMContentFiltered("OpenAI LLM: response incomplete (content_filter)")
+    raise LLMError(f"OpenAI LLM: response incomplete ({reason})")

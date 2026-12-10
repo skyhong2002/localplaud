@@ -45,6 +45,53 @@ def capture_resolved_models() -> Iterator[dict[str, list[str]]]:
         _RESOLVED_MODELS.reset(token)
 
 
+_PROVIDER_RETRIES: ContextVar[dict | None] = ContextVar("llm_provider_retries", default=None)
+
+
+def note_provider_retry(error: str) -> None:
+    """Record that one provider request failed transiently and was sent again."""
+    record = _PROVIDER_RETRIES.get()
+    if record is None:
+        return
+    # Parallel chunk calls share this record from copied contexts.
+    with record["lock"]:
+        record["retries"] += 1
+        record["last_error"] = error[:500]
+
+
+def note_provider_failure(error: str) -> None:
+    """Record the last provider error even when no retry follows it."""
+    record = _PROVIDER_RETRIES.get()
+    if record is None:
+        return
+    with record["lock"]:
+        record["last_error"] = error[:500]
+
+
+@contextmanager
+def capture_provider_retries() -> Iterator[dict]:
+    """Collect in-call provider retries for the calls made in this block.
+
+    The yielded mapping exposes ``retries`` and ``last_error`` once the block
+    has run (see :func:`provider_retry_summary`).
+    """
+    import threading
+
+    record: dict = {"retries": 0, "last_error": None, "lock": threading.Lock()}
+    token = _PROVIDER_RETRIES.set(record)
+    try:
+        yield record
+    finally:
+        _PROVIDER_RETRIES.reset(token)
+
+
+def provider_retry_summary(record: dict | None) -> dict | None:
+    """Return a JSON-safe summary, or ``None`` when nothing was retried or failed."""
+    if not record or (not record["retries"] and not record["last_error"]):
+        return None
+    return {"retries": record["retries"], "last_error": record["last_error"]}
+
+
 class LLMError(RuntimeError):
     """Raised when a provider fails to produce a completion."""
 
@@ -56,6 +103,10 @@ class LLMUnavailable(LLMError):
 
 class LLMTransientError(LLMError):
     """Raised for transport, timeout, or temporary provider failures."""
+
+
+class LLMStreamInterrupted(LLMTransientError):
+    """A streamed response ended or broke before the provider completed it."""
 
 
 class LLMTimeout(LLMTransientError):

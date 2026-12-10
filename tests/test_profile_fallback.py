@@ -502,3 +502,71 @@ def test_quality_rejection_is_retained_in_stage_attempt_without_execution(monkey
         assert len(attempts) == 1
         check = attempts[0].resolved_profile_snapshot["policy"]["fallback_policy"]["stages"]["transcribe"][0]["quality_resolution"]
         assert not check["accepted"] and "transcribe fallback 1 rejected" in check["reason"]
+
+
+def test_stage_runs_record_provider_retries_and_the_last_error(monkeypatch, tmp_path):
+    import pytest
+
+    from localplaud.db.models import StageName, StageRun
+    from localplaud.db.session import session_scope
+    from localplaud.llm.base import LLMTransientError, note_provider_failure, note_provider_retry
+    from localplaud.worker import pipeline
+
+    _reset(monkeypatch, tmp_path, summarize=False, mind_map=False, index=False)
+    with session_scope() as session:
+        _seed_file(session, tmp_path, "retried")
+
+    def recovered(_candidate):
+        note_provider_retry("AI gateway stream failed: upstream server_is_overloaded (retryable)")
+        return {"provider": "ai-gateway", "model": "sky-quality", "detail": {"chunks": 3}}
+
+    pipeline._run_fallback_stage(
+        "retried", "correct", StageName.correct, {"stages": {}}, recovered
+    )
+
+    def run_detail():
+        with session_scope() as session:
+            run = session.scalar(
+                select(StageRun).where(
+                    StageRun.file_id == "retried", StageRun.stage == StageName.correct
+                )
+            )
+            return run.status.value, dict(run.detail), run.error
+
+    status, detail, _ = run_detail()
+    assert status == "completed"
+    assert detail["chunks"] == 3
+    assert detail["provider_retries"] == {
+        "retries": 1,
+        "last_error": "AI gateway stream failed: upstream server_is_overloaded (retryable)",
+    }
+
+    final = "AI gateway failed with HTTP 503 (retryable)"
+
+    def exhausted(_candidate):
+        pipeline._update_stage_progress("retried", StageName.correct, {"chunks_completed": 1})
+        note_provider_retry("AI gateway connection failed (retryable)")
+        note_provider_retry("AI gateway stream failed: upstream server_is_overloaded (retryable)")
+        note_provider_failure(final)
+        raise LLMTransientError(final)
+
+    with pytest.raises(LLMTransientError):
+        pipeline._run_fallback_stage(
+            "retried", "correct", StageName.correct, {"stages": {}}, exhausted
+        )
+    status, detail, error = run_detail()
+    assert status == "failed"
+    assert error == final
+    # Live progress survives next to the retry record.
+    assert detail["progress"] == {"chunks_completed": 1}
+    assert detail["provider_retries"] == {"retries": 2, "last_error": final}
+
+    def unrelated(_candidate):
+        raise LLMTransientError("worker unavailable")
+
+    with pytest.raises(LLMTransientError):
+        pipeline._run_fallback_stage(
+            "retried", "correct", StageName.correct, {"stages": {}}, unrelated
+        )
+    # A later attempt without provider retries does not inherit the old record.
+    assert "provider_retries" not in run_detail()[1]
