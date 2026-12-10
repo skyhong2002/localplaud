@@ -1812,3 +1812,11 @@ body:has(.recording-shell .seg.editing) .ws-follow-pill { display: none !importa
 /* Phones: the offline notice sits under the recording's top bar instead of
    over its Transcript / Notes tabs. */
 @media (max-width: 820px) { body:has(.recording-shell) .offline-banner { top: calc(58px + var(--safe-top, 0px)); } }
+/* Short phone-layout windows (150–200 % text, landscape): while Ask is open
+   and nothing is playing, the player steps aside so the answer and its
+   sources get that height; it comes back as soon as audio plays (a source
+   played from Ask) or Ask closes. */
+@media (max-width: 820px) and (max-height: 600px) {
+  .recording-shell:has(.ask-dock:not([hidden])) #persistent-player:not(.playing) { display: none; }
+  .recording-shell:has(.ask-dock:not([hidden])):has(#persistent-player:not(.playing)) .ask-dock:not([hidden]) { padding-bottom: calc(12px + env(safe-area-inset-bottom)); }
+}
