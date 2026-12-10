@@ -205,8 +205,9 @@ class OpenAILLM:
     def _buffered_response(self, response) -> str:
         """Validate a non-streamed Responses API reply like its streamed form."""
         status = getattr(response, "status", None)
-        if status == "failed":
-            raise _event_error("response failed", getattr(response, "error", None))
+        error = getattr(response, "error", None)
+        if status == "failed" or (error is not None and status != "completed"):
+            raise _event_error("response failed", error)
         if status == "incomplete":
             reason = getattr(getattr(response, "incomplete_details", None), "reason", None)
             _raise_incomplete(reason or "unknown reason")
@@ -215,6 +216,10 @@ class OpenAILLM:
         note_resolved_model(self.cfg.model, getattr(response, "model", None))
         content = getattr(response, "output_text", None) or ""
         if not content.strip():
+            if status is None:
+                # Not a Responses object at all (for example a proxy's error page
+                # with HTTP 200): nothing was generated, so this is transient.
+                raise LLMStreamInterrupted("OpenAI LLM: buffered reply carried no response")
             raise LLMError("OpenAI LLM: empty completion")
         return content
 

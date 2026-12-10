@@ -435,6 +435,9 @@ class AiGatewayLlmConfig(BaseModel):
     retry_max_seconds: float = Field(default=30.0, ge=0, le=120)
     # Retries in flight at once across all parallel chunk calls in a process.
     retry_concurrency: int = Field(default=1, ge=1, le=8)
+    # Longest wait for that slot before the call fails as retryable and the
+    # stage scheduler's backoff takes over.
+    retry_queue_seconds: float = Field(default=300.0, ge=0, le=1800)
     polish_chunk_chars: int = Field(default=8_000, ge=1_000, le=60_000)
     summary_chunk_chars: int = Field(default=32_000, ge=6_000, le=240_000)
     # The gateway's alias policy (JSON with ``revision`` and ``aliases``). Its

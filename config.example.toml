@@ -212,6 +212,7 @@ provider = "ollama"              # ollama | openai | anthropic | opencode-go | a
   retry_base_seconds = 4.0       # backoff doubles from here with jitter...
   retry_max_seconds = 30.0       # ...up to this; a longer Retry-After leaves it to the stage retry
   retry_concurrency = 1          # retries in flight at once across parallel chunk calls
+  retry_queue_seconds = 300      # longest wait for that slot before the stage retry takes over
   polish_chunk_chars = 8000
   summary_chunk_chars = 32000
   policy_file = "~/Projects/ai-gateway/model-policy.json" # alias targets recorded in profiles

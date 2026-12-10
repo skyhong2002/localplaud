@@ -3780,6 +3780,7 @@ _EXECUTION_ONLY_KEYS = frozenset(
         "retry_base_seconds",
         "retry_max_seconds",
         "retry_concurrency",
+        "retry_queue_seconds",
         "quota_guard",
         "quota_reserve_percent",
         "quota_call_headroom_percent",

@@ -107,3 +107,32 @@ def test_docker_failure_is_reported_without_its_output(monkeypatch, tmp_path, ca
     monkeypatch.setattr(verify, "_run", fail)
     assert verify.main(["--requirements", _requirements(tmp_path)]) == 2
     assert json.loads(capsys.readouterr().out)["status"] == "error"
+
+
+def test_a_broken_smoke_check_keeps_the_missing_package_report(monkeypatch, tmp_path, capsys):
+    def run(args, timeout):
+        if "freeze" in args:
+            return OLD_IMAGE_FREEZE
+        raise verify.CheckFailed("command exited with status 1")
+
+    monkeypatch.setattr(verify, "_run", run)
+    assert verify.main(["--requirements", _requirements(tmp_path)]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["status"] == "failed"
+    assert report["missing"] == ["dynet38", "nagisa", "soynlp"]
+    assert "error" in report["tokenizers"]
+
+
+def test_unreadable_smoke_output_fails_without_a_traceback(monkeypatch, tmp_path, capsys):
+    complete = OLD_IMAGE_FREEZE + "DyNet38==2.2\nnagisa==0.3.0\nsoynlp==0.0.493\n"
+    monkeypatch.setattr(
+        verify, "_run", lambda args, timeout: complete if "freeze" in args else "not json"
+    )
+    assert verify.main(["--requirements", _requirements(tmp_path)]) == 1
+    assert json.loads(capsys.readouterr().out)["tokenizers"] == {"error": "unreadable output"}
+
+
+def test_the_smoke_check_reports_a_missing_processor_per_language():
+    # The import sits inside the per-language try, so an image without the Qwen3
+    # processor still prints a result instead of exiting non-zero.
+    assert verify.SMOKE_CHECK.index("try:") < verify.SMOKE_CHECK.index("from transformers")
