@@ -12,6 +12,9 @@
   if (!configElement) return;
   const cfg = JSON.parse(configElement.textContent || '{}');
   const tr = window.localplaudT || window.lp?.t || (message => message);
+  const SINGLE_KEYS = 'localplaud:single-key-shortcuts';
+  const singleKeysOff = () => { try { return localStorage.getItem(SINGLE_KEYS) === 'off'; } catch (_error) { return false; } };
+  const setSingleKeysOff = value => { try { if (value) localStorage.setItem(SINGLE_KEYS, 'off'); else localStorage.removeItem(SINGLE_KEYS); } catch (_error) { /* private mode */ } };
   const controller = new AbortController();
   const { signal } = controller;
   window.localplaudWorkspaceTeardown?.();
@@ -583,11 +586,14 @@
     sync();
 
     // Keyboard: Space/K play-pause, ←/→ 5 s (Shift 30 s), J/L 15 s, [ ] speed.
+    // Single-character keys can be turned off (WCAG 2.1.4), from the
+    // shortcut list; arrows and Ctrl/⌘ shortcuts stay.
     on(document, 'keydown', event => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
       if (isTyping(event.target) || document.body.classList.contains('dialog-open')) return;
       const onControl = event.target?.closest?.('button,a,summary,[role="tab"]');
       const key = event.key;
+      if (key.length === 1 && singleKeysOff()) return;
       if ((key === ' ' && !onControl) || key === 'k' || key === 'K') { event.preventDefault(); togglePlay(); }
       else if (key === 'ArrowLeft' || key === 'ArrowRight') {
         if (event.target?.closest?.('[role="tablist"],#player-progress')) return;
@@ -1049,7 +1055,7 @@
             const reverted = await postSegment(form, { text: previous.text, ...(select ? { speaker: previous.speaker } : {}) });
             area.defaultValue = previous.text;
             if (select) select.value = previous.speaker;
-            seg.classList.remove('ws-corrected');
+            seg.classList.remove('ws-corrected', 'saved');
             $('.ws-corrected-badge', seg)?.remove();
             if (reverted.changed) toast(tr('Correction undone. Both versions stay in the history.'));
           } catch (error) {
@@ -1083,7 +1089,10 @@
           const sub = document.createElement('span');
           sub.className = 'ws-stale-strip-sub';
           sub.textContent = tr('Regenerating adds a new version; this one stays in version history.');
-          text.append(sub);
+          const short = document.createElement('span');
+          short.className = 'ws-stale-strip-short'; short.setAttribute('aria-hidden', 'true');
+          short.textContent = tr('This version stays in history.');
+          text.append(sub, short);
           const regenerate = document.createElement('button');
           regenerate.type = 'button'; regenerate.className = 'btn sec';
           regenerate.textContent = tr('Regenerate');
@@ -2080,17 +2089,27 @@
     }
   });
 
-  // Keyboard shortcut reference.
-  on(document.getElementById('player-shortcuts'), 'click', () => {
+  // Keyboard shortcut reference, with the switch for single-key shortcuts.
+  const showShortcuts = () => {
+    const off = singleKeysOff();
     toast([
-      `${tr('Space')} / K · ${tr('Play')} / ${tr('Pause')}`,
+      ...(off ? [tr('Single-key shortcuts are off.')] : [
+        `${tr('Space')} / K · ${tr('Play')} / ${tr('Pause')}`,
+        `J / L · 15 s`,
+        `[ ] · ${tr('Playback speed')}`,
+        `A · ${tr('Ask about this recording')}`,
+      ]),
       `← → · 5 s (${tr('Shift')} 30 s)`,
-      `J / L · 15 s`,
-      `[ ] · ${tr('Playback speed')}`,
       `Ctrl/⌘ F · ${tr('Find in transcript')}`,
-      `A · ${tr('Ask about this recording')}`,
-    ].join('\n'));
-  });
+    ].join('\n'), { action: { label: off ? tr('Turn on single-key shortcuts') : tr('Turn off single-key shortcuts'), onClick: () => {
+      setSingleKeysOff(!off);
+      const askButton = document.getElementById('open-ask-dock');
+      if (off) askButton?.setAttribute('aria-keyshortcuts', 'A'); else askButton?.removeAttribute('aria-keyshortcuts');
+      toast(off ? tr('Single-key shortcuts are on.') : tr('Single-key shortcuts are off.'));
+    } } });
+  };
+  on(document.getElementById('player-shortcuts'), 'click', showShortcuts);
+  if (singleKeysOff()) document.getElementById('open-ask-dock')?.removeAttribute('aria-keyshortcuts');
 
   // Shared design-system dialogs (CONVENTIONS: lp.openDialog/closeDialog on a
   // native <dialog class="dialog sheet-on-phone">), with a showModal fallback.
@@ -2805,12 +2824,15 @@
   };
   readingTop();
   on(window, 'resize', () => readingTop());
-  const recordPosition = () => {
-    if (Date.now() < restoringUntil) return;
+  // Scroll events during a restore are ignored (they would record a place
+  // mid-move); an explicit call after a jump (a chapter, a return) always
+  // records, so switching away and back lands on that jump.
+  const recordPosition = ({ fromScroll = false } = {}) => {
+    if (fromScroll && Date.now() < restoringUntil) return;
     positions.set(currentView, { scrollTop: scroller().scrollTop, anchor: anchorFor(currentView) });
   };
   let recordFrame = 0;
-  const onScroll = () => { if (!recordFrame) recordFrame = requestAnimationFrame(() => { recordFrame = 0; recordPosition(); }); };
+  const onScroll = () => { if (!recordFrame) recordFrame = requestAnimationFrame(() => { recordFrame = 0; recordPosition({ fromScroll: true }); }); };
   on(window, 'scroll', onScroll, { passive: true });
   on(pane, 'scroll', onScroll, { passive: true });
   // Phones: the pinned Ask entry tucks away while reading down a long note or

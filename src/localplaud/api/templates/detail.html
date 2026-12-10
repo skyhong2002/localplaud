@@ -124,7 +124,7 @@
     </section>
     {% endif %}
     {% set show_processing_error = f.error and not retry.intent_id and (not retry.failed or retry.pipeline_error) %}
-    {% if show_processing_error and (notes or retry) %}<details class="recording-recovery" style="margin:8px 0;color:var(--muted);font-size:12px"><summary style="cursor:pointer">{{ t('Processing details') }} · {{ t('Processing paused') }}</summary>{% endif %}
+    {% if show_processing_error and (notes or retry) %}<details class="recording-recovery" style="margin-block:8px;color:var(--muted);font-size:12px"><summary style="cursor:pointer">{{ t('Processing details') }} · {{ t('Processing paused') }}</summary>{% endif %}
     {% if show_processing_error %}<div class="recording-alert ws-status" data-tier="attention">{{ icon('alert') }}<div class="recording-alert-body"><strong>{{ t('Processing paused') }}</strong>{% set paused_reason = failure_reason(f.error) %}{% if paused_reason %}<div class="sub">{{ t(paused_reason) }}</div>{% endif %}<div class="sub" style="font-size:11.5px;margin-top:3px">{% if f.retry.exhausted %}{{ t('Resume with the active AI profile and a fresh retry budget.') }}{% elif f.retry.next_at %}{{ t('Automatic retry scheduled for') }} {{ f.retry.next_at }}.{% else %}{{ t('Resume the missing or failed stages when ready.') }}{% endif %}</div><details class="technical-error"><summary>{{ t('Technical details') }}</summary><div>{{ f.error }}</div></details></div>{% if f.has_audio %}<div class="recording-alert-actions"><button class="icon-action" hx-post="/file/{{ f.id }}/reprocess" hx-target="#reprocess-msg" hx-swap="innerHTML">{{ t('Resume') }}</button></div>{% endif %}</div>{% endif %}
     {% if show_processing_error and (notes or retry) %}</details>{% endif %}
 
@@ -219,13 +219,15 @@
             <label><input type="radio" name="scope" value="all" checked>{{ t('Apply to all paragraphs from this speaker') }}</label>
           </fieldset>
           {% endif %}
+          {# What Save will change, right under the choice that decides it (so a
+             short popover never hides it behind its buttons). #}
+          <p class="ws-sheet-effect" data-sheet-effect aria-live="polite" hidden></p>
           <label class="ws-sheet-field-label" for="ws-speaker-name" data-sheet-field-label>{{ t('Speaker name') }}</label>
           <input class="search-input" id="ws-speaker-name" name="name" maxlength="128" autocomplete="off">
           <div class="ws-sheet-section">
             <span class="sub">{{ t('Speakers in this recording') }}</span>
             <div class="ws-speaker-choices" data-sheet-choices role="group" aria-label="{{ t('Speakers in this recording') }}"></div>
           </div>
-          <p class="ws-sheet-effect" data-sheet-effect hidden></p>
           <span class="sub ws-hint">{{ t('Using another speaker name for all paragraphs merges the two speakers as a new transcript revision. Search and Ask re-index automatically; regenerate notes to update them.') }}</span>
           <div class="ws-dialog-actions"><button class="btn sec" type="button" data-sheet-close>{{ t('Cancel') }}</button><button class="btn ws-sheet-save" type="submit">{{ t('Save') }}</button></div>
           <span class="sub" data-sheet-status role="status" aria-live="polite"></span>
@@ -276,7 +278,7 @@
       <div class="ws-m-notebar">
         {% if notes or f.user_notes or mindmaps %}<div class="ws-note-picker">
           <button type="button" class="ws-note-picker-btn" data-note-picker aria-haspopup="menu" aria-expanded="false" aria-controls="ws-note-picker-menu"><span data-note-picker-label>{{ t('Notes') }}</span>{{ icon('chevron-down') }}</button>
-          <div class="ws-note-picker-menu" id="ws-note-picker-menu" role="menu" hidden></div>
+          <div class="ws-note-picker-menu" id="ws-note-picker-menu" role="menu" aria-label="{{ t('Notes and sections') }}" hidden></div>
         </div>{% endif %}
         {% if not f.is_trash and f.has_local_transcript %}<div class="ws-m-add"><button type="button" class="note-add-tab" data-open-note-generation aria-label="{{ t('Generate AI note') }}" title="{{ t('Generate AI note') }}">{{ icon('plus', 'xs') }}</button></div>{% endif %}
       </div>
@@ -320,7 +322,7 @@
     <div class="note-panel" data-note-panel="sum-{{ s.id }}" {% if ('sum-' ~ s.id) != active_note_target %}hidden{% endif %}>
       <div class="ws-note-stale ws-stale-strip ws-status" data-tier="attention" data-note-stale role="status" {% if not s.stale %}hidden{% endif %}>
         <span class="ws-stale-strip-icon" aria-hidden="true">{{ icon('alert-circle') }}</span>
-        <span class="ws-stale-strip-text">{{ t('This note doesn’t include the transcript changes yet.') }} <span class="ws-stale-strip-sub">{{ t('Regenerating adds a new version; this one stays in version history.') }}</span></span>
+        <span class="ws-stale-strip-text">{{ t('This note doesn’t include the transcript changes yet.') }} <span class="ws-stale-strip-sub">{{ t('Regenerating adds a new version; this one stays in version history.') }}</span><span class="ws-stale-strip-short" aria-hidden="true">{{ t('This version stays in history.') }}</span></span>
         {% if f.has_local_transcript and not f.is_trash %}<button type="button" class="btn sec" data-open-note-generation aria-label="{{ t('Regenerate notes…') }}">{{ t('Regenerate') }}</button>{% endif %}
         <button type="button" class="icon-btn ws-stale-strip-unpin" data-stale-unpin aria-label="{{ t('Stop keeping this notice in view') }}" title="{{ t('Stop keeping this notice in view') }}">{{ icon('x') }}</button>
       </div>
