@@ -425,6 +425,16 @@ class AiGatewayLlmConfig(BaseModel):
     # Whole-call limit. The SDK does not retry: a repeated long turn would spend
     # the subscription twice, and the correction stage splits timed-out requests.
     timeout_seconds: int = Field(default=1800, ge=30, le=3600)
+    # Bounded retries for temporary upstream failures (overload, 5xx, 429, a
+    # broken stream, a dropped connection). Each attempt is one whole request;
+    # timeouts and rejected requests are never retried here. The wait doubles
+    # from the base with jitter up to the cap; a longer Retry-After fails the
+    # call as retryable so the stage scheduler's own backoff takes over.
+    retry_attempts: int = Field(default=3, ge=1, le=5)
+    retry_base_seconds: float = Field(default=4.0, ge=0, le=60)
+    retry_max_seconds: float = Field(default=30.0, ge=0, le=120)
+    # Retries in flight at once across all parallel chunk calls in a process.
+    retry_concurrency: int = Field(default=1, ge=1, le=8)
     polish_chunk_chars: int = Field(default=8_000, ge=1_000, le=60_000)
     summary_chunk_chars: int = Field(default=32_000, ge=6_000, le=240_000)
     # The gateway's alias policy (JSON with ``revision`` and ``aliases``). Its

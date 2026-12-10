@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import random
 import threading
 import time
 from pathlib import Path
@@ -13,12 +14,17 @@ import httpx
 
 from ..config import CodexQuotaConfig
 from .base import (
+    LLMContentFiltered,
     LLMError,
     LLMInputTooLarge,
+    LLMOutputInvalid,
     LLMQuotaExhausted,
+    LLMStreamInterrupted,
     LLMTimeout,
     LLMTransientError,
     LLMUnavailable,
+    note_provider_failure,
+    note_provider_retry,
 )
 from .codex_quota import CodexQuotaReader
 from .openai_llm import OpenAILLM
@@ -114,42 +120,253 @@ class AiGatewayLLM(OpenAILLM):
     ) -> str:
         if not self.available():
             raise LLMUnavailable("AI gateway: base URL or client key is not configured")
-        # Fail closed before spending the shared subscription. A reading this
-        # fresh is reused so overlapping calls do not each start a Codex process;
-        # a failed or exhausted reading is never cached.
-        self._ensure_reserve_cached()
         try:
             import openai
         except ImportError as exc:
             raise LLMUnavailable("AI gateway: the 'openai' package is not installed") from exc
-        try:
-            return super().complete(
-                prompt,
-                system=system,
-                temperature=temperature,
-                max_tokens=max_tokens,
-                json_schema=json_schema,
+        attempts = self.cfg.retry_attempts
+        stream = True
+        for attempt in range(1, attempts + 1):
+            # Fail closed before spending the shared subscription. A reading this
+            # fresh is reused so overlapping calls do not each start a Codex process;
+            # a failed or exhausted reading is never cached.
+            self._ensure_reserve_cached()
+            _GATE.wait()
+            try:
+                if attempt == 1:
+                    return self._complete_once(
+                        prompt, system, temperature, max_tokens, json_schema, stream
+                    )
+                # A process-wide cap keeps parallel chunks that all failed together
+                # from retrying together into the same overloaded upstream.
+                with _retry_slots(self.cfg.retry_concurrency):
+                    _GATE.wait()
+                    return self._complete_once(
+                        prompt, system, temperature, max_tokens, json_schema, stream
+                    )
+            except Exception as exc:  # noqa: BLE001 - classified below
+                failure = _classify(exc, openai, self.cfg.timeout_seconds)
+                if failure is None:
+                    raise
+                note_provider_failure(str(failure.error))
+                delay = self._retry_delay(attempt, failure)
+                if delay is None:
+                    raise failure.error from exc
+                note_provider_retry(str(failure.error))
+                # Before the gateway commits a 200, it can retry and rotate upstream
+                # credentials itself; a broken stream has already passed that point.
+                # The last attempt therefore asks for one buffered reply instead.
+                if failure.midstream and attempt + 1 == attempts:
+                    stream = False
+                log.warning(
+                    "AI gateway attempt %s/%s failed (%s); retrying in %.1fs%s",
+                    attempt,
+                    attempts,
+                    failure.error,
+                    delay,
+                    "" if stream else " without streaming",
+                )
+                _GATE.trip(delay)
+        raise AssertionError("unreachable")  # pragma: no cover
+
+    def _complete_once(self, prompt, system, temperature, max_tokens, json_schema, stream):
+        return super().complete(
+            prompt,
+            system=system,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            json_schema=json_schema,
+            stream=stream,
+        )
+
+    def _retry_delay(self, attempt: int, failure: _Failure) -> float | None:
+        """Return the wait before the next attempt, or ``None`` to fail now."""
+        if not failure.retryable or attempt >= self.cfg.retry_attempts:
+            return None
+        cap = float(self.cfg.retry_max_seconds)
+        if failure.retry_after is not None:
+            # The gateway's own Retry-After is honoured, but a long wait belongs to
+            # the stage scheduler's backoff, not to a blocked processing claim.
+            return failure.retry_after if failure.retry_after <= cap else None
+        ceiling = min(cap, self.cfg.retry_base_seconds * 2 ** (attempt - 1))
+        return ceiling / 2 + random.uniform(0, ceiling / 2)
+
+
+class _Failure:
+    """One classified gateway failure."""
+
+    def __init__(self, error: LLMError, *, retryable: bool, midstream=False, retry_after=None):
+        self.error = error
+        self.retryable = retryable
+        self.midstream = midstream
+        self.retry_after = retry_after
+
+
+# Upstream codes for a request that sending again cannot fix. Any other stream
+# error, including an unknown code, stays temporary as it was before retries.
+_PERMANENT_CODES = frozenset(
+    {
+        "content_filter",
+        "content_policy_violation",
+        "context_length_exceeded",
+        "invalid_api_key",
+        "invalid_prompt",
+        "invalid_request_error",
+        "model_not_found",
+        "unsupported_parameter",
+        "unsupported_value",
+    }
+)
+_CONTENT_CODES = frozenset({"content_filter", "content_policy_violation", "invalid_prompt"})
+
+
+def _retry_after_seconds(response) -> float | None:
+    if response is None:
+        return None
+    value = (getattr(response, "headers", None) or {}).get("retry-after")
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return None
+    return max(0.0, seconds)
+
+
+def _upstream_label(code, error_type) -> str:
+    label = code or error_type
+    return f": upstream {str(label)[:80]}" if label else ""
+
+
+def _classify_event(exc, code, error_type, what: str) -> _Failure:
+    """Classify an error the upstream reported inside an already-open reply."""
+    text = str(exc).lower()
+    label = _upstream_label(code, error_type)
+    if code == "context_length_exceeded" or any(marker in text for marker in _CONTEXT_MARKERS):
+        return _Failure(
+            LLMInputTooLarge("AI gateway input exceeded the model context"), retryable=False
+        )
+    if code in _CONTENT_CODES:
+        return _Failure(
+            LLMContentFiltered(f"AI gateway refused the content{label}"), retryable=False
+        )
+    if code in _PERMANENT_CODES or error_type == "invalid_request_error":
+        return _Failure(
+            LLMError(f"AI gateway rejected the request{label} (not retryable)"), retryable=False
+        )
+    return _Failure(
+        LLMTransientError(f"AI gateway {what}{label} (retryable)"),
+        retryable=True,
+        midstream=True,
+    )
+
+
+def _classify(exc: Exception, openai, timeout_seconds: int) -> _Failure | None:
+    """Map one attempt's failure to the stage error contract and a retry policy.
+
+    ``None`` means the exception is already a stage error that must propagate
+    unchanged (for example a whole-call timeout, which the correction stage
+    answers by splitting the request).
+    """
+    if isinstance(exc, LLMTimeout):
+        return None
+    if isinstance(exc, (openai.APITimeoutError, httpx.TimeoutException)):
+        # A stalled stream surfaces as a raw httpx error. Timeouts are usually the
+        # request's size, so the stage splits instead of resending the same call.
+        return _Failure(
+            LLMTimeout(f"AI gateway timed out after {timeout_seconds}s"), retryable=False
+        )
+    if isinstance(exc, LLMStreamInterrupted):
+        return _Failure(
+            LLMStreamInterrupted("AI gateway stream ended before completion (retryable)"),
+            retryable=True,
+            midstream=True,
+        )
+    if isinstance(exc, (openai.APIConnectionError, httpx.TransportError)):
+        return _Failure(
+            LLMTransientError("AI gateway connection failed (retryable)"),
+            retryable=True,
+            midstream=True,
+        )
+    if isinstance(exc, openai.AuthenticationError):
+        return _Failure(LLMUnavailable("AI gateway rejected the client key"), retryable=False)
+    if isinstance(exc, openai.RateLimitError):
+        return _Failure(
+            LLMQuotaExhausted(
+                f"AI gateway reported a usage limit{_upstream_label(exc.code, exc.type)}"
+                " (retryable)"
+            ),
+            retryable=True,
+            retry_after=_retry_after_seconds(exc.response),
+        )
+    if isinstance(exc, openai.APIStatusError):
+        label = _upstream_label(exc.code, exc.type)
+        if exc.status_code >= 500:
+            return _Failure(
+                LLMTransientError(f"AI gateway failed with HTTP {exc.status_code}{label} (retryable)"),
+                retryable=True,
+                retry_after=_retry_after_seconds(exc.response),
             )
-        except (openai.APITimeoutError, httpx.TimeoutException) as exc:
-            # A stream that stalls mid-response surfaces as a raw httpx error.
-            raise LLMTimeout(f"AI gateway timed out after {self.cfg.timeout_seconds}s") from exc
-        except (openai.APIConnectionError, httpx.TransportError) as exc:
-            raise LLMTransientError("AI gateway connection failed") from exc
-        except openai.RateLimitError as exc:
-            raise LLMQuotaExhausted("AI gateway reported a usage limit") from exc
-        except openai.AuthenticationError as exc:
-            raise LLMUnavailable("AI gateway rejected the client key") from exc
-        except openai.APIStatusError as exc:
-            if exc.status_code >= 500:
-                raise LLMTransientError(f"AI gateway failed with HTTP {exc.status_code}") from exc
-            if any(marker in str(exc).lower() for marker in _CONTEXT_MARKERS):
-                raise LLMInputTooLarge("AI gateway input exceeded the model context") from exc
-            raise LLMError(f"AI gateway rejected the request with HTTP {exc.status_code}") from exc
-        except openai.APIError as exc:
-            # An error event inside the stream carries no HTTP status.
-            if any(marker in str(exc).lower() for marker in _CONTEXT_MARKERS):
-                raise LLMInputTooLarge("AI gateway input exceeded the model context") from exc
-            raise LLMTransientError("AI gateway stream failed") from exc
+        if exc.code == "context_length_exceeded" or any(
+            marker in str(exc).lower() for marker in _CONTEXT_MARKERS
+        ):
+            return _Failure(
+                LLMInputTooLarge("AI gateway input exceeded the model context"), retryable=False
+            )
+        return _Failure(
+            LLMError(
+                f"AI gateway rejected the request with HTTP {exc.status_code}{label}"
+                " (not retryable)"
+            ),
+            retryable=False,
+        )
+    if isinstance(exc, openai.APIError):
+        # An error event inside the stream carries no HTTP status.
+        return _classify_event(exc, exc.code, exc.type, "stream failed")
+    if isinstance(exc, LLMError) and not isinstance(exc, LLMOutputInvalid):
+        code = getattr(exc, "code", None)
+        error_type = getattr(exc, "error_type", None)
+        if code is not None or error_type is not None:
+            return _classify_event(exc, code, error_type, "reported an upstream error")
+    return None
+
+
+class _RetryGate:
+    """Process-wide pause after a transient gateway failure.
+
+    Every call waits out the latest backoff before sending, so a burst of
+    parallel chunk requests backs off together instead of hammering an
+    overloaded upstream with new first attempts while others retry.
+    """
+
+    def __init__(self, clock=time.monotonic, sleep=time.sleep) -> None:
+        self._lock = threading.Lock()
+        self._until = 0.0
+        self._clock = clock
+        self._sleep = sleep
+
+    def trip(self, delay: float) -> None:
+        with self._lock:
+            self._until = max(self._until, self._clock() + delay)
+
+    def wait(self) -> None:
+        while True:
+            with self._lock:
+                remaining = self._until - self._clock()
+            if remaining <= 0:
+                return
+            self._sleep(remaining)
+
+
+_GATE = _RetryGate()
+_RETRY_SLOTS: dict[int, threading.BoundedSemaphore] = {}
+_RETRY_SLOTS_LOCK = threading.Lock()
+
+
+def _retry_slots(limit: int) -> threading.BoundedSemaphore:
+    with _RETRY_SLOTS_LOCK:
+        slots = _RETRY_SLOTS.get(limit)
+        if slots is None:
+            slots = _RETRY_SLOTS[limit] = threading.BoundedSemaphore(limit)
+        return slots
 
 
 _POLICY_CACHE: dict[str, tuple[float, dict]] = {}

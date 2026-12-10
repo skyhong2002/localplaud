@@ -171,6 +171,20 @@ and correction stages go through the AI gateway. Keep the legacy ASR fallback em
 (`[asr] fallback = []`) so an unavailable worker fails the stage instead of
 starting CPU inference on the shared host.
 
+The gateway answers streamed Responses calls with HTTP 200 before the upstream
+finishes, so an upstream overload (`server_is_overloaded`) or dropped connection
+arrives mid-stream, after the gateway's own retries and credential rotation can
+no longer help. Each gateway call therefore retries temporary failures itself:
+`retry_attempts` whole requests (default 3) with jittered exponential backoff,
+the last one non-streamed after a broken stream, at most `retry_concurrency`
+retries in flight per process, and a process-wide pause during each backoff so
+parallel correction chunks do not retry into the same overload together. A
+gateway `Retry-After` longer than `retry_max_seconds` fails the call at once as
+retryable and leaves the wait to the stage scheduler. Timeouts, rejected
+requests (4xx), content refusals and context overflows are never retried. Stage
+errors say `(retryable)` or `(not retryable)` with the upstream code, and
+`stage_runs.detail.provider_retries` records the retry count and last error.
+
 - Native install from the release's lockfile (Python 3.12):
   `uv sync --frozen --no-dev --extra faster-whisper --extra diarize --extra forced-align --extra vad --extra local-llm --extra cloud`.
 - Two systemd units run as the service user: `localplaud run` and
