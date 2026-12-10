@@ -3898,6 +3898,17 @@ def file_detail(
                 and (corrected is None or show_corrected)
             ),
             "summaries": summaries,
+            # Opening a recording shows its fullest local note: the complete
+            # minutes rather than the shortest digest (others are one tap away).
+            "default_note_id": max(
+                (
+                    item
+                    for item in summaries
+                    if item["template"] != "mind_map" and item["source"] == "local"
+                ),
+                key=lambda item: len(item["content_md"] or ""),
+                default={},
+            ).get("id"),
             "mind_map_out_of_date": mind_map_out_of_date,
             "mind_map_rebuild_available": mind_map_rebuild_available,
             "mind_map_rebuild_in_progress": mind_map_rebuild_in_progress,
@@ -3980,6 +3991,20 @@ def file_detail(
             if transcribe_run is not None and transcribe_run.status == StageStatus.running
             else None
         )
+        # One judgement of "running far past its usual time" feeds both the
+        # header badge and the progress card, so they never disagree.
+        f["transcribe_warn_minutes"] = max(60, round((r.duration_ms or 0) / 60000 * 1.5))
+        f["notes_warn_minutes"] = 30
+        now_ms = _epoch_ms(datetime.now(UTC))
+        f["stalled_stage"] = None
+        if r.status.value == "processing":
+            if f["transcribe_started_ms"] and now_ms - f["transcribe_started_ms"] >= f["transcribe_warn_minutes"] * 60000:
+                f["stalled_stage"] = "transcribe"
+            elif (
+                f["notes_state"].get("started_ms")
+                and now_ms - f["notes_state"]["started_ms"] >= f["notes_warn_minutes"] * 60000
+            ):
+                f["stalled_stage"] = "notes"
         profile_rows = list(
             session.scalars(
                 select(ExecutionProfile).order_by(

@@ -636,15 +636,28 @@
     seekTo(parseFloat(word ? word.dataset.s : seg.dataset.start) || 0, { play: true });
   });
 
+  // A speaker row wider than the screen fades at the edge it continues past,
+  // so a cut-off name reads as "scroll for more".
+  $$('.recording-shell .legend').forEach(row => {
+    const mark = () => {
+      row.classList.toggle('ws-more-right', row.scrollLeft + row.clientWidth < row.scrollWidth - 2);
+      row.classList.toggle('ws-more-left', row.scrollLeft > 2);
+    };
+    on(row, 'scroll', mark, { passive: true });
+    on(window, 'resize', mark);
+    requestAnimationFrame(mark);
+  });
   // ---------------------------------------------------- inline correction
   const autosize = area => { area.style.height = 'auto'; area.style.height = `${Math.min(window.innerHeight * 0.5, area.scrollHeight + 2)}px`; };
   function resetSegmentEditor(form) {
     form.reset();
-    delete form.dataset.discardArmed;
+    form.querySelector('.segedit-confirm')?.remove();
     form.querySelector('[data-segment-status]').textContent = '';
     form.querySelector('[type="submit"]').disabled = false;
     form.hidden = true;
     form.closest('.seg')?.classList.remove('editing');
+    const chip = form.closest('.seg')?.querySelector('.seg-meta .who');
+    if (chip) chip.disabled = false;
     form.parentElement.querySelector('.editbtn')?.focus();
   }
   function openSegmentEditor(seg) {
@@ -652,8 +665,13 @@
     if (!form) return;
     if (!form.hidden) { resetSegmentEditor(form); return; }
     $$('.seg .segedit:not([hidden])').forEach(other => { if (other !== form) resetSegmentEditor(other); });
+    clearToasts();
     form.hidden = false;
     seg.classList.add('editing');
+    // While editing, the paragraph's speaker is the field inside the editor;
+    // the header name stops being a second way to change it.
+    const chip = seg.querySelector('.seg-meta .who');
+    if (chip) chip.disabled = true;
     // One live region per open editor, not one per paragraph on the page.
     const status = form.querySelector('[data-segment-status]');
     status?.setAttribute('role', 'status');
@@ -670,10 +688,12 @@
     area.setSelectionRange(area.value.length, area.value.length);
     // Keep the whole editor, Save and Cancel included, clear of the sticky
     // toolbar above and the player below (zoomed and short windows).
+    // The paragraph's own header (time, speaker) stays in view too.
     requestAnimationFrame(() => {
-      const box = form.getBoundingClientRect(), limit = visibleBottom() - 12, top = readingTop() + 8;
-      if (box.bottom > limit) scrollBy(Math.min(box.bottom - limit, box.top - top));
-      else if (box.top < top) scrollBy(box.top - top);
+      const box = form.getBoundingClientRect(), head = seg.getBoundingClientRect();
+      const limit = visibleBottom() - 12, top = readingTop() + 8;
+      if (box.bottom > limit) scrollBy(Math.min(box.bottom - limit, head.top - top));
+      else if (head.top < top) scrollBy(head.top - top);
     });
   }
   on(document, 'click', event => {
@@ -694,20 +714,56 @@
   on(document, 'input', event => {
     if (!event.target.matches?.('.segedit textarea')) return;
     autosize(event.target);
-    // Typing again cancels a pending "press Esc again to discard".
-    const form = event.target.closest('.segedit');
-    if (form?.dataset.discardArmed) { delete form.dataset.discardArmed; form.querySelector('[data-segment-status]').textContent = ''; }
+    // Typing again answers a pending "discard?" question with "keep editing".
+    event.target.closest('.segedit')?.querySelector('.segedit-confirm')?.remove();
   });
-  // The inline field changes one paragraph; renaming a speaker or applying a
-  // change to all their paragraphs lives in the speaker sheet.
+  // Escape over an unsaved correction asks in place, inside the editor,
+  // before anything is dropped. "Keep editing" is the default answer.
+  function segmentEditorChanged(form) {
+    const area = form.querySelector('textarea'), select = form.querySelector('select');
+    return Boolean((area && area.value !== area.defaultValue) || (select && [...select.options].some(option => option.selected !== option.defaultSelected)));
+  }
+  function askDiscardCorrection(form) {
+    let box = form.querySelector('.segedit-confirm');
+    if (!box) {
+      box = document.createElement('div');
+      box.className = 'segedit-confirm';
+      box.setAttribute('role', 'alertdialog');
+      const id = `segedit-confirm-${Math.random().toString(36).slice(2, 8)}`;
+      box.setAttribute('aria-labelledby', id);
+      const text = document.createElement('p');
+      text.id = id;
+      text.textContent = tr('Discard this unsaved correction?');
+      const keep = document.createElement('button');
+      keep.type = 'button'; keep.className = 'btn'; keep.dataset.keepEditing = '';
+      keep.textContent = tr('Keep editing');
+      const drop = document.createElement('button');
+      drop.type = 'button'; drop.className = 'btn sec danger-text'; drop.dataset.discardCorrection = '';
+      drop.textContent = tr('Discard changes');
+      const row = document.createElement('div');
+      row.className = 'segedit-confirm-actions';
+      row.append(keep, drop);
+      box.append(text, row);
+      form.querySelector('.actions')?.before(box);
+    }
+    box.querySelector('[data-keep-editing]').focus({ preventScroll: true });
+    requestAnimationFrame(() => {
+      const rect = box.getBoundingClientRect(), limit = visibleBottom() - 12;
+      if (rect.bottom > limit) scrollBy(rect.bottom - limit);
+    });
+  }
+  function keepEditingCorrection(form) {
+    form.querySelector('.segedit-confirm')?.remove();
+    form.querySelector('textarea')?.focus({ preventScroll: true });
+  }
   on(document, 'click', event => {
-    const link = event.target.closest('.seg .segedit [data-segedit-speakers]');
-    if (!link) return;
+    const keep = event.target.closest('.segedit-confirm [data-keep-editing]');
+    const drop = event.target.closest('.segedit-confirm [data-discard-correction]');
+    if (!keep && !drop) return;
     event.stopPropagation();
-    const seg = link.closest('.seg');
-    resetSegmentEditor(link.closest('.segedit'));
-    // After this click finishes, so no outside-click handler closes the sheet.
-    setTimeout(() => seg?.querySelector('[data-speaker-menu]')?.click(), 0);
+    const form = (keep || drop).closest('.segedit');
+    if (keep) keepEditingCorrection(form);
+    else resetSegmentEditor(form);
   });
   on(document, 'click', event => {
     const cancel = event.target.closest('.seg .segedit [data-cancel]');
@@ -720,17 +776,10 @@
     if (!form) return;
     if (event.key === 'Escape') {
       event.preventDefault();
-      // Escape never drops a typed correction silently: the first press says
-      // so, a second press discards.
-      const area = form.querySelector('textarea'), select = form.querySelector('select');
-      const changed = (area && area.value !== area.defaultValue) || (select && [...select.options].some(option => option.selected !== option.defaultSelected));
-      const status = form.querySelector('[data-segment-status]');
-      if (changed && form.dataset.discardArmed !== '1') {
-        form.dataset.discardArmed = '1';
-        if (status) status.textContent = tr('Unsaved correction. Press Esc again to discard it, or Save.');
-        return;
-      }
-      delete form.dataset.discardArmed;
+      // Escape never drops a typed correction silently. With unsaved changes
+      // it asks in place; Escape on that question means "keep editing".
+      if (event.target.closest('.segedit-confirm')) { keepEditingCorrection(form); return; }
+      if (segmentEditorChanged(form)) { askDiscardCorrection(form); return; }
       form.querySelector('[data-cancel]').click();
     }
     else if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); form.requestSubmit(); }
@@ -800,6 +849,8 @@
     if (select) applySpeaker(seg, speaker === '__none__' ? null : speaker);
     form.hidden = true;
     seg.classList.remove('editing');
+    const chip = seg.querySelector('.seg-meta .who');
+    if (chip) chip.disabled = false;
     seg.classList.add('saving');
     save.disabled = true;
     const previous = { text: area.defaultValue, speaker: before.key || '__none__' };
@@ -1130,6 +1181,14 @@
     if (restoreFocus) sheetContext?.opener?.focus();
     sheetContext = null;
   }
+  // The sheet's title says what Save will do: rename everyone's paragraphs,
+  // or change who said this one.
+  function titleSheetForScope() {
+    const title = $('#ws-speaker-sheet-title', sheet);
+    const scope = sheet.querySelector('input[name="scope"]:checked')?.value || 'all';
+    if (title) title.textContent = scope === 'segment' ? tr('Who said this paragraph?') : tr('Rename this speaker');
+  }
+  on(document, 'change', event => { if (event.target.matches?.('#ws-speaker-sheet input[name="scope"]')) titleSheetForScope(); });
   function openSheet(opener) {
     if (!sheet) return;
     const seg = opener.closest('.seg');
@@ -1156,6 +1215,7 @@
     if (segmentScope) segmentScope.disabled = !paragraphOnly;
     const scope = sheet.querySelector(`input[name="scope"][value="${paragraphOnly ? 'segment' : 'all'}"]`);
     if (scope) scope.checked = true;
+    titleSheetForScope();
     clearToasts();
     sheet.hidden = false;
     document.body.classList.add('ws-sheet-open');
@@ -1167,8 +1227,19 @@
       const rect = opener.getBoundingClientRect();
       const width = Math.min(340, window.innerWidth - 24);
       sheet.style.left = `${Math.max(12, Math.min(rect.left, window.innerWidth - width - 12))}px`;
-      const below = rect.bottom + 8, height = Math.min(sheet.offsetHeight || 320, window.innerHeight - 24);
-      const top = below + height > window.innerHeight - 12 ? rect.top - height - 8 : below;
+      // Beside the paragraph, not over it: below its text when that fits,
+      // else above it, so the words being attributed stay readable.
+      let around = seg ? seg.getBoundingClientRect() : rect;
+      const height = Math.min(sheet.offsetHeight || 320, window.innerHeight - 24);
+      const floor = Math.min(window.innerHeight, visibleBottom()) - 12;
+      // Neither side has room: bring the paragraph up under the toolbar first.
+      if (seg && around.bottom + 8 + height > floor && around.top - height - 8 < 12) {
+        scrollBy(around.top - (readingTop() + 8));
+        around = seg.getBoundingClientRect();
+      }
+      const top = around.bottom + 8 + height <= floor ? around.bottom + 8
+        : around.top - height - 8 >= 12 ? around.top - height - 8
+        : rect.bottom + 8 + height <= floor ? rect.bottom + 8 : rect.top - height - 8;
       // Never past either edge: Save and Cancel stay on screen.
       sheet.style.top = `${Math.max(12, Math.min(top, window.innerHeight - height - 12))}px`;
     } else { sheet.style.left = ''; sheet.style.top = ''; }
@@ -1607,20 +1678,24 @@
       node.textContent = minutes < 1 ? tr('Started less than a minute ago')
         : minutes < 60 ? tr('Running for {minutes} min').replace('{minutes}', String(minutes))
         : tr('Running for {hours} h {minutes} min').replace('{hours}', String(Math.floor(minutes / 60))).replace('{minutes}', String(minutes % 60));
-      // Well past the usual time (half an hour for notes; for transcription,
-      // longer than the recording plus half), say it may be stuck and where to look.
-      if (minutes >= (Number(node.dataset.elapsedWarn) || 30) && !node.nextElementSibling?.matches('.ws-elapsed-long')) {
-        const long = document.createElement('span');
-        long.className = 'sub ws-elapsed-long';
-        long.append(tr('This is taking much longer than usual and may have stopped.'), ' ');
-        // The card stops implying steady progress.
-        node.closest('.ws-progress-card, .empty')?.classList.add('ws-run-long');
-        const details = document.createElement('button');
-        details.type = 'button'; details.className = 'ws-link-button';
-        details.setAttribute('data-open-processing', '');
-        details.textContent = tr('Processing details');
-        long.append(details);
-        node.after(long);
+      // Well past the usual time (the server's threshold, the same one that
+      // set the header badge), reveal the "may have stopped" notice and move
+      // the badge with it, so the two never disagree.
+      const notice = node.parentElement?.querySelector('[data-stalled-notice]');
+      if (notice?.hidden && minutes >= (Number(node.dataset.elapsedWarn) || 30)) {
+        notice.hidden = false;
+        const card = node.closest('.ws-progress-card, .empty');
+        card?.classList.add('ws-run-long');
+        const title = card?.querySelector('[data-stalled-title]');
+        if (title) title.textContent = title.dataset.stalledTitle;
+        card?.querySelector('#generation-progress-note')?.setAttribute('hidden', '');
+        const badge = document.getElementById('recording-state-label');
+        if (badge && badge.dataset.state !== 'stalled') {
+          badge.classList.replace(badge.dataset.state, 'stalled');
+          badge.dataset.state = 'stalled';
+          badge.dataset.needsAttention = 'true';
+          badge.textContent = tr('May have stopped');
+        }
       }
     });
     paintElapsed();
@@ -2386,6 +2461,9 @@
     const first = !key.startsWith('notes:') && selector && $$(selector, root).find(element => element.getClientRects().length);
     const start = first || (key.startsWith('notes:') ? root : root.firstElementChild) || root;
     const top = start.getBoundingClientRect().top - readingTop();
+    // The mind map opens at its very top: when only the short recording
+    // header sits above it, show that whole page head rather than a sliver.
+    if (key === 'mindmap' && top < 0 && scroller().scrollTop + top < window.innerHeight / 2) { scrollBy(-scroller().scrollTop); return; }
     if (top < 0) scrollBy(top - 8);
   };
   const restorePosition = key => {
@@ -2785,15 +2863,10 @@
       || segs.find(item => Math.abs((parseFloat(item.dataset.start) || 0) - match.start) < 0.6);
     if (!seg) { toast(sourceStrings.not_loaded, { error: true }); return; }
     following = false;
-    // Play then starts at the passage, without interrupting what is playing.
-    if (player?.paused) {
-      seekTo(match.start, { follow: false });
-      // Point at the one control that plays it from here.
-      const play = document.getElementById('player-toggle');
-      play?.classList.remove('ws-play-cue');
-      void play?.offsetWidth;
-      play?.classList.add('ws-play-cue');
-      setTimeout(() => play?.classList.remove('ws-play-cue'), 2600);
+    // Finding where it was said and hearing it is one step: jump and play.
+    if (player) {
+      seekTo(match.start, { play: true, follow: false });
+      toast(sourceStrings.playing_from.replace('{time}', stamp(match.start)));
     }
     updateFollowPill();
     $$('.seg.ws-source-target').forEach(item => item.classList.remove('ws-source-target'));
@@ -2842,6 +2915,41 @@
     $('[data-return-name]', returnButton).textContent = !origin?.ask && origin?.name ? `「${origin.name}」` : '';
     returnButton.title = origin?.ask ? `${tr('Back to Ask')} (Esc)` : origin?.name ? `${sourceStrings.back_to}「${origin.name}」 (Esc)` : '';
   }
+  // Back in a note the transcript has outgrown: say so where the reader is,
+  // docked above the player at the bottom of this note (never over the
+  // passage just returned to, never over Ask), until dismissed.
+  function showStaleReturnBar(panel, block) {
+    if (!panel?.querySelector('[data-note-stale]:not([hidden])')) return;
+    let bar = panel.querySelector('.ws-stale-return');
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.className = 'ws-stale-return';
+      bar.setAttribute('role', 'status');
+      const text = document.createElement('span');
+      text.textContent = tr('The transcript changed after this note was generated.');
+      const regenerate = document.createElement('button');
+      regenerate.type = 'button'; regenerate.className = 'btn sec';
+      regenerate.textContent = tr('Regenerate notes…');
+      regenerate.addEventListener('click', () => document.querySelector('[data-open-note-dialog]')?.click(), { signal });
+      const close = document.createElement('button');
+      close.type = 'button'; close.className = 'icon-btn ws-stale-close';
+      close.setAttribute('aria-label', tr('Dismiss'));
+      close.innerHTML = '<svg class="i" aria-hidden="true"><use href="#i-x"></use></svg>';
+      close.addEventListener('click', () => bar.remove(), { signal });
+      bar.append(text, regenerate, close);
+      panel.append(bar);
+    }
+    const s = scroller();
+    const bottom = (s === pane ? pane.getBoundingClientRect().bottom : window.innerHeight) - visibleBottom();
+    bar.style.bottom = `${Math.max(0, bottom) + 8}px`;
+    // On short screens the bar could reach the passage: lift the passage
+    // just clear of it (never under the toolbar above).
+    if (block) requestAnimationFrame(() => {
+      const passage = block.getBoundingClientRect(), barTop = bar.getBoundingClientRect().top;
+      const overlap = passage.bottom - (barTop - 8);
+      if (overlap > 0) scrollBy(Math.min(overlap, Math.max(0, passage.top - readingTop() - 8)));
+    });
+  }
   const returnToNote = fromKeyboard => {
     const origin = returnTarget;
     if (!origin) return;
@@ -2858,6 +2966,7 @@
         scrollBlockTo(origin.block, origin.offset);
         flashNoteBlock(origin.block);
         recordPosition();
+        showStaleReturnBar(origin.block.closest('.note-panel'), origin.block);
         // Keyboard users land beside the passage they left; touch and mouse
         // users just see it highlighted.
         // The note itself takes focus with that passage current, so the

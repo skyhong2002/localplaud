@@ -71,17 +71,24 @@
     while(walker.nextNode()){const node=walker.currentNode;if(/\[\d+(?:\s*[,，、]\s*\d+)*\]/.test(node.nodeValue)&&!node.parentElement.closest('a,code,pre'))nodes.push(node);}
     nodes.forEach(node=>{
       const fragment=document.createDocumentFragment();
-      node.nodeValue.split(/(\[\d+(?:\s*[,，、]\s*\d+)*\])/).forEach(part=>{
+      const parts=node.nodeValue.split(/(\[\d+(?:\s*[,，、]\s*\d+)*\])/);
+      parts.forEach((part,partIndex)=>{
         const numbers=/^\[[\d\s,，、]+\]$/.test(part)?part.match(/\d+/g):null;
         const sources=numbers&&numbers.map(n=>panel.querySelector(`[data-cite="${n}"]`));
         if(!sources||sources.some(source=>!source)){if(part)fragment.append(part);return;}
+        // The markers and the punctuation right after them wrap as one, so a
+        // full stop never starts a line on its own.
+        const group=document.createElement('span');group.className='ask-cite-group';
         sources.forEach((source,index)=>{
           const ref=document.createElement(source.tagName==='A'?'a':'button');
           if(ref.tagName==='A')ref.href=source.getAttribute('href');else{ref.type='button';ref.dataset.seek=source.dataset.seek;}
           ref.className='ask-cite-ref';ref.textContent=numbers[index];
           const stampText=source.querySelector('.ts')?.textContent.trim();ref.setAttribute('aria-label',`${tr('Source')} ${numbers[index]}${stampText?` · ${stampText}`:''}`);
-          fragment.append(ref);
+          group.append(ref);
         });
+        const trailing=(parts[partIndex+1]||'').match(/^[。．.，,、；;：:！!？?」』）)]+/);
+        if(trailing){group.append(trailing[0]);parts[partIndex+1]=parts[partIndex+1].slice(trailing[0].length);}
+        fragment.append(group);
       });
       node.replaceWith(fragment);
     });

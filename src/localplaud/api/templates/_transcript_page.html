@@ -36,7 +36,6 @@
           {% for speaker in speaker_options %}<option value="{{ speaker.key }}" {% if seg.speaker == speaker.key %}selected{% endif %}>{{ speaker.name }}</option>{% endfor %}
         </select>
       </label>
-      {% if seg.speaker or speaker_options %}<button type="button" class="ws-link-button segedit-speakers" data-segedit-speakers>{{ t('Rename this speaker or change all their paragraphs…') }}</button>{% endif %}
       <label class="sub">{{ t('Text') }}<textarea name="text" rows="2">{{ seg.text }}</textarea></label>
       <div class="actions">
         <button class="btn" type="submit">{{ t('Save') }}</button>

@@ -118,8 +118,9 @@ accessibility require a different design.
   paragraph offers **Find in transcript** (hover, caret, or Tab). It ranks the
   paragraphs of the transcript version being viewed by shared wording (CJK bigrams
   and words, read-only, no model call) and labels them as candidates to verify by
-  playing. Play keeps the reader in the note; Show in transcript opens Sources at
-  that paragraph with a **Back to note** control that returns to the same passage.
+  playing. Play only keeps the reader in the note; Play in transcript opens Sources
+  at that paragraph and plays it, with a **Back to note** control that returns to
+  the same passage.
 - Each view (every note, Sources, Mind map) keeps its own reading position, so
   switching tabs, the phone Sources/Notes switch, browser Back, or opening the Ask
   dock does not lose the reader's place.

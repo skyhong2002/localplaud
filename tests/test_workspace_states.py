@@ -3,6 +3,10 @@
 - A recording whose transcription a worker is holding right now shows
   "Transcribing…" on the notes tab; the same recording without a live lease
   does not claim progress. The live state says how long the run has been going.
+- A run far past its usual time is judged once on the server: the header
+  badge and the progress card both say it may have stopped, and notes offer
+  an in-place retry.
+- Opening a recording shows its fullest local note.
 - Common stage failures get a plain-language cause beside the raw error.
 """
 
@@ -28,7 +32,7 @@ def _client(monkeypatch, tmp_path):
     return TestClient(app)
 
 
-def _seed(*, leased: bool):
+def _seed(*, leased: bool, started_at: datetime | None = None, duration_ms: int | None = None):
     from localplaud.db.models import FileStatus, PlaudFile, StageName, StageRun, StageStatus
     from localplaud.db.session import session_scope
 
@@ -39,13 +43,14 @@ def _seed(*, leased: bool):
                 filename="Synthetic stand-up",
                 status=FileStatus.processing,
                 start_time_ms=1000,
+                duration_ms=duration_ms,
                 processing_token="daemon:test" if leased else None,
                 processing_lease_until=(datetime.now(UTC) + timedelta(hours=1)) if leased else None,
                 stage_runs=[
                     StageRun(
                         stage=StageName.transcribe,
                         status=StageStatus.running,
-                        started_at=datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC),
+                        started_at=started_at or datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC),
                     )
                 ],
             )
@@ -71,6 +76,70 @@ def test_without_a_worker_lease_no_progress_is_claimed(monkeypatch, tmp_path):
     assert "data-transcribing" not in html
     assert "data-elapsed-since" not in html
     assert "No notes yet." in html
+
+
+def test_a_recent_run_is_not_called_stalled(monkeypatch, tmp_path):
+    c = _client(monkeypatch, tmp_path)
+    _seed(leased=True, started_at=datetime.now(UTC) - timedelta(minutes=5), duration_ms=600_000)
+    html = c.get("/file/asr?tab=notes").text
+    assert 'data-state="processing"' in html
+    assert 'data-state="stalled"' not in html
+    # The notice is rendered, hidden, for the page to reveal at the same threshold.
+    assert "data-stalled-notice hidden" in html
+    assert 'data-elapsed-warn="60"' in html
+
+
+def test_badge_and_card_agree_when_a_run_may_have_stopped(monkeypatch, tmp_path):
+    c = _client(monkeypatch, tmp_path)
+    # A 10-minute recording transcribing for three hours: past max(60, 1.5 x length).
+    _seed(leased=True, started_at=datetime.now(UTC) - timedelta(hours=3), duration_ms=600_000)
+    html = c.get("/file/asr?tab=notes").text
+    assert 'id="recording-state-label" data-state="stalled"' in html
+    assert ">May have stopped</span>" in html
+    assert "data-stalled-notice>" in html and "data-stalled-notice hidden" not in html
+    assert "ws-run-long" in html
+
+
+def test_stalled_note_generation_offers_retry_in_place(monkeypatch, tmp_path):
+    from localplaud.db.models import FileStatus, PlaudFile, StageName, StageRun, StageStatus, Transcript
+    from localplaud.db.session import session_scope
+
+    c = _client(monkeypatch, tmp_path)
+    with session_scope() as s:
+        s.add(PlaudFile(id="notes", filename="Synthetic review", status=FileStatus.processing,
+                        start_time_ms=1000, duration_ms=600_000))
+        s.add(Transcript(file_id="notes", provider="faster-whisper", model="large-v3-turbo",
+                         language="en", source="local", text="hello", segments=[
+                             {"start": 0.0, "end": 1.0, "text": "hello"}]))
+        s.add(StageRun(file_id="notes", stage=StageName.summarize, status=StageStatus.running,
+                       started_at=datetime.now(UTC) - timedelta(hours=2)))
+    html = c.get("/file/notes?tab=notes").text
+    assert 'data-state="stalled"' in html
+    assert "Note generation may have stopped" in html
+    notice = html[html.index("data-stalled-notice>"):]
+    assert "data-open-note-dialog" in notice[: notice.index("</div>")]
+
+
+def test_opening_a_recording_shows_its_fullest_note(monkeypatch, tmp_path):
+    from localplaud.db.models import FileStatus, PlaudFile, Summary, Transcript
+    from localplaud.db.session import session_scope
+
+    c = _client(monkeypatch, tmp_path)
+    with session_scope() as s:
+        s.add(PlaudFile(id="multi", filename="Synthetic planning", status=FileStatus.done,
+                        start_time_ms=1000, duration_ms=600_000))
+        s.add(Transcript(file_id="multi", provider="faster-whisper", model="large-v3-turbo",
+                         language="en", source="local", text="hello", segments=[
+                             {"start": 0.0, "end": 1.0, "text": "hello"}]))
+        short = Summary(file_id="multi", template="key-points", source="local", content_md="- one point")
+        full = Summary(file_id="multi", template="minutes", source="local",
+                       content_md="# Minutes\n\n" + "- a decision with its reasons\n" * 20)
+        s.add_all([short, full])
+        s.flush()
+        short_id, full_id = short.id, full.id
+    html = c.get("/file/multi?tab=notes").text
+    assert f'data-note-panel="sum-{full_id}" >' in html
+    assert f'data-note-panel="sum-{short_id}" hidden' in html
 
 
 def test_failure_reason_names_common_causes():

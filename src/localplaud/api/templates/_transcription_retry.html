@@ -20,6 +20,7 @@
       <p class="sub">{{ t('Remaining processing is paused.') }}</p>
     {% endif %}
   </div>
+  {% if retry.status == 'interrupted' and not retry.active %}<p class="sub">{{ t('Processing stopped before it finished, for example because the service restarted. The original audio and anything already saved are kept; retry to continue.') }}</p>{% endif %}
   {% if retry.active and retry.status not in ('queued', 'running') %}<p class="sub">{{ t('Recording processing is active.') }}</p>{% endif %}
   {% if retry.has_transcript %}
   {% if retry.status != 'completed' %}<p class="sub">

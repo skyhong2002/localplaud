@@ -14,7 +14,7 @@
 {% set file_status = retry.file_status or f.status %}
 {# One shared active target keeps the highlighted tab and the initially
    visible panel in lockstep even if either list's ordering changes. #}
-{% set active_note_target = (('saved-' ~ f.selected_note_id) if f.selected_note_id else (('sum-' ~ notes[0].id) if notes else (('saved-' ~ f.user_notes[0].id) if f.user_notes else none))) %}
+{% set active_note_target = (('saved-' ~ f.selected_note_id) if f.selected_note_id else (('sum-' ~ (f.default_note_id or notes[0].id)) if notes else (('saved-' ~ f.user_notes[0].id) if f.user_notes else none))) %}
 <link rel="stylesheet" href="{{ static_url('css/recording.css') }}">
 <link rel="stylesheet" href="{{ static_url('css/speaker-suggestions.css') }}">
 <div class="shell recording-shell" data-active-panel="{{ active_tab }}">
@@ -69,7 +69,7 @@
           <div class="recording-meta">
             <span>{{ f.start_time_ms | dt }}</span><span aria-hidden="true">·</span><span>{{ f.duration_ms | dur }}</span>
             <span aria-hidden="true">·</span><span class="ws-source">{{ t(f.scene_label) if f.origin == 'plaud' else t('Local upload') }}</span>
-            <span data-recording-state-separator aria-hidden="true"{% if file_status == 'done' %} hidden{% endif %}>·</span><span class="st {{ file_status }}" id="recording-state-label" data-state="{{ file_status }}" data-needs-attention="{{ 'true' if (retry.file_needs_attention if retry else f.status in ('error', 'partial')) else 'false' }}" data-retry-scheduled="{{ 'true' if f.retry.next_at else 'false' }}" aria-live="polite"{% if file_status == 'done' %} hidden{% endif %}>{{ t(retry.file_status_label or (('Transcribing…' if f.transcribe_started_ms else 'Generating…') if file_status == 'processing' else file_status)) }}</span>
+            <span data-recording-state-separator aria-hidden="true"{% if file_status == 'done' %} hidden{% endif %}>·</span><span class="st {{ 'stalled' if f.stalled_stage else file_status }}" id="recording-state-label" data-state="{{ 'stalled' if f.stalled_stage else file_status }}" data-needs-attention="{{ 'true' if (f.stalled_stage or (retry.file_needs_attention if retry else f.status in ('error', 'partial'))) else 'false' }}" data-retry-scheduled="{{ 'true' if f.retry.next_at else 'false' }}" aria-live="polite"{% if file_status == 'done' %} hidden{% endif %}>{{ t('May have stopped') if f.stalled_stage else t(retry.file_status_label or (('Transcribing…' if f.transcribe_started_ms else 'Generating…') if file_status == 'processing' else file_status)) }}</span>
             {% if auto_skipped_overlong %}<span>·</span><span class="sub" style="font-size:11.5px">{{ t('Skipped automatically: recording reaches the length cap and is likely accidental. Use Import audio / Resume processing to run it anyway.') }}</span>{% endif %}
           </div>
           {# Name what a partial result is missing and what that means, instead of a bare "partially complete". #}
@@ -110,6 +110,10 @@
     {% if not f.is_trash and f.has_local_transcript %}<div class="ws-tab-add"><button type="button" class="note-tab note-add-tab" data-open-note-generation aria-label="{{ t('Generate AI note') }}" title="{{ t('Generate AI note') }}">{{ icon('plus', 'xs') }}</button></div>{% endif %}
     </div>
     <div id="reprocess-msg" class="sub" aria-live="polite" style="margin:6px 0; font-size:13px">{% if f.audio_on_demand %}{{ t('Processing is complete. Audio is stored in Plaud and downloads automatically when played, exported, or reprocessed.') }}{% elif not f.has_audio and f.origin == 'plaud' %}{{ t('Metadata and available Plaud artifacts are local. Import audio only when you are ready to process or play this recording.') }}{% endif %}</div>
+    <div class="recording-workspace-layout">
+      <main class="recording-workspace-main">
+    {# Recovery for this recording sits in the reading column, so Ask keeps
+       its full-height column beside it. #}
     {% if retry %}
     <section class="transcription-retry" data-transcription-retry data-status-url="/file/{{ f.id }}/transcription-retry?include_details=true&amp;return_to={{ return_to_param }}" aria-labelledby="transcription-retry-title">
       <h2 id="transcription-retry-title" tabindex="-1">{{ t('Speech recognition') }}</h2>
@@ -122,8 +126,6 @@
     {% if show_processing_error %}<div class="recording-alert">{{ icon('alert') }}<div class="recording-alert-body"><strong>{{ t('Processing paused') }}</strong>{% set paused_reason = failure_reason(f.error) %}{% if paused_reason %}<div class="sub">{{ t(paused_reason) }}</div>{% endif %}<div class="sub" style="font-size:11.5px;margin-top:3px">{% if f.retry.exhausted %}{{ t('Resume with the active AI profile and a fresh retry budget.') }}{% elif f.retry.next_at %}{{ t('Automatic retry scheduled for') }} {{ f.retry.next_at }}.{% else %}{{ t('Resume the missing or failed stages when ready.') }}{% endif %}</div><details class="technical-error"><summary>{{ t('Technical details') }}</summary><div>{{ f.error }}</div></details></div>{% if f.has_audio %}<div class="recording-alert-actions"><button class="icon-action" hx-post="/file/{{ f.id }}/reprocess" hx-target="#reprocess-msg" hx-swap="innerHTML">{{ t('Resume') }}</button></div>{% endif %}</div>{% endif %}
     {% if show_processing_error and (notes or retry) %}</details>{% endif %}
 
-    <div class="recording-workspace-layout">
-      <main class="recording-workspace-main">
     <div class="tabpanel" id="recording-panel-transcript" role="tabpanel" aria-labelledby="recording-tab-transcript" data-panel="transcript" {% if active_tab != 'transcript' %}hidden{% endif %}>
       {% if segment_edit_error %}<div class="recording-alert" role="alert" tabindex="-1" data-segment-edit-error>{{ icon('alert') }}<div class="recording-alert-body"><strong>{{ t('Could not save transcript correction') }}</strong><div class="sub" style="font-size:11.5px;margin-top:3px">{{ t(segment_edit_error) }}</div></div></div>{% endif %}
       {% if f.transcript %}
@@ -299,9 +301,11 @@
         {% if f.has_local_transcript and not f.is_trash %}<div class="recording-alert-actions"><button class="icon-action" type="button" data-open-note-dialog>{{ t('Try again') }}</button></div>{% endif %}
       </div>
       {% elif f.notes_state.status in ('pending', 'running') and file_status == 'processing' %}
-      <div class="ws-progress-card" data-generation-progress data-static-title role="status">
+      {% set notes_stalled = f.stalled_stage == 'notes' %}
+      <div class="ws-progress-card{% if notes_stalled %} ws-run-long{% endif %}" data-generation-progress data-static-title role="status">
         {{ icon('rotate-cw', none, cls='generate-progress-icon') }}
-        <div><strong id="generation-progress-title">{{ t('Generating notes…') }}</strong><div class="sub" id="generation-progress-note">{{ t('This page updates automatically when results are ready.') }}</div>{% if f.notes_state.started_ms %}<div class="sub ws-elapsed" data-elapsed-since="{{ f.notes_state.started_ms }}"></div>{% endif %}</div>
+        <div><strong id="generation-progress-title" data-stalled-title="{{ t('Note generation may have stopped') }}">{{ t('Note generation may have stopped') if notes_stalled else t('Generating notes…') }}</strong><div class="sub" id="generation-progress-note"{% if notes_stalled %} hidden{% endif %}>{{ t('This page updates automatically when results are ready.') }}</div>{% if f.notes_state.started_ms %}<div class="sub ws-elapsed" data-elapsed-since="{{ f.notes_state.started_ms }}" data-elapsed-warn="{{ f.notes_warn_minutes }}"></div>
+          {% with stalled = notes_stalled, retry_notes = f.has_local_transcript and not f.is_trash %}{% include "_stalled_notice.html" %}{% endwith %}{% endif %}</div>
         <span class="ws-progress-bar" aria-hidden="true"><span></span></span>
       </div>
       {% endif %}
@@ -371,11 +375,12 @@
       {# While notes are being generated the progress card above is the whole
          story; an empty "No notes yet" card beneath it read as a contradiction. #}
       {% set transcribing = not f.has_local_transcript and f.processing_active and not retry.failed %}
-      {% if not notes_generating %}<div class="empty generate-empty ws-notes-empty"{% if transcribing %} data-transcribing{% endif %}>
+      {% if not notes_generating %}<div class="empty generate-empty ws-notes-empty{% if transcribing and f.stalled_stage == 'transcribe' %} ws-run-long{% endif %}"{% if transcribing %} data-transcribing{% endif %}>
         {% if transcribing %}{{ icon('rotate-cw', none, cls='empty-icon generate-progress-icon') }}
         <strong class="empty-title">{{ t('Transcribing…') }}</strong>
         <span class="sub empty-sub">{{ t('Notes are generated automatically once the transcript is ready. This page updates by itself.') }}</span>
-        {% if f.transcribe_started_ms %}<span class="sub ws-elapsed" data-elapsed-since="{{ f.transcribe_started_ms }}" data-elapsed-warn="{{ [60, ((f.duration_ms or 0) / 60000 * 1.5) | round | int] | max }}"></span>{% endif %}
+        {% if f.transcribe_started_ms %}<span class="sub ws-elapsed" data-elapsed-since="{{ f.transcribe_started_ms }}" data-elapsed-warn="{{ f.transcribe_warn_minutes }}"></span>
+        {% with stalled = f.stalled_stage == 'transcribe', retry_notes = false %}{% include "_stalled_notice.html" %}{% endwith %}{% endif %}
         {% else %}{{ icon('note', none, cls='empty-icon') }}
         <strong class="empty-title">{{ t('No notes yet.') }}</strong>
         <span class="sub empty-sub">{% if f.has_local_transcript %}{{ t('Choose a template to generate a note from the transcript.') }}{% else %}{{ t('Notes can be generated after a local transcript exists.') }}{% endif %}</span>{% endif %}
@@ -706,8 +711,8 @@
   "search": t('Search the transcript instead'),
   "error": t('Could not search the transcript.'),
   "retry": t('Try again'),
-  "play": t('Play'),
-  "show": t('Show in transcript'),
+  "play": t('Play only'),
+  "show": t('Play in transcript'),
   "close_match": t('Close match'),
   "partial_match": t('Partial match'),
   "playing_from": t('Playing from {time}'),
@@ -801,8 +806,11 @@
   const focusTitle=()=>{const node=titleNodes.find(item=>item.offsetParent!==null);if(!node)return;if(touchTitle)makeEditable(node);node.focus();const range=document.createRange();range.selectNodeContents(node);const selection=getSelection();selection.removeAllRanges();selection.addRange(range);};
   document.getElementById('menu-edit-title')?.addEventListener('click',event=>{event.currentTarget.closest('details').open=false;focusTitle();});
   titleNodes.forEach(titleNode=>{
-    if(touchTitle){titleNode.contentEditable='false';const more=document.createElement('button');more.type='button';more.className='ws-title-more';more.setAttribute('aria-expanded','false');more.setAttribute('aria-label',{{ t('Show the full title') | tojson }});more.innerHTML={{ icon('chevron-down') | string | tojson }};titleNode.after(more);const syncMore=()=>{more.hidden=!titleNode.classList.contains('ws-title-open')&&titleNode.scrollHeight<=titleNode.clientHeight+2;};const toggleTitle=()=>{if(titleNode.isContentEditable)return;const open=titleNode.classList.toggle('ws-title-open');more.setAttribute('aria-expanded',String(open));more.setAttribute('aria-label',open?{{ t('Show less of the title') | tojson }}:{{ t('Show the full title') | tojson }});};requestAnimationFrame(syncMore);titleNode.addEventListener('click',toggleTitle);more.addEventListener('click',toggleTitle);titleNode.addEventListener('blur',()=>{titleNode.contentEditable='false';});}
+    if(touchTitle)titleNode.contentEditable='false';
     else if(titleNode.contentEditable!=='plaintext-only')titleNode.contentEditable='true';
+    // Narrow screens keep the header to the title and one line of facts; the
+    // chevron opens the full title with the folder, tags and their editor.
+    if(touchTitle||matchMedia('(max-width: 820px)').matches){const head=titleNode.closest('.ws-head');const more=document.createElement('button');more.type='button';more.className='ws-title-more';more.setAttribute('aria-expanded','false');more.setAttribute('aria-label',{{ t('Show the full title, folder and tags') | tojson }});more.innerHTML={{ icon('chevron-down') | string | tojson }};titleNode.after(more);const toggleHead=()=>{if(titleNode.isContentEditable)return;const open=!head.classList.contains('ws-head-open');head.classList.toggle('ws-head-open',open);titleNode.classList.toggle('ws-title-open',open);more.setAttribute('aria-expanded',String(open));more.setAttribute('aria-label',open?{{ t('Show less of the header') | tojson }}:{{ t('Show the full title, folder and tags') | tojson }});};if(touchTitle){titleNode.addEventListener('click',toggleHead);titleNode.addEventListener('blur',()=>{titleNode.contentEditable='false';});}more.addEventListener('click',toggleHead);}
     const saveTitle=async()=>{const value=titleNode.textContent.replace(/\s+/g,' ').trim(),saved=titleNode.dataset.titleSaved;titleNode.textContent=value||saved;if(!value||value===saved)return;const response=await fetch('/api/files/{{ f.id }}/title',{method:'PATCH',headers:{'content-type':'application/json'},body:JSON.stringify({title:value})}),data=await response.json().catch(()=>({}));if(!response.ok){titleNode.textContent=saved;document.getElementById('reprocess-msg').textContent=typeof data.detail==='string'?data.detail:tr('Save failed');return;}const title=data.title||value;document.title=`${title} — localplaud`;titleNodes.forEach(node=>{node.dataset.titleSaved=title;});document.querySelectorAll(`#recording-title-display, .ws-crumb-title, .card[data-recording-id=${JSON.stringify('{{ f.id }}')}] .ct`).forEach(node=>{if(node!==document.activeElement)node.textContent=title;node.title=title;});};
     titleNode.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();titleNode.blur();}else if(event.key==='Escape'){event.preventDefault();titleNode.textContent=titleNode.dataset.titleSaved;titleNode.blur();}});
     titleNode.addEventListener('paste',event=>{event.preventDefault();document.execCommand('insertText',false,(event.clipboardData?.getData('text/plain')||'').replace(/\s+/g,' '));});
@@ -1312,7 +1320,8 @@
       }
       if(status&&pendingStates.includes(status)){
         if(progressEmpty&&!progressEmpty.hasAttribute('data-static-title'))document.getElementById('generation-progress-title').textContent=friendly(status);
-        if(stateLabel)stateLabel.textContent=friendly(status);
+        // A run judged stalled keeps saying so; the card below says the same.
+        if(stateLabel&&stateLabel.dataset.state!=='stalled')stateLabel.textContent=friendly(status);
         statusTimer=setTimeout(tick,2500);
         return;
       }
