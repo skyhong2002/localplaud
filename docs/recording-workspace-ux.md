@@ -51,9 +51,10 @@ selected note; Ask citations play; every step works with keyboard only.
 
 The interface is light-only (`theme` is fixed to light), so dark mode is not
 part of this benchmark. Each round captures the same screens (open, note picker,
-long note, Sources first visit, find-in-transcript hint and candidates, Sources
-at the match, correction editor and saved state, speaker sheet, back at the note,
-Ask open, Ask thread, citation played, mind map) plus the listed states.
+long note, Sources first visit, find-in-transcript hint and its result (a
+single close match opens playing; otherwise the candidates), Sources at the
+match, correction editor and saved state, speaker sheet, back at the note, Ask
+open, Ask thread, citation played, mind map) plus the listed states.
 
 ## Rubric
 

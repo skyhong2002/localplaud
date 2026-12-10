@@ -101,7 +101,7 @@
       {% if notes or f.user_notes %}
       {# Plaud-style flat tab row: every note output is a workspace tab. The
          first carries the stable #recording-tab-notes id the panel points at. #}
-      {% for s in notes %}<button {% if loop.first %}id="recording-tab-notes" {% else %}id="recording-tab-note-{{ s.id }}" {% endif %}role="tab" aria-controls="recording-panel-notes" aria-selected="{{ 'true' if active_tab == 'notes' and ('sum-' ~ s.id) == active_note_target else 'false' }}" tabindex="{{ '0' if active_tab == 'notes' and ('sum-' ~ s.id) == active_note_target else '-1' }}" data-panel="notes" data-note-target="sum-{{ s.id }}" class="note-tab {% if active_tab == 'notes' and ('sum-' ~ s.id) == active_note_target %}on{% endif %}" title="{{ s.template_name }}{% if s.template_version %} · v{{ s.template_version }}{% endif %}{% if s.created_at %} · {{ s.created_at }}{% endif %}"><span class="note-tab-label">{{ s.template_name }}</span>{% if s.source in ('cloud', 'plaud') %} <span class="chip plaud-note-chip">Plaud</span>{% endif %}</button>{% endfor %}
+      {% for s in notes %}<button {% if loop.first %}id="recording-tab-notes" {% else %}id="recording-tab-note-{{ s.id }}" {% endif %}role="tab" aria-controls="recording-panel-notes" aria-selected="{{ 'true' if active_tab == 'notes' and ('sum-' ~ s.id) == active_note_target else 'false' }}" tabindex="{{ '0' if active_tab == 'notes' and ('sum-' ~ s.id) == active_note_target else '-1' }}" data-panel="notes" data-note-target="sum-{{ s.id }}" class="note-tab {% if active_tab == 'notes' and ('sum-' ~ s.id) == active_note_target %}on{% endif %}" title="{{ s.template_name }}{% if s.template_version %} · v{{ s.template_version }}{% endif %}{% if s.created_ms %} · {{ s.created_ms | dt }}{% endif %}"><span class="note-tab-label">{{ s.template_name }}</span>{% if s.source in ('cloud', 'plaud') %} <span class="chip plaud-note-chip">Plaud</span>{% endif %}</button>{% endfor %}
       {% for note in f.user_notes %}<button {% if loop.first and not notes %}id="recording-tab-notes" {% else %}id="recording-tab-saved-{{ note.id }}" {% endif %}role="tab" aria-controls="recording-panel-notes" aria-selected="{{ 'true' if active_tab == 'notes' and ('saved-' ~ note.id) == active_note_target else 'false' }}" tabindex="{{ '0' if active_tab == 'notes' and ('saved-' ~ note.id) == active_note_target else '-1' }}" data-panel="notes" data-note-target="saved-{{ note.id }}" class="note-tab saved-note-tab {% if active_tab == 'notes' and ('saved-' ~ note.id) == active_note_target %}on{% endif %}" title="{{ t('Editable note') }} · {{ note.title }}">{{ icon('pencil', 'xs') }}<span class="note-tab-label">{{ note.title }}</span></button>{% endfor %}
       {% else %}
       <button id="recording-tab-notes" role="tab" aria-controls="recording-panel-notes" aria-selected="{{ 'true' if active_tab == 'notes' else 'false' }}" tabindex="{{ '0' if active_tab == 'notes' else '-1' }}" data-panel="notes" class="{% if active_tab == 'notes' %}on{% endif %}">{{ t('Notes') }}</button>
@@ -307,7 +307,8 @@
       <div class="ws-progress-card ws-status{% if notes_stalled %} ws-run-long{% endif %}" data-tier="{{ 'attention' if notes_stalled else 'working' }}" data-generation-progress data-static-title role="status">
         <span class="ws-progress-icons">{{ icon('rotate-cw', none, cls='generate-progress-icon') }}{{ icon('alert-circle', none, cls='generate-stalled-icon') }}</span>
         <div><strong id="generation-progress-title" data-stalled-title="{{ t('Note generation may have stopped') }}">{{ t('Note generation may have stopped') if notes_stalled else t('Generating notes…') }}</strong><div class="sub" id="generation-progress-note"{% if notes_stalled %} hidden{% endif %}>{{ t('This page updates automatically when results are ready.') }}</div>{% if f.notes_state.started_ms %}<div class="sub ws-elapsed" data-elapsed-since="{{ f.notes_state.started_ms }}" data-elapsed-warn="{{ f.notes_warn_minutes }}"></div>
-          {% with stalled = notes_stalled, retry_notes = f.has_local_transcript and not f.is_trash %}{% include "_stalled_notice.html" %}{% endwith %}{% endif %}</div>
+          {% with stalled = notes_stalled, retry_notes = f.has_local_transcript and not f.is_trash %}{% include "_stalled_notice.html" %}{% endwith %}{% endif %}
+          {% if f.transcript and not notes_stalled %}<button type="button" class="btn sec ws-status-next" data-show-transcript>{{ icon('list-collapse') }}{{ t('Read the transcript meanwhile') }}</button>{% endif %}</div>
         <span class="ws-progress-bar" aria-hidden="true"><span></span></span>
       </div>
       {% endif %}
@@ -383,6 +384,7 @@
         <span class="sub empty-sub">{{ t('Notes are generated automatically once the transcript is ready. This page updates by itself.') }}</span>
         {% if f.transcribe_started_ms %}<span class="sub ws-elapsed" data-elapsed-since="{{ f.transcribe_started_ms }}" data-elapsed-warn="{{ f.transcribe_warn_minutes }}"></span>
         {% with stalled = f.stalled_stage == 'transcribe', retry_notes = false %}{% include "_stalled_notice.html" %}{% endwith %}{% endif %}
+        {% if (f.has_audio or f.audio_on_demand) and f.stalled_stage != 'transcribe' %}<button type="button" class="btn sec generate-cta ws-status-next" data-play-recording>{{ icon('play') }}{{ t('Listen while it transcribes') }}</button>{% endif %}
         {% else %}{{ icon('note', none, cls='empty-icon') }}
         <strong class="empty-title">{{ t('No notes yet.') }}</strong>
         <span class="sub empty-sub">{% if f.has_local_transcript %}{{ t('Choose a template to generate a note from the transcript.') }}{% else %}{{ t('Notes can be generated after a local transcript exists.') }}{% endif %}</span>{% endif %}
@@ -458,6 +460,7 @@
     {% if ask_enabled %}
     <aside class="tabpanel ask-dock" id="recording-panel-ask" role="tabpanel" aria-labelledby="recording-tab-ask" data-panel="ask" {% if active_tab != 'ask' %}hidden{% endif %}>
       <div class="ask-dock-header"><strong class="ask-dock-title">{{ t('Ask') }}</strong><div class="ask-dock-actions"><button class="icon-action ask-new" type="button" data-ask-new>{{ icon('plus') }}<span class="ask-action-label">{{ t('New question') }}</span></button><button class="icon-action" type="button" data-open-ask-history>{{ icon('history') }}<span class="ask-action-label">{{ t('History') }}</span></button><button class="icon-action icon-only ask-dock-close" id="close-ask-dock" type="button" aria-label="{{ t('Close') }}">{{ icon('x') }}</button></div></div>
+      {% if (f.stages or []) | selectattr('name', 'equalto', 'index') | selectattr('status', 'in', ['failed', 'degraded']) | list %}<p class="ask-index-note ws-status" data-tier="attention" role="note">{{ icon('alert') }}<span>{{ t('This recording’s search index failed, so answers may miss passages until “Retry failed steps” rebuilds it.') }}</span></p>{% endif %}
       <form class="ask" data-ask-request data-ask-status="file-ask-status" hx-post="/file/{{ f.id }}/ask" hx-target="#file-answer" hx-sync="#file-answer:drop" hx-swap="innerHTML"
             hx-indicator="#file-ask-spin">
         <input type="text" data-ask-question name="q" id="ask-q" aria-label="{{ t('Ask a question about this recording…') }}" placeholder="{{ t('Ask a question about this recording…') }}"
@@ -473,6 +476,7 @@
           style="padding:5px 11px; font-size:12px" {% if not f.has_local_transcript %}disabled{% endif %}>{{ t(chip) }}</button>
         {% endfor %}
       </div>
+      {% if f.ask_skills %}<p class="sub ask-skills-note">{{ t('Quick actions answer here from this recording. They never change your notes.') }}</p>{% endif %}
       <div class="ask-skills" style="display:flex;flex-wrap:wrap;gap:7px;margin-bottom:11px">
         {% for skill in f.ask_skills %}
         <form data-ask-request data-ask-status="file-ask-status" hx-post="/file/{{ f.id }}/ask/skill" hx-target="#file-answer" hx-sync="#file-answer:drop" hx-swap="innerHTML" hx-indicator="#file-ask-spin">
@@ -481,7 +485,7 @@
         </form>
         {% endfor %}
       </div>
-      {% if f.ask_threads %}<div class="ask-recent" style="display:flex;gap:6px;flex-wrap:wrap;margin:-4px 0 10px"><span class="sub" style="font-size:11px">{{ t('Recent threads') }}</span>{% for thread in f.ask_threads %}<a class="chip {% if f.selected_ask_thread and f.selected_ask_thread.thread_id == thread.id %}on{% endif %}" href="/file/{{ f.id }}?tab=ask&amp;ask_thread={{ thread.id }}&amp;return_to={{ return_to_param }}">{{ thread.title | truncate(34) }}</a>{% endfor %}</div>{% endif %}
+      {% if f.ask_threads %}<div class="ask-recent" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:-4px 0 10px"><span class="sub ask-recent-label">{{ t('Recent threads') }}</span>{% for thread in f.ask_threads %}<a class="chip {% if f.selected_ask_thread and f.selected_ask_thread.thread_id == thread.id %}on{% endif %}" href="/file/{{ f.id }}?tab=ask&amp;ask_thread={{ thread.id }}&amp;return_to={{ return_to_param }}">{{ thread.title | truncate(34) }}</a>{% endfor %}</div>{% endif %}
       <div id="file-answer" role="region" aria-label="{{ t('Answer') }}">{% if f.selected_ask_thread %}{% set thread=f.selected_ask_thread %}{% set file_id=f.id %}{% set target='file-answer' %}{% include '_ask_thread.html' %}{% endif %}</div>
     </aside>
     {% endif %}

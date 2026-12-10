@@ -186,6 +186,69 @@ def test_stalled_note_generation_offers_retry_in_place(monkeypatch, tmp_path):
     assert "data-open-note-dialog" in notice[: notice.index("</div>")]
 
 
+def test_recording_list_says_may_have_stopped_like_the_header(monkeypatch, tmp_path):
+    from localplaud.api.ui import recording_state
+    from localplaud.db.models import (
+        FileStatus,
+        PlaudFile,
+        StageName,
+        StageRun,
+        StageStatus,
+        Transcript,
+    )
+    from localplaud.db.session import session_scope
+
+    c = _client(monkeypatch, tmp_path)
+    with session_scope() as s:
+        s.add(PlaudFile(id="stuck", filename="Synthetic stuck", status=FileStatus.processing,
+                        start_time_ms=2000, duration_ms=600_000))
+        s.add(StageRun(file_id="stuck", stage=StageName.summarize, status=StageStatus.running,
+                       started_at=datetime.now(UTC) - timedelta(hours=2)))
+        s.add(PlaudFile(id="other", filename="Synthetic other", status=FileStatus.done,
+                        start_time_ms=1000, duration_ms=60_000))
+        s.add(Transcript(file_id="other", provider="faster-whisper", model="large-v3-turbo",
+                         language="en", source="local", text="hello", segments=[
+                             {"start": 0.0, "end": 1.0, "text": "hello"}]))
+    html = c.get("/file/other").text
+    card = html[html.index('data-recording-id="stuck"'):]
+    card = card[: card.index("</a>")]
+    assert 'data-state="stalled"' in card and "May have stopped" in card
+    files = c.get("/api/files").json()["files"]
+    stuck = next(item for item in files if item["id"] == "stuck")
+    # The API keeps the stored status; the judgement is a separate field.
+    assert stuck["status"] == "processing" and stuck["stalled_stage"] == "notes"
+    assert recording_state(stuck) == {"kind": "attention", "label": "May have stopped"}
+
+
+def test_ask_says_when_this_recordings_index_failed(monkeypatch, tmp_path):
+    from localplaud.db.models import (
+        FileStatus,
+        PlaudFile,
+        StageName,
+        StageRun,
+        StageStatus,
+        Transcript,
+    )
+    from localplaud.db.session import session_scope
+
+    c = _client(monkeypatch, tmp_path)
+    with session_scope() as s:
+        s.add(PlaudFile(id="noindex", filename="Synthetic index", status=FileStatus.partial,
+                        start_time_ms=1000, duration_ms=60_000))
+        s.add(Transcript(file_id="noindex", provider="faster-whisper", model="large-v3-turbo",
+                         language="en", source="local", text="hello", segments=[
+                             {"start": 0.0, "end": 1.0, "text": "hello"}]))
+        s.add(StageRun(file_id="noindex", stage=StageName.index, status=StageStatus.failed,
+                       error="embedding provider unavailable"))
+    from tests.workspace import set_ask_enabled
+
+    set_ask_enabled(c)
+    html = c.get("/file/noindex").text
+    ask = html[html.index('id="recording-panel-ask"'):]
+    assert 'class="ask-index-note' in ask[: ask.index("ask-dock-header") + 4000]
+    assert "Search index failed" in html
+
+
 def test_opening_a_recording_shows_its_fullest_note(monkeypatch, tmp_path):
     from localplaud.db.models import FileStatus, PlaudFile, Summary, Transcript
     from localplaud.db.session import session_scope

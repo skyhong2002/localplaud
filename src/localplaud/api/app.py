@@ -592,6 +592,33 @@ def _retry_tier(status, problem=None, waiting=False) -> str:
     return "failed"
 
 
+_NOTES_WARN_MINUTES = 30
+
+
+def _transcribe_warn_minutes(duration_ms: int | None) -> int:
+    return max(60, round((duration_ms or 0) / 60000 * 1.5))
+
+
+def _stalled_stage(
+    status: str, duration_ms: int | None, transcribe_started_ms: int | None,
+    notes_started_ms: int | None, now_ms: int | None = None,
+) -> str | None:
+    """One judgement of "running far past its usual time" for every surface.
+
+    The header badge, the progress card and the recording list all use it,
+    so a recording never reads "processing" in one place and "may have
+    stopped" in another.
+    """
+    if status != "processing":
+        return None
+    now_ms = _epoch_ms(datetime.now(UTC)) if now_ms is None else now_ms
+    if transcribe_started_ms and now_ms - transcribe_started_ms >= _transcribe_warn_minutes(duration_ms) * 60000:
+        return "transcribe"
+    if notes_started_ms and now_ms - notes_started_ms >= _NOTES_WARN_MINUTES * 60000:
+        return "notes"
+    return None
+
+
 def _status_view(f, retry=None) -> dict:
     """Where a recording stands, judged once for the header badge, the status
     card and the banner: a tier (working, attention, failed, done), the words
@@ -735,11 +762,29 @@ def _file_summaries(session, rows: list[PlaudFile]) -> list[dict]:
         folder.id: {"id": folder.id, "name": folder.name, "color": folder.color}
         for folder in session.scalars(select(Folder).where(Folder.id.in_(folder_ids)))
     }
+    running_started: dict[str, dict[StageName, int | None]] = {}
+    processing_ids = [row.id for row in rows if row.status == FileStatus.processing]
+    if processing_ids:
+        for file_id, stage, started_at in session.execute(
+            select(StageRun.file_id, StageRun.stage, StageRun.started_at).where(
+                StageRun.file_id.in_(processing_ids),
+                StageRun.status == StageStatus.running,
+                StageRun.stage.in_((StageName.transcribe, StageName.summarize)),
+            )
+        ):
+            running_started.setdefault(file_id, {})[stage] = _epoch_ms(started_at)
     settings = get_settings()
     independent = settings.pipeline.artifact_mode == "independent"
     result = []
     for row in rows:
         sources = transcript_flags[row.id]
+        started = running_started.get(row.id, {})
+        stalled = _stalled_stage(
+            row.status.value,
+            row.duration_ms,
+            started.get(StageName.transcribe),
+            started.get(StageName.summarize),
+        )
         local_speakers = sources.get("local")
         imported_speakers = next(
             (sources[source] for source in ("plaud", "cloud") if source in sources), None
@@ -753,12 +798,14 @@ def _file_summaries(session, rows: list[PlaudFile]) -> list[dict]:
                 "cloud_filename": row.filename,
                 "local_title": row.local_title,
                 "status": row.status.value,
+                "stalled_stage": stalled,
+                "status_label": "May have stopped" if stalled else None,
                 "duration_ms": row.duration_ms,
                 "start_time_ms": row.start_time_ms,
                 "scene": row.scene,
                 "scene_label": _scene_label(row.scene),
                 "is_trash": row.is_trash,
-                "needs_attention": row.status.value in _ATTENTION_STATES,
+                "needs_attention": bool(stalled) or row.status.value in _ATTENTION_STATES,
                 "retry": {
                     "count": row.pipeline_retry_count or 0,
                     "maximum": settings.pipeline.retry_max_attempts,
@@ -4035,18 +4082,14 @@ def file_detail(
         )
         # One judgement of "running far past its usual time" feeds both the
         # header badge and the progress card, so they never disagree.
-        f["transcribe_warn_minutes"] = max(60, round((r.duration_ms or 0) / 60000 * 1.5))
-        f["notes_warn_minutes"] = 30
-        now_ms = _epoch_ms(datetime.now(UTC))
-        f["stalled_stage"] = None
-        if r.status.value == "processing":
-            if f["transcribe_started_ms"] and now_ms - f["transcribe_started_ms"] >= f["transcribe_warn_minutes"] * 60000:
-                f["stalled_stage"] = "transcribe"
-            elif (
-                f["notes_state"].get("started_ms")
-                and now_ms - f["notes_state"]["started_ms"] >= f["notes_warn_minutes"] * 60000
-            ):
-                f["stalled_stage"] = "notes"
+        f["transcribe_warn_minutes"] = _transcribe_warn_minutes(r.duration_ms)
+        f["notes_warn_minutes"] = _NOTES_WARN_MINUTES
+        f["stalled_stage"] = _stalled_stage(
+            r.status.value,
+            r.duration_ms,
+            f["transcribe_started_ms"],
+            f["notes_state"].get("started_ms"),
+        )
         profile_rows = list(
             session.scalars(
                 select(ExecutionProfile).order_by(
@@ -4186,15 +4229,14 @@ def file_detail(
         files = _file_summaries(session, file_rows)
         active_file = next(item for item in files if item["id"] == file_id)
         active_file["pinned"] = active_pinned
-        if active_file["status"] == "processing":
-            active_file["status_label"] = "Generating…"
+        # The open recording's row says what its header says.
         retry = f["transcription_retry"]
-        if retry:
-            active_file.update(
-                status=retry["file_status"],
-                status_label=retry["file_status_label"],
-                needs_attention=retry["file_needs_attention"],
-            )
+        view = _status_view(f, retry)
+        active_file.update(status=view["state"], status_label=view["label"])
+        if f["stalled_stage"]:
+            active_file["needs_attention"] = True
+        elif retry:
+            active_file["needs_attention"] = retry["file_needs_attention"]
         previous_return_to = (
             _library_return_url_for_page(return_to, filelist_page - 1)
             if filelist_page > 1

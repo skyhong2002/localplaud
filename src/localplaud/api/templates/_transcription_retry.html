@@ -9,11 +9,14 @@
     {% elif retry.status == 'retry_failed' %}{{ t('Retry stopped before speech recognition') }}
     {% else %}{{ t('Transcription failed') }}{% endif %}
     {% if retry.number %} · {{ t('Attempt') }} {{ retry.number }}{% endif %}
-    {# The model is detail: a quieter second line, after the status itself. #}
-    <span class="retry-model">{% if retry.status == 'completed' %}
+    {# The model is detail: a quieter second line, after the status itself.
+       When an attempt failed or stopped, the reason comes first and the model
+       moves into the technical details. #}
+    {% set model_in_details = retry.status in ('failed', 'degraded', 'retry_failed', 'interrupted') and (retry.provider or retry.model) %}
+    {% if not model_in_details %}<span class="retry-model">{% if retry.status == 'completed' %}
     {% if retry.saved_model %}{{ [retry.saved_provider, retry.saved_model] | select | join(' · ') }}{% else %}{{ t('Result model not reported') }}{% endif %}
     {% elif retry.provider or retry.model %}{{ [retry.provider, retry.model] | select | join(' · ') }}{% endif %}
-    {% if retry.fallback %} · {{ t('fallback') }} {{ retry.fallback }}{% endif %}</span>
+    {% if retry.fallback %} · {{ t('fallback') }} {{ retry.fallback }}{% endif %}</span>{% endif %}
     {% if retry.waiting %}
       <p class="sub">{{ t('Remaining stages are waiting for a worker.') if retry.published else t('The accepted retry is waiting for a worker.') }}</p>
     {% elif retry.published and retry.intent_id and not retry.active and not retry.unverified_lease %}
@@ -39,9 +42,10 @@
   <p class="sub">{{ t(reason) if reason else t('The retry could not finish. Review the details and try again.') }}</p>
   {% endif %}
   {% if retry.pipeline_error and retry.status == 'completed' %}<p class="sub">{{ t('Other processing needs attention.') }}</p>{% endif %}
-  {% if retry.error or retry.pipeline_error %}
+  {% if retry.error or retry.pipeline_error or model_in_details %}
   <details class="technical-error" data-retry-details>
     <summary id="retry-technical-details">{{ t('Technical details') }}</summary>
+    {% if model_in_details %}<div>{{ t('Speech model') }}: {{ [retry.provider, retry.model] | select | join(' · ') }}{% if retry.fallback %} · {{ t('fallback') }} {{ retry.fallback }}{% endif %}</div>{% endif %}
     {% if retry.error %}<div>{{ retry.error }}</div>{% endif %}
     {% if retry.pipeline_error %}<div>{{ retry.pipeline_error }}</div>{% endif %}
   </details>

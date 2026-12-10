@@ -17,7 +17,7 @@
       </div>
       <div class="tags">
         <span class="card-context">{% if f.pinned %}{{ t('Selected recording') }} · {% endif %}{% if f.folder %}{{ f.folder.name }}{% if f.audio_on_demand %} · {{ t('Audio on demand') }}{% endif %}{% elif f.origin == 'local' %}{{ t('Local upload') }}{% elif f.audio_on_demand %}{{ t('Plaud · audio on demand') }}{% elif not f.has_audio %}{{ t('Plaud · metadata only') }}{% else %}Plaud{% endif %}<span data-card-attention{% if not f.needs_attention %} hidden{% endif %}> · {{ t('Needs attention') }}</span><span data-card-retry{% if not scheduled %} hidden{% endif %}> · {{ t('Retry scheduled') }}</span></span>
-        <span class="st {{ f.status }}" data-card-status data-state="{{ f.status }}"{% if f.status == 'done' %} hidden{% endif %}>{{ t(f.status_label or f.status) }}</span>{% if f.has_summary %}<span class="nav-icon" data-card-notes{% if f.status != 'done' %} hidden{% endif %} title="{{ t('Notes') }}" style="--nav-icon:url('/static/lucide/sticky-note.svg');width:13px;height:13px;color:var(--faint)"></span>{% endif %}
+        {% set row_state = 'stalled' if f.stalled_stage else f.status %}<span class="st {{ row_state }}" data-card-status data-state="{{ row_state }}"{% if row_state == 'done' %} hidden{% endif %}>{{ t(f.status_label or f.status) }}</span>{% if f.has_summary %}<span class="nav-icon" data-card-notes{% if f.status != 'done' %} hidden{% endif %} title="{{ t('Notes') }}" style="--nav-icon:url('/static/lucide/sticky-note.svg');width:13px;height:13px;color:var(--faint)"></span>{% endif %}
       </div>
     </a>
     {% else %}
