@@ -114,6 +114,19 @@ accessibility require a different design.
   timestamps and confidence remain intact.
 - Notes: multiple generated or user-authored note tabs, inline editing, generation
   provenance, template/model selection, and safe regeneration.
+- Note to source: generated notes store no playback citations, so any note
+  paragraph offers **Find in transcript** (hover, caret, or Tab). It ranks the
+  paragraphs of the transcript version being viewed by shared wording (CJK bigrams
+  and words, read-only, no model call) and labels them as candidates to verify by
+  playing. Play only keeps the reader in the note; Play in transcript opens Sources
+  at that paragraph and plays it, with a **Back to note** control that returns to
+  the same passage. When only one paragraph is a close match it opens directly,
+  still labelled as found by wording (with a way to search instead).
+- Each view (every note, Sources, Mind map) keeps its own reading position, so
+  switching tabs, the phone Sources/Notes switch, browser Back, or opening the Ask
+  dock does not lose the reader's place. Browser Back first closes an open panel
+  (source candidates, speaker sheet, phone note picker) without changing the page
+  under it.
 - Mind map: navigable hierarchy generated from the canonical corrected transcript
   and notes.
 - Ask: single-file chat, quick actions, follow-up prompts, timestamp citations,

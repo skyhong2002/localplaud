@@ -143,6 +143,9 @@ def recording_state(item: dict) -> dict | None:
     status = item.get("status")
     if status == "done" or item.get("is_trash"):
         return None
+    if item.get("stalled_stage"):
+        # Same judgement and words as the recording's own header.
+        return {"kind": "attention", "label": "May have stopped"}
     if status in _PROCESSING:
         return {
             "kind": "processing",

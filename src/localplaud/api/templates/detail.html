@@ -12,9 +12,11 @@
 {% set notes = f.summaries | rejectattr('template', 'equalto', 'mind_map') | list %}
 {% set retry = f.transcription_retry %}
 {% set file_status = retry.file_status or f.status %}
+{# One reading of where the recording stands feeds the badge, the status cards and the banner. #}
+{% set sv = status_view(f, retry) %}
 {# One shared active target keeps the highlighted tab and the initially
    visible panel in lockstep even if either list's ordering changes. #}
-{% set active_note_target = (('saved-' ~ f.selected_note_id) if f.selected_note_id else (('sum-' ~ notes[0].id) if notes else (('saved-' ~ f.user_notes[0].id) if f.user_notes else none))) %}
+{% set active_note_target = (('saved-' ~ f.selected_note_id) if f.selected_note_id else (('sum-' ~ (f.default_note_id or notes[0].id)) if notes else (('saved-' ~ f.user_notes[0].id) if f.user_notes else none))) %}
 <link rel="stylesheet" href="{{ static_url('css/recording.css') }}">
 <link rel="stylesheet" href="{{ static_url('css/speaker-suggestions.css') }}">
 <div class="shell recording-shell" data-active-panel="{{ active_tab }}">
@@ -28,7 +30,7 @@
       <span class="ws-crumb-title" aria-hidden="true">{{ f.filename }}</span>
     </div>
     <div class="ws-m-switch" role="group" aria-label="{{ t('Recording workspace') }}">
-      <button type="button" data-m-switch="transcript" aria-pressed="{{ 'true' if active_tab == 'transcript' else 'false' }}">{{ t('Sources') }}</button>
+      <button type="button" data-m-switch="transcript" aria-pressed="{{ 'true' if active_tab == 'transcript' else 'false' }}">{{ t('Transcript') }}</button>
       <button type="button" data-m-switch="notes" aria-pressed="{{ 'false' if active_tab == 'transcript' else 'true' }}">{{ t('Notes') }}</button>
     </div>
     <div class="recording-actions">
@@ -40,6 +42,7 @@
         {% if f.can_edit or has_editable_notes %}<div id="replace-row" style="display:grid;gap:7px;margin-top:8px" data-transcript-editable="{{ 'true' if f.can_edit else 'false' }}" hidden><input id="transcript-replace" class="search-input" type="text" placeholder="{{ t('Replace with') }}" aria-label="{{ t('Replace with') }}"><label class="sub" style="font-size:12px"><input id="replace-case" type="checkbox"> {{ t('Match case') }}</label><div><button class="btn sec" id="replace-all" type="button" style="padding:7px 10px">{{ t('Replace all') }}</button> <span id="replace-result" class="sub" role="status" aria-live="polite" style="font-size:12px"></span></div><p class="sub find-replace-hint">{% if f.can_edit %}{{ t('Replaces in the transcript and every editable note. AI notes are saved as editable copies; earlier versions stay in history.') }}{% else %}{{ t('Only notes are replaced while an older or raw transcript is shown.') }}{% endif %}</p></div><button type="button" id="toggle-replace" class="text-action">{{ t('Replace') }}</button>{% endif %}
       </div></details>{% endif %}
       <details class="recording-more"><summary class="icon-action icon-only" aria-label="{{ t('More actions') }}">{{ icon('more') }}</summary><div class="recording-menu">
+        <button class="ws-menu-share" type="button" data-recording-share>{{ icon('share') }}{{ t('Share & export') }}</button>
         <button id="menu-edit-title" type="button">{{ icon('pencil') }}{{ t('Edit title') }}</button>
         {% if not f.has_audio and f.origin == 'plaud' and not f.audio_on_demand %}<button id="import-recording-audio" type="button" data-import-audio>{{ icon('cloud') }}{{ t('Import audio') }}</button>{% endif %}
         {% if f.origin == 'plaud' and not f.is_trash %}<button id="refresh-plaud-cloud" data-refresh-plaud-cloud type="button">{{ icon('cloud') }}{{ t('Refresh Plaud cloud artifacts') }}</button>{% endif %}
@@ -52,7 +55,7 @@
         <button id="menu-processing-details" type="button">{{ icon('activity') }}{{ t('Processing details') }}</button>
       </div></details>
       {% if ask_enabled %}<span class="ws-divider" aria-hidden="true"></span>
-      <button class="icon-action ws-ask-button" id="open-ask-dock" type="button" aria-controls="recording-panel-ask" aria-expanded="false" {% if not f.has_local_transcript %}title="{{ t('A local transcript is required first.') }}"{% endif %}>{{ icon('sparkles') }}<span class="action-label">{{ t('Ask') }}</span></button>{% endif %}
+      <button class="icon-action ws-ask-button" id="open-ask-dock" type="button" aria-controls="recording-panel-ask" aria-expanded="false" aria-keyshortcuts="A" {% if not f.has_local_transcript %}title="{{ t('A local transcript is required first.') }}"{% endif %}>{{ icon('sparkles') }}<span class="action-label">{{ t('Ask') }}</span></button>{% endif %}
     </div>
   </header>
   <div class="detail-body">
@@ -61,16 +64,29 @@
     <div class="recording-header ws-head">
       <div class="recording-heading">
         <div class="recording-title-row" id="recording-title-display-row">
-          <h1 id="recording-title-display" class="{% if not f.is_trash %}title-editable{% endif %}" title="{{ f.filename }}"{% if not f.is_trash %} contenteditable="plaintext-only" role="textbox" aria-label="{{ t('Recording title') }}" spellcheck="false" data-title-saved="{{ f.filename }}"{% endif %}>{{ f.filename }}</h1>
+          <h1 id="recording-title-display" class="{% if not f.is_trash %}title-editable{% endif %}" title="{{ f.filename }}"{% if not f.is_trash %} contenteditable="plaintext-only" spellcheck="false" data-title-saved="{{ f.filename }}"{% endif %}>{{ f.filename }}</h1>
         </div>
         {% if f.local_title %}<div class="sub ws-cloud-title">{{ t('Plaud title') }}: {{ f.cloud_filename or t('Untitled') }}</div>{% endif %}
         <div class="recording-context">
           <div class="recording-meta">
             <span>{{ f.start_time_ms | dt }}</span><span aria-hidden="true">·</span><span>{{ f.duration_ms | dur }}</span>
             <span aria-hidden="true">·</span><span class="ws-source">{{ t(f.scene_label) if f.origin == 'plaud' else t('Local upload') }}</span>
-            <span data-recording-state-separator aria-hidden="true"{% if file_status == 'done' %} hidden{% endif %}>·</span><span class="st {{ file_status }}" id="recording-state-label" data-state="{{ file_status }}" data-needs-attention="{{ 'true' if (retry.file_needs_attention if retry else f.status in ('error', 'partial')) else 'false' }}" data-retry-scheduled="{{ 'true' if f.retry.next_at else 'false' }}" aria-live="polite"{% if file_status == 'done' %} hidden{% endif %}>{{ t(retry.file_status_label or ('Generating…' if file_status == 'processing' else file_status)) }}</span>
+            <span data-recording-state-separator aria-hidden="true"{% if file_status == 'done' %} hidden{% endif %}>·</span><span class="st {{ sv.state }}" id="recording-state-label" data-state="{{ sv.state }}" data-tier="{{ sv.tier }}" data-needs-attention="{{ 'true' if (f.stalled_stage or (retry.file_needs_attention if retry else f.status in ('error', 'partial'))) else 'false' }}" data-retry-scheduled="{{ 'true' if f.retry.next_at else 'false' }}" aria-live="polite"{% if file_status == 'done' %} hidden{% endif %}>{{ t(sv.label) | replace('…', '') }}</span>
             {% if auto_skipped_overlong %}<span>·</span><span class="sub" style="font-size:11.5px">{{ t('Skipped automatically: recording reaches the length cap and is likely accidental. Use Import audio / Resume processing to run it anyway.') }}</span>{% endif %}
           </div>
+          {# Name what a partial result is missing and what that means, instead of a bare "partially complete". #}
+          {% set stage_notices = {'align': 'Word alignment failed: word timings may be approximate.', 'index': 'Search index failed: Ask and search may not find this recording.', 'summarize': 'Notes failed to generate.', 'mind_map': 'Mind map failed to generate.', 'outline': 'Chapters failed to generate.'} %}
+          {% set notices = [] %}
+          {% if f.transcript and f.diarization and f.diarization.degraded and f.diarization.status not in ('pending', 'running') %}{% set _ = notices.append('Speaker labels unavailable: speaker separation did not finish, so this transcript cannot be shown or renamed by speaker. The words themselves are complete.') %}{% endif %}
+          {% for stage in (f.stages or []) %}{% if stage.status in ('failed', 'degraded') and stage.name in stage_notices %}{% set _ = notices.append(stage_notices[stage.name]) %}{% endif %}{% endfor %}
+          {% if notices and file_status != 'processing' %}
+          <div class="ws-stage-notice ws-status" data-tier="attention" role="note">
+            {{ icon('alert') }}
+            <span>{% for notice in notices %}{{ t(notice) }}{% if not loop.last %} {% endif %}{% endfor %}</span>
+            {% if (f.has_audio or f.audio_on_demand) and not f.is_trash %}<button type="button" class="btn sec ws-stage-retry" hx-post="/file/{{ f.id }}/reprocess" hx-target="#reprocess-msg" hx-swap="innerHTML">{{ icon('rotate-cw') }}{{ t('Retry failed steps') }}</button>{% endif %}
+            <button type="button" class="ws-link-button" data-open-processing>{{ t('Processing details') }}</button>
+          </div>
+          {% endif %}
           <div class="recording-org">
             {% if f.folder %}<a class="chip on" href="/?folder={{ f.folder.id }}">{{ f.folder.name }}</a>{% endif %}
             {% for tag in f.tags %}<a class="chip" href="/?tag={{ tag.id }}">{{ tag.name }}</a>{% endfor %}
@@ -85,7 +101,7 @@
       {% if notes or f.user_notes %}
       {# Plaud-style flat tab row: every note output is a workspace tab. The
          first carries the stable #recording-tab-notes id the panel points at. #}
-      {% for s in notes %}<button {% if loop.first %}id="recording-tab-notes" {% else %}id="recording-tab-note-{{ s.id }}" {% endif %}role="tab" aria-controls="recording-panel-notes" aria-selected="{{ 'true' if active_tab == 'notes' and ('sum-' ~ s.id) == active_note_target else 'false' }}" tabindex="{{ '0' if active_tab == 'notes' and ('sum-' ~ s.id) == active_note_target else '-1' }}" data-panel="notes" data-note-target="sum-{{ s.id }}" class="note-tab {% if active_tab == 'notes' and ('sum-' ~ s.id) == active_note_target %}on{% endif %}" title="{{ s.template_name }}{% if s.template_version %} · v{{ s.template_version }}{% endif %}{% if s.created_at %} · {{ s.created_at }}{% endif %}"><span class="note-tab-label">{{ s.template_name }}</span>{% if s.source in ('cloud', 'plaud') %} <span class="chip plaud-note-chip">Plaud</span>{% endif %}</button>{% endfor %}
+      {% for s in notes %}<button {% if loop.first %}id="recording-tab-notes" {% else %}id="recording-tab-note-{{ s.id }}" {% endif %}role="tab" aria-controls="recording-panel-notes" aria-selected="{{ 'true' if active_tab == 'notes' and ('sum-' ~ s.id) == active_note_target else 'false' }}" tabindex="{{ '0' if active_tab == 'notes' and ('sum-' ~ s.id) == active_note_target else '-1' }}" data-panel="notes" data-note-target="sum-{{ s.id }}" class="note-tab {% if active_tab == 'notes' and ('sum-' ~ s.id) == active_note_target %}on{% endif %}" title="{{ s.template_name }}{% if s.template_version %} · v{{ s.template_version }}{% endif %}{% if s.created_ms %} · {{ s.created_ms | dt }}{% endif %}"><span class="note-tab-label">{{ s.template_name }}</span>{% if s.source in ('cloud', 'plaud') %} <span class="chip plaud-note-chip">Plaud</span>{% endif %}</button>{% endfor %}
       {% for note in f.user_notes %}<button {% if loop.first and not notes %}id="recording-tab-notes" {% else %}id="recording-tab-saved-{{ note.id }}" {% endif %}role="tab" aria-controls="recording-panel-notes" aria-selected="{{ 'true' if active_tab == 'notes' and ('saved-' ~ note.id) == active_note_target else 'false' }}" tabindex="{{ '0' if active_tab == 'notes' and ('saved-' ~ note.id) == active_note_target else '-1' }}" data-panel="notes" data-note-target="saved-{{ note.id }}" class="note-tab saved-note-tab {% if active_tab == 'notes' and ('saved-' ~ note.id) == active_note_target %}on{% endif %}" title="{{ t('Editable note') }} · {{ note.title }}">{{ icon('pencil', 'xs') }}<span class="note-tab-label">{{ note.title }}</span></button>{% endfor %}
       {% else %}
       <button id="recording-tab-notes" role="tab" aria-controls="recording-panel-notes" aria-selected="{{ 'true' if active_tab == 'notes' else 'false' }}" tabindex="{{ '0' if active_tab == 'notes' else '-1' }}" data-panel="notes" class="{% if active_tab == 'notes' %}on{% endif %}">{{ t('Notes') }}</button>
@@ -95,21 +111,23 @@
     </div>
     {% if not f.is_trash and f.has_local_transcript %}<div class="ws-tab-add"><button type="button" class="note-tab note-add-tab" data-open-note-generation aria-label="{{ t('Generate AI note') }}" title="{{ t('Generate AI note') }}">{{ icon('plus', 'xs') }}</button></div>{% endif %}
     </div>
-    <div id="reprocess-msg" class="sub" aria-live="polite" style="margin:6px 0; font-size:13px">{% if f.audio_on_demand %}{{ t('Processing is complete. Audio is stored in Plaud and downloads automatically when played, exported, or reprocessed.') }}{% elif not f.has_audio and f.origin == 'plaud' %}{{ t('Metadata and available Plaud artifacts are local. Import audio only when you are ready to process or play this recording.') }}{% endif %}</div>
+    <div id="reprocess-msg" class="sub" aria-live="polite" style="margin:6px 0; font-size:13px">{% if f.audio_on_demand %}{{ t('Processing is complete. Audio is stored in Plaud and downloads automatically when played, exported, or reprocessed.') }}{% elif not f.has_audio and f.origin == 'plaud' %}{{ t('The audio is not downloaded yet. Import it when you want to play or process this recording; its details are already here.') }}{% endif %}</div>
+    <div class="recording-workspace-layout">
+      <main class="recording-workspace-main">
+    {# Recovery for this recording sits in the reading column, so Ask keeps
+       its full-height column beside it. #}
     {% if retry %}
-    <section class="transcription-retry" data-transcription-retry data-status-url="/file/{{ f.id }}/transcription-retry?include_details=true&amp;return_to={{ return_to_param }}" aria-labelledby="transcription-retry-title">
+    <section class="transcription-retry ws-status" data-tier="{{ retry.tier or 'working' }}" data-transcription-retry data-status-url="/file/{{ f.id }}/transcription-retry?include_details=true&amp;return_to={{ return_to_param }}" aria-labelledby="transcription-retry-title">
       <h2 id="transcription-retry-title" tabindex="-1">{{ t('Speech recognition') }}</h2>
       {% with file_id = f.id %}{% include "_transcription_retry.html" %}{% endwith %}
       <p class="transcription-retry-feedback" role="status" aria-atomic="true" data-retry-feedback></p>
     </section>
     {% endif %}
     {% set show_processing_error = f.error and not retry.intent_id and (not retry.failed or retry.pipeline_error) %}
-    {% if show_processing_error and notes %}<details class="recording-recovery" style="margin:8px 0;color:var(--muted);font-size:12px"><summary style="cursor:pointer">{{ t('Processing details') }} · {{ t('Processing paused') }}</summary>{% endif %}
-    {% if show_processing_error %}<div class="recording-alert">{{ icon('alert') }}<div class="recording-alert-body"><strong>{{ t('Processing paused') }}</strong><div class="sub" style="font-size:11.5px;margin-top:3px">{% if f.retry.exhausted %}{{ t('Resume with the active AI profile and a fresh retry budget.') }}{% elif f.retry.next_at %}{{ t('Automatic retry scheduled for') }} {{ f.retry.next_at }}.{% else %}{{ t('Resume the missing or failed stages when ready.') }}{% endif %}</div><details class="technical-error"><summary>{{ t('Technical details') }}</summary><div>{{ f.error }}</div></details></div>{% if f.has_audio %}<div class="recording-alert-actions"><button class="icon-action" hx-post="/file/{{ f.id }}/reprocess" hx-target="#reprocess-msg" hx-swap="innerHTML">{{ t('Resume') }}</button></div>{% endif %}</div>{% endif %}
-    {% if show_processing_error and notes %}</details>{% endif %}
+    {% if show_processing_error and (notes or retry) %}<details class="recording-recovery" style="margin:8px 0;color:var(--muted);font-size:12px"><summary style="cursor:pointer">{{ t('Processing details') }} · {{ t('Processing paused') }}</summary>{% endif %}
+    {% if show_processing_error %}<div class="recording-alert ws-status" data-tier="attention">{{ icon('alert') }}<div class="recording-alert-body"><strong>{{ t('Processing paused') }}</strong>{% set paused_reason = failure_reason(f.error) %}{% if paused_reason %}<div class="sub">{{ t(paused_reason) }}</div>{% endif %}<div class="sub" style="font-size:11.5px;margin-top:3px">{% if f.retry.exhausted %}{{ t('Resume with the active AI profile and a fresh retry budget.') }}{% elif f.retry.next_at %}{{ t('Automatic retry scheduled for') }} {{ f.retry.next_at }}.{% else %}{{ t('Resume the missing or failed stages when ready.') }}{% endif %}</div><details class="technical-error"><summary>{{ t('Technical details') }}</summary><div>{{ f.error }}</div></details></div>{% if f.has_audio %}<div class="recording-alert-actions"><button class="icon-action" hx-post="/file/{{ f.id }}/reprocess" hx-target="#reprocess-msg" hx-swap="innerHTML">{{ t('Resume') }}</button></div>{% endif %}</div>{% endif %}
+    {% if show_processing_error and (notes or retry) %}</details>{% endif %}
 
-    <div class="recording-workspace-layout">
-      <main class="recording-workspace-main">
     <div class="tabpanel" id="recording-panel-transcript" role="tabpanel" aria-labelledby="recording-tab-transcript" data-panel="transcript" {% if active_tab != 'transcript' %}hidden{% endif %}>
       {% if segment_edit_error %}<div class="recording-alert" role="alert" tabindex="-1" data-segment-edit-error>{{ icon('alert') }}<div class="recording-alert-body"><strong>{{ t('Could not save transcript correction') }}</strong><div class="sub" style="font-size:11.5px;margin-top:3px">{{ t(segment_edit_error) }}</div></div></div>{% endif %}
       {% if f.transcript %}
@@ -128,7 +146,8 @@
       {% if f.has_local_transcript %}
       <section class="ws-outline" data-outline aria-labelledby="ws-outline-title">
         <div class="ws-outline-head"><h3 id="ws-outline-title">{{ t('Outline') }}</h3><span class="sub ws-outline-prov" data-outline-provenance></span></div>
-        <p data-outline-status role="status">{{ t('Loading outline…') }}</p>
+        <p data-outline-status aria-live="polite">{{ t('Loading outline…') }}</p>
+        <button type="button" class="btn sec ws-outline-reveal" data-outline-reveal aria-expanded="false">{{ t('Generate outline') }}</button>
         <ol class="ws-outline-list" data-outline-list></ol>
         <div class="ws-outline-controls">
           <label>{{ t('Outline method') }}
@@ -164,6 +183,7 @@
       </div>
       {% endif %}
       <div class="transcript-toolbar">
+        {% if notes or f.user_notes %}<button type="button" class="ws-return-note" data-return-note hidden><span class="ws-return-icon" aria-hidden="true">{{ icon('arrow-left') }}</span><span class="ws-return-label">{{ t('Back to note') }}</span><span class="ws-return-name" data-return-name></span><kbd class="ws-return-kbd" aria-hidden="true">Esc</kbd></button>{% endif %}
         {% if f.has_corrected %}
         <div class="transcript-view-notice" aria-label="{{ t('Transcript view') }}">
           {% if f.transcript.kind == 'raw ASR' %}<span>{{ t('Viewing the raw transcript.') }}</span><a href="/file/{{ f.id }}?view=corrected&amp;tab=transcript{% if f.transcript_source == 'local' %}&amp;source=local{% endif %}&amp;return_to={{ return_to_param }}">{{ t('Back to polished view') }}</a><span class="visually-hidden">{{ t('raw ASR') }}</span>{% else %}<span>{{ t('Transcript rechecked against audio.') if f.speech_cleanup else t('Transcript polished.') }}</span><a href="/file/{{ f.id }}?view=raw&amp;tab=transcript{% if f.transcript_source == 'local' %}&amp;source=local{% endif %}&amp;return_to={{ return_to_param }}">{{ t('View raw transcript') }}</a><span class="visually-hidden">{{ t('Corrected') }} (rev {{ f.corrected_revision }})</span>{% endif %}
@@ -188,15 +208,10 @@
         </div>
       </div>
       <button class="ws-follow-pill" id="ws-follow" type="button" hidden>{{ icon('waveform') }}{{ t('Back to current') }}</button>
-      <div class="ws-speaker-sheet" id="ws-speaker-sheet" role="dialog" aria-modal="false" aria-labelledby="ws-speaker-sheet-title" hidden>
+      <div class="ws-speaker-sheet" id="ws-speaker-sheet" role="dialog" aria-modal="true" aria-labelledby="ws-speaker-sheet-title" hidden>
         <div class="ws-sheet-grip" aria-hidden="true"></div>
         <div class="ws-sheet-head"><strong id="ws-speaker-sheet-title">{{ t('Name this speaker') }}</strong><button class="popover-close" type="button" data-sheet-close aria-label="{{ t('Close') }}">{{ icon('x') }}</button></div>
         <form class="ws-sheet-form" data-sheet-form>
-          <input class="search-input" id="ws-speaker-name" name="name" maxlength="128" autocomplete="off" aria-label="{{ t('Speaker name') }}">
-          <div class="ws-sheet-section">
-            <span class="sub">{{ t('Speakers in this recording') }}</span>
-            <div class="ws-speaker-choices" data-sheet-choices role="group" aria-label="{{ t('Speakers in this recording') }}"></div>
-          </div>
           {% if f.can_edit %}
           <fieldset class="ws-sheet-scope">
             <legend class="visually-hidden">{{ t('Apply to') }}</legend>
@@ -204,6 +219,13 @@
             <label><input type="radio" name="scope" value="all" checked>{{ t('Apply to all paragraphs from this speaker') }}</label>
           </fieldset>
           {% endif %}
+          <label class="ws-sheet-field-label" for="ws-speaker-name" data-sheet-field-label>{{ t('Speaker name') }}</label>
+          <input class="search-input" id="ws-speaker-name" name="name" maxlength="128" autocomplete="off">
+          <div class="ws-sheet-section">
+            <span class="sub">{{ t('Speakers in this recording') }}</span>
+            <div class="ws-speaker-choices" data-sheet-choices role="group" aria-label="{{ t('Speakers in this recording') }}"></div>
+          </div>
+          <p class="ws-sheet-effect" data-sheet-effect hidden></p>
           <span class="sub ws-hint">{{ t('Using another speaker name for all paragraphs merges the two speakers as a new transcript revision. Search and Ask re-index automatically; regenerate notes to update them.') }}</span>
           <div class="ws-dialog-actions"><button class="btn sec" type="button" data-sheet-close>{{ t('Cancel') }}</button><button class="btn ws-sheet-save" type="submit">{{ t('Save') }}</button></div>
           <span class="sub" data-sheet-status role="status" aria-live="polite"></span>
@@ -259,8 +281,8 @@
         {% if not f.is_trash and f.has_local_transcript %}<div class="ws-m-add"><button type="button" class="note-add-tab" data-open-note-generation aria-label="{{ t('Generate AI note') }}" title="{{ t('Generate AI note') }}">{{ icon('plus', 'xs') }}</button></div>{% endif %}
       </div>
       {% endif %}
-      <p class="ws-note-stale" data-speaker-note-warning role="status" {% if not f.speaker_note_unresolved %}hidden{% endif %}>{{ t('Some older notes contain names that could not be linked safely. Review them before relying on speaker attribution.') }}</p>
-      <h2 class="recording-reading-title{% if not f.is_trash %} title-editable{% endif %}" title="{{ f.filename }}"{% if not f.is_trash %} contenteditable="plaintext-only" role="textbox" aria-label="{{ t('Recording title') }}" spellcheck="false" data-title-saved="{{ f.filename }}"{% endif %}>{{ f.filename }}</h2>
+      {% if f.transcript and (notes or f.user_notes) %}<button type="button" class="ws-source-hint" data-source-hint hidden>{{ icon("search") }}<span class="ws-source-hint-label">{{ t('Find in transcript') }}</span><span class="ws-source-hint-quote" data-source-hint-quote aria-hidden="true"></span></button>{% endif %}
+      <p class="ws-note-stale ws-status" data-tier="attention" data-speaker-note-warning role="status" {% if not f.speaker_note_unresolved %}hidden{% endif %}>{{ t('Some older notes contain names that could not be linked safely. Review them before relying on speaker attribution.') }}</p>
       {# QA W2: generation lives in the tab row's + menu (and the empty-state CTA);
          this disclosure only hosts the dialog trigger, so it never renders as a
          second navigation level above the note. #}
@@ -283,18 +305,27 @@
         {% if f.has_local_transcript and not f.is_trash %}<div class="recording-alert-actions"><button class="icon-action" type="button" data-open-note-dialog>{{ t('Try again') }}</button></div>{% endif %}
       </div>
       {% elif f.notes_state.status in ('pending', 'running') and file_status == 'processing' %}
-      <div class="ws-progress-card" data-generation-progress data-static-title role="status">
-        {{ icon('rotate-cw', none, cls='generate-progress-icon') }}
-        <div><strong id="generation-progress-title">{{ t('Generating notes…') }}</strong><div class="sub" id="generation-progress-note">{{ t('This page updates automatically when results are ready.') }}</div></div>
+      {% set notes_stalled = f.stalled_stage == 'notes' %}
+      <div class="ws-progress-card ws-status{% if notes_stalled %} ws-run-long{% endif %}" data-tier="{{ 'attention' if notes_stalled else 'working' }}" data-generation-progress data-static-title role="status">
+        <span class="ws-progress-icons">{{ icon('rotate-cw', none, cls='generate-progress-icon') }}{{ icon('alert-circle', none, cls='generate-stalled-icon') }}</span>
+        <div><strong id="generation-progress-title" data-stalled-title="{{ t('Note generation may have stopped') }}">{{ t('Note generation may have stopped') if notes_stalled else t('Generating notes…') }}</strong><div class="sub" id="generation-progress-note"{% if notes_stalled %} hidden{% endif %}>{{ t('This page updates automatically when results are ready.') }}</div>{% if f.notes_state.started_ms %}<div class="sub ws-elapsed" data-elapsed-since="{{ f.notes_state.started_ms }}" data-elapsed-warn="{{ f.notes_warn_minutes }}"></div>
+          {% with stalled = notes_stalled, retry_notes = f.has_local_transcript and not f.is_trash and not f.processing_active, show_transcript = f.transcript %}{% include "_stalled_notice.html" %}{% endwith %}{% endif %}
+          {% if f.transcript %}<button type="button" class="btn sec ws-status-next" data-show-transcript>{{ icon('list-collapse') }}{{ t('Read the transcript meanwhile') }}</button>{% endif %}</div>
         <span class="ws-progress-bar" aria-hidden="true"><span></span></span>
       </div>
       {% endif %}
       {% if notes or f.user_notes %}
+      {% if f.transcript %}<p class="ws-source-tip" data-source-tip hidden><span class="ws-tip-fine">{{ t('Tip: click any line of a note (or use ↑ ↓ and Enter) to find where it was said in the transcript and play it.') }}</span><span class="ws-tip-touch">{{ t('Tip: select any line of a note to find where it was said in the transcript and play it.') }}</span><button type="button" class="popover-close" data-source-tip-close aria-label="{{ t('Dismiss') }}">{{ icon('x') }}</button></p>{% endif %}
     {% for s in notes %}
     <div class="note-panel" data-note-panel="sum-{{ s.id }}" {% if ('sum-' ~ s.id) != active_note_target %}hidden{% endif %}>
-      <p class="ws-note-stale" data-note-stale role="status" {% if not s.stale %}hidden{% endif %}>{{ t('This note is out of date. You can still read it; regenerate it to include transcript changes.') }}</p>
+      <div class="ws-note-stale ws-stale-strip ws-status" data-tier="attention" data-note-stale role="status" {% if not s.stale %}hidden{% endif %}>
+        <span class="ws-stale-strip-icon" aria-hidden="true">{{ icon('alert-circle') }}</span>
+        <span class="ws-stale-strip-text">{{ t('This note doesn’t include the transcript changes yet.') }} <span class="ws-stale-strip-sub">{{ t('Regenerating adds a new version; this one stays in version history.') }}</span></span>
+        {% if f.has_local_transcript and not f.is_trash %}<button type="button" class="btn sec" data-open-note-generation aria-label="{{ t('Regenerate notes…') }}">{{ t('Regenerate') }}</button>{% endif %}
+        <button type="button" class="icon-btn ws-stale-strip-unpin" data-stale-unpin aria-label="{{ t('Stop keeping this notice in view') }}" title="{{ t('Stop keeping this notice in view') }}">{{ icon('x') }}</button>
+      </div>
       <div class="ws-note-head">
-        <div class="ws-provenance sub" data-note-provenance>{% if s.source in ('cloud', 'plaud') %}<span class="chip plaud-note-chip">Plaud</span> · {{ t('Read-only') }}{% else %}<span class="ws-prov-template">{{ icon('template') }}{{ s.template_name }}{% if s.template_version %} · v{{ s.template_version }}{% endif %}</span>{% if s.provider %}<span class="ws-prov-model" title="{{ t('Generated by') }}">{{ icon('sparkles') }}{{ s.provider }}{% if s.model %}:{{ s.model }}{% endif %}</span>{% endif %}{% if s.created_at %}<span>{{ s.created_at }}</span>{% endif %}<span>{{ t('Generated from') }} {{ lineage(s.lineage_label) }}{% if s.input_transcript_source %} · {{ s.input_transcript_source }}{% endif %}</span>{% if s.restored_from_revision %}<span>{{ t('restored from version') }} {{ s.restored_from_revision }}</span>{% endif %}{% endif %}</div>
+        <div class="ws-provenance sub" data-note-provenance>{% if s.source in ('cloud', 'plaud') %}<span class="chip plaud-note-chip">Plaud</span> · {{ t('Read-only') }}{% else %}<span class="ws-prov-template">{{ icon('template') }}{{ s.template_name }}{% if s.template_version %} · v{{ s.template_version }}{% endif %}</span>{% if s.provider %}<span class="ws-prov-model" title="{{ t('Generated by') }}">{{ icon('sparkles') }}{{ s.provider }}{% if s.model %}:{{ s.model }}{% endif %}</span>{% endif %}{% if s.created_at %}<span>{{ s.created_ms | dt if s.created_ms else s.created_at }}</span>{% endif %}<span class="ws-prov-lineage">{{ t('Generated from') }} {{ lineage(s.lineage_label) }}{% if s.input_transcript_source %} · {{ s.input_transcript_source }}{% endif %}</span>{% if s.restored_from_revision %}<span>{{ t('restored from version') }} {{ s.restored_from_revision }}</span>{% endif %}{% endif %}</div>
         <div style="display:flex;gap:6px;align-items:center;flex:none">
           {% if s.source == 'local' %}
           <span class="sub note-save-state" data-note-save-state role="status" aria-live="polite"></span>
@@ -309,7 +340,7 @@
       {% if s.source in ('cloud', 'plaud') and ('plaud://image?' in s.content_md or s.unavailable_images) %}<p class="sub cloud-image-notice" role="note">{{ t('A Plaud image is unavailable through the official interface or its link has expired. The original text is shown below.') }}</p>{% endif %}
       {% set edited_copy = f.user_notes | selectattr('source_summary_id', 'equalto', s.id) | rejectattr('content_md', 'equalto', s.content_md) | first %}
       {% if edited_copy %}<p class="sub ws-edited-copy" role="note">{{ t('You edited a copy of this note.') }} <a href="/file/{{ f.id }}?tab=notes&amp;note_id={{ edited_copy.id }}">{{ t('Open it') }}</a></p>{% endif %}
-      {% if s.source == 'local' and not f.is_trash and not edited_copy %}<div class="md note-editable" data-generated-note-prose data-summary-editable="{{ s.id }}" aria-label="{{ s.title or s.template_name }}">{{ s.content_md | markdown_blocks }}</div><script type="application/json" data-note-markdown>{{ s.content_md | tojson }}</script>{% else %}<div class="md" data-generated-note-prose>{{ s.content_md | markdown }}</div>{% endif %}
+      {% if s.source == 'local' and not f.is_trash and not edited_copy %}<div class="md note-editable" data-generated-note-prose data-summary-editable="{{ s.id }}" aria-label="{{ s.template_name or s.title }}">{{ s.content_md | markdown_blocks }}</div><script type="application/json" data-note-markdown>{{ s.content_md | tojson }}</script>{% else %}<div class="md" data-generated-note-prose>{{ s.content_md | markdown }}</div>{% endif %}
       <script>
       document.currentScript.parentElement.querySelector('[data-generated-note-prose]').querySelectorAll('a[href]').forEach(link=>{
         const href=link.getAttribute('href');
@@ -351,18 +382,38 @@
     {% endfor %}
       {% else %}
       {% set notes_generating = f.notes_state.status in ('pending', 'running') and file_status == 'processing' %}
-      <div class="empty generate-empty ws-notes-empty">
-        {{ icon('note', none, cls='empty-icon') }}
+      {# While notes are being generated the progress card above is the whole
+         story; an empty "No notes yet" card beneath it read as a contradiction. #}
+      {% set transcribing = not f.has_local_transcript and f.processing_active and not retry.failed %}
+      {# A stopped or failed speech-recognition card above already says what to
+         do; a second "No notes yet" card would compete with it. #}
+      {% set asr_stopped = retry and not f.has_local_transcript and not transcribing %}
+      {% set awaiting_audio = not f.has_audio and f.origin == 'plaud' and not f.audio_on_demand %}
+      {% if asr_stopped and not notes_generating %}<p class="sub ws-notes-after-asr">{{ icon('note') }}<span>{{ t('Notes are made from the transcript once speech recognition succeeds.') }}</span></p>
+      {% elif not notes_generating %}<div class="empty generate-empty ws-notes-empty{% if transcribing %} ws-status{% endif %}{% if transcribing and f.stalled_stage == 'transcribe' %} ws-run-long{% endif %}"{% if transcribing %} data-transcribing data-tier="{{ 'attention' if f.stalled_stage == 'transcribe' else 'working' }}"{% endif %}>
+        {% if transcribing %}{{ icon('rotate-cw', none, cls='empty-icon generate-progress-icon') }}{{ icon('alert-circle', none, cls='empty-icon generate-stalled-icon') }}
+        <strong class="empty-title">{{ t('Transcribing…') }}</strong>
+        <span class="sub empty-sub">{{ t('Notes are generated automatically once the transcript is ready. This page updates by itself.') }}</span>
+        {% if f.transcribe_started_ms %}<span class="sub ws-elapsed" data-elapsed-since="{{ f.transcribe_started_ms }}" data-elapsed-warn="{{ f.transcribe_warn_minutes }}"></span>
+        {% with stalled = f.stalled_stage == 'transcribe', retry_notes = false, show_transcript = false %}{% include "_stalled_notice.html" %}{% endwith %}{% endif %}
+        {% if (f.has_audio or f.audio_on_demand) and f.stalled_stage != 'transcribe' %}<button type="button" class="btn sec generate-cta ws-status-next" data-play-recording>{{ icon('play') }}{{ t('Listen while it transcribes') }}</button>{% endif %}
+        {% elif awaiting_audio %}{{ icon('cloud', none, cls='empty-icon') }}
+        <strong class="empty-title">{{ t('Import the audio to make notes') }}</strong>
+        <span class="sub empty-sub">{{ t('The transcript, notes and Ask all start from the audio.') }}</span>
+        {% else %}{{ icon('note', none, cls='empty-icon') }}
         <strong class="empty-title">{{ t('No notes yet.') }}</strong>
-        <span class="sub empty-sub">{% if f.has_local_transcript %}{{ t('Choose a template to generate a note from the transcript.') }}{% else %}{{ t('Notes can be generated after a local transcript exists.') }}{% endif %}</span>
+        <span class="sub empty-sub">{% if f.has_local_transcript %}{{ t('Choose a template to generate a note from the transcript.') }}{% else %}{{ t('Notes can be generated after a local transcript exists.') }}{% endif %}</span>{% endif %}
         {% if not f.is_trash %}
         {# One primary entry: the Generate sheet (auto/custom, template, AI
            profile and privacy). Plaud import is secondary. #}
-        {% if f.has_local_transcript and not notes_generating %}<button class="btn generate-cta ws-generate-primary" type="button" data-open-note-dialog>{{ icon('sparkles') }}{{ t('Generate') }}</button>{% endif %}
+        {% if f.has_local_transcript and not notes_generating %}<button class="btn generate-cta ws-generate-primary" type="button" data-open-note-dialog>{{ icon('sparkles') }}{{ t('Generate') }}</button>
+        {% elif not f.has_audio and f.origin == 'plaud' and not f.audio_on_demand %}<button class="btn generate-cta ws-generate-primary" type="button" data-import-audio>{{ icon('cloud') }}<span class="action-label">{{ t('Import audio') }}</span></button>{% endif %}
         <div class="ws-empty-secondary">
-        {% if f.origin == 'plaud' %}<div class="cloud-import-empty"><p class="sub">{{ t('Already generated notes in Plaud? Import them here with their original content and Plaud source label.') }}</p><button class="text-action" type="button" data-refresh-plaud-cloud>{{ t('Import Plaud notes') }}</button><p class="sub" data-cloud-import-status role="status" aria-live="polite"></p></div>{% endif %}</div>
+        {# Optional migration only: never offered beside a failed or running
+           transcription, where it would read as the fix. #}
+        {% if f.origin == 'plaud' and (f.has_local_transcript or not f.has_audio) %}<details class="cloud-import-empty"><summary>{{ t('Have notes made in Plaud? (optional import)') }}</summary><p class="sub">{{ t('Already generated notes in Plaud? Import them here with their original content and Plaud source label.') }}</p><button class="text-action" type="button" data-refresh-plaud-cloud>{{ t('Import Plaud notes') }}</button><p class="sub" data-cloud-import-status role="status" aria-live="polite"></p></details>{% endif %}</div>
         {% endif %}
-      </div>
+      </div>{% endif %}
       {% endif %}
       {% if mindmaps %}
       <a class="ws-m-mindmap-preview" href="/file/{{ f.id }}?tab=mindmap" data-mindmap-preview data-no-partial aria-labelledby="mindmap-preview-title">
@@ -373,31 +424,16 @@
     </div>
 
     <div class="tabpanel" id="recording-panel-mindmap" role="tabpanel" aria-labelledby="recording-tab-mindmap" data-panel="mindmap" {% if active_tab != 'mindmap' %}hidden{% endif %}>
-      {% if mindmaps %}
-      <div class="mindmap-toolbar">
-        <div><strong>{{ t('Mind map') }}</strong><div class="sub" style="font-size:11.5px">{% if mindmaps[-1].provider %}{{ mindmaps[-1].provider }}{% if mindmaps[-1].model %}:{{ mindmaps[-1].model }}{% endif %} · {% endif %}{% if mindmaps[-1].created_at %}{{ mindmaps[-1].created_at }} · {% endif %}{{ t('Generated from') }} {{ lineage(mindmaps[-1].lineage_label) }}{% if mindmaps[-1].restored_from_revision %} · {{ t('restored from version') }} {{ mindmaps[-1].restored_from_revision }}{% endif %}</div></div>
-        <div class="mindmap-zoom">
-          <button class="icon-action icon-only" id="mm-zoom-out" type="button" aria-label="{{ t('Zoom out') }}">{{ icon('minus') }}</button>
-          <input id="mm-zoom" type="range" min="15" max="140" value="100" aria-label="{{ t('Mind map zoom') }}">
-          <button class="icon-action icon-only" id="mm-zoom-in" type="button" aria-label="{{ t('Zoom in') }}">{{ icon('plus') }}</button>
-          <button class="icon-action" id="mm-fit" type="button">{{ t('Fit') }}</button>
-          <button class="icon-action" id="mm-toggle-all" type="button" aria-pressed="true">{{ t('Expand all') }}</button>
-          <button class="icon-action" id="mm-fullscreen" type="button" aria-pressed="false">{{ t('Full screen') }}</button>
-          <a class="icon-action" href="/file/{{ f.id }}/export/mind-map.png">{{ icon('download') }}{{ t('Export') }}</a>
-          {% set history_summary = mindmaps[-1] %}{% set history_tab = 'mindmap' %}{% include '_note_history.html' %}
-        </div>
-      </div>
-      <div id="mindmap-src" hidden>{{ mindmaps[-1].content_md }}</div>
-      <div id="mindmap-viewport" class="mindmap-viewport" tabindex="0" aria-label="{{ t('Mind map canvas. Drag to pan, pinch or Ctrl+scroll to zoom.') }}"><div id="mindmap-tree" class="mindmap-tree"></div></div>
-      {% elif f.mind_map_out_of_date %}
+      {% set map_view = mindmaps[-1] if mindmaps else (f.stale_mind_map if f.mind_map_out_of_date else none) %}
+      {% if f.mind_map_out_of_date and not mindmaps %}
       {% if f.mind_map_rebuild_in_progress %}
-      <div class="empty generate-empty" data-generation-progress data-static-title>
+      <div class="empty generate-empty ws-mm-stale ws-status" data-tier="working" data-generation-progress data-static-title>
         {{ icon('rotate-cw', none, cls='empty-icon generate-progress-icon') }}
         <strong class="empty-title" id="generation-progress-title">{{ t('Rebuilding mind map…') }}</strong>
         <span class="sub empty-sub" aria-live="polite" id="generation-progress-note">{{ t('This page updates automatically when results are ready.') }}</span>
       </div>
       {% elif f.mind_map_rebuild_available %}
-      <div class="empty generate-empty">
+      <div class="empty generate-empty ws-mm-stale ws-status" data-tier="attention">
         {{ icon('rotate-cw', none, cls='empty-icon') }}
         <strong class="empty-title">{{ t('Mind map is out of date.') }}</strong>
         <span class="sub empty-sub">{{ t('The notes it was built from have changed. Rebuild it from the current notes — the notes stay untouched and the previous mind map is kept in version history.') }}</span>
@@ -406,13 +442,31 @@
         <span id="mindmap-rebuild-result" class="sub" aria-live="polite"></span>
       </div>
       {% else %}
-      <div class="empty generate-empty">
+      <div class="empty generate-empty ws-mm-stale ws-status" data-tier="attention">
         {{ icon('rotate-cw', none, cls='empty-icon') }}
         <strong class="empty-title">{{ t('Mind map is out of date.') }}</strong>
         <span class="sub empty-sub">{{ t('The notes or transcript it was built from have changed. Regenerate notes to rebuild it; the previous mind map stays in version history.') }}</span>
+        {% if f.has_local_transcript and not f.is_trash %}<button class="btn sec generate-cta" type="button" data-open-note-generation>{{ icon('sparkles') }}{{ t('Regenerate notes and mind map…') }}</button>{% endif %}
       </div>
       {% endif %}
-      {% else %}
+      {% endif %}
+      {% if map_view %}
+      <div class="mindmap-toolbar">
+        <div><strong>{{ t('Mind map') }}</strong>{% if mindmaps %}<div class="sub ws-mm-provenance" style="font-size:12px">{# What it was made from leads; the model that made it comes last. #}{{ t('Generated from') }} {{ lineage(mindmaps[-1].lineage_label) }}{% if mindmaps[-1].restored_from_revision %} · {{ t('restored from version') }} {{ mindmaps[-1].restored_from_revision }}{% endif %}{% if mindmaps[-1].created_at %} · {{ mindmaps[-1].created_ms | dt if mindmaps[-1].created_ms else mindmaps[-1].created_at }}{% endif %}{% if mindmaps[-1].provider %} · {{ mindmaps[-1].provider }}{% if mindmaps[-1].model %}:{{ mindmaps[-1].model }}{% endif %}{% endif %}</div>{% else %}<div class="sub ws-mm-stale-label" style="font-size:11.5px"><span class="ws-prov-stale">{{ t('Out of date') }}</span> · {% if map_view.created_ms %}{{ map_view.created_ms | dt }} · {% endif %}{{ t('Generated from') }} {{ lineage(map_view.lineage_label) }}</div>{% endif %}</div>
+        <div class="mindmap-zoom">
+          <button class="icon-action icon-only" id="mm-zoom-out" type="button" aria-label="{{ t('Zoom out') }}">{{ icon('minus') }}</button>
+          <input id="mm-zoom" type="range" min="15" max="140" value="100" aria-label="{{ t('Mind map zoom') }}">
+          <button class="icon-action icon-only" id="mm-zoom-in" type="button" aria-label="{{ t('Zoom in') }}">{{ icon('plus') }}</button>
+          <button class="icon-action" id="mm-fit" type="button">{{ t('Fit') }}</button>
+          <button class="icon-action" id="mm-toggle-all" type="button" data-next="expand">{{ t('Expand all') }}</button>
+          <button class="icon-action" id="mm-fullscreen" type="button" aria-pressed="false">{{ t('Full screen') }}</button>
+          {% if mindmaps %}<a class="icon-action" href="/file/{{ f.id }}/export/mind-map.png">{{ icon('download') }}{{ t('Export') }}</a>
+          {% set history_summary = mindmaps[-1] %}{% set history_tab = 'mindmap' %}{% include '_note_history.html' %}{% endif %}
+        </div>
+      </div>
+      <div id="mindmap-src" hidden>{{ map_view.content_md }}</div>
+      <div id="mindmap-viewport" class="mindmap-viewport" tabindex="0" aria-label="{{ t('Mind map canvas. Drag to pan, pinch or Ctrl+scroll to zoom.') }}"><div id="mindmap-tree" class="mindmap-tree"></div></div>
+      {% elif not f.mind_map_out_of_date %}
       <div class="empty">{{ icon('sparkles', none, cls='empty-icon') }}{{ t('Mind map is not available yet.') }}</div>
       {% endif %}
     </div>
@@ -420,30 +474,34 @@
       </main>
     {% if ask_enabled %}
     <aside class="tabpanel ask-dock" id="recording-panel-ask" role="tabpanel" aria-labelledby="recording-tab-ask" data-panel="ask" {% if active_tab != 'ask' %}hidden{% endif %}>
-      <div class="ask-dock-header"><strong class="ask-dock-title">{{ t('Ask') }}</strong><div class="ask-dock-actions"><button class="icon-action" type="button" data-open-ask-history>{{ icon('history') }}{{ t('History') }}</button><button class="icon-action icon-only ask-dock-close" id="close-ask-dock" type="button" aria-label="{{ t('Close') }}">{{ icon('x') }}</button></div></div>
-      <form class="ask" data-ask-request data-ask-status="file-ask-status" hx-post="/file/{{ f.id }}/ask" hx-target="#file-answer" hx-sync="#file-answer:drop" hx-swap="innerHTML"
-            hx-indicator="#file-ask-spin">
-        <input type="text" data-ask-question name="q" id="ask-q" placeholder="{{ t('Ask a question about this recording…') }}"
-          autocomplete="off" required {% if not f.has_local_transcript %}disabled{% endif %}>
-        <button class="btn" type="submit" {% if not f.has_local_transcript %}disabled{% endif %}>{{ t('Ask') }}</button>
-      </form>
-      <div id="file-ask-spin" class="htmx-indicator sub" style="margin:-6px 2px 8px">{% if not f.has_local_transcript %}{{ t('A local transcript is required first.') }}{% else %}{{ t('thinking…') }}{% endif %}</div>
-      <div id="file-ask-status" class="ask-request-status" role="status" aria-live="polite"></div>
+      <div class="ask-dock-header"><strong class="ask-dock-title">{{ t('Ask') }}</strong><div class="ask-dock-actions"><button class="icon-action ask-new" type="button" data-ask-new>{{ icon('plus') }}<span class="ask-action-label">{{ t('New question') }}</span></button><button class="icon-action" type="button" data-open-ask-history>{{ icon('history') }}<span class="ask-action-label">{{ t('History') }}</span></button><button class="icon-action icon-only ask-dock-close" id="close-ask-dock" type="button" aria-label="{{ t('Close') }}">{{ icon('x') }}</button></div></div>
+      {% if (f.stages or []) | selectattr('name', 'equalto', 'index') | selectattr('status', 'in', ['failed', 'degraded']) | list %}<p class="ask-index-note ws-status" data-tier="attention" role="note">{{ icon('alert') }}<span>{{ t('This recording’s search index failed, so answers may miss passages until “Retry failed steps” rebuilds it.') }}</span></p>{% endif %}
       <div id="ask-chips" style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:11px">
         {% for chip in ["What was decided?", "List action items with owners", "What are the key topics?"] %}
         <button type="button" class="btn sec ask-chip" data-q="{{ t(chip) }}"
           style="padding:5px 11px; font-size:12px" {% if not f.has_local_transcript %}disabled{% endif %}>{{ t(chip) }}</button>
         {% endfor %}
       </div>
-      <div style="display:flex;flex-wrap:wrap;gap:7px;margin-bottom:11px">
+      {% if f.ask_skills %}<p class="sub ask-skills-note">{{ t('Quick actions answer here from this recording. They never change your notes.') }}</p>{% endif %}
+      <div class="ask-skills" style="display:flex;flex-wrap:wrap;gap:7px;margin-bottom:11px">
         {% for skill in f.ask_skills %}
         <form data-ask-request data-ask-status="file-ask-status" hx-post="/file/{{ f.id }}/ask/skill" hx-target="#file-answer" hx-sync="#file-answer:drop" hx-swap="innerHTML" hx-indicator="#file-ask-spin">
           <input type="hidden" name="skill_key" value="{{ skill.key }}">
-          <button type="submit" class="btn sec" title="{{ skill.description }}" style="padding:6px 11px;font-size:12px" {% if not f.has_local_transcript %}disabled{% endif %}>{{ skill.name }}</button>
+          <button type="submit" class="btn sec" title="{{ t(skill.description) }}" style="padding:6px 11px;font-size:12px" {% if not f.has_local_transcript %}disabled{% endif %}>{{ t(skill.name) }}</button>
         </form>
         {% endfor %}
       </div>
-      {% if f.ask_threads %}<div style="display:flex;gap:6px;flex-wrap:wrap;margin:-4px 0 10px"><span class="sub" style="font-size:11px">{{ t('Recent threads') }}</span>{% for thread in f.ask_threads %}<a class="chip {% if f.selected_ask_thread and f.selected_ask_thread.thread_id == thread.id %}on{% endif %}" href="/file/{{ f.id }}?tab=ask&amp;ask_thread={{ thread.id }}&amp;return_to={{ return_to_param }}">{{ thread.title | truncate(34) }}</a>{% endfor %}</div>{% endif %}
+      {% if f.ask_threads %}<div class="ask-recent" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:-4px 0 10px"><span class="sub ask-recent-label">{{ t('Recent threads') }}</span>{% for thread in f.ask_threads %}<a class="chip {% if f.selected_ask_thread and f.selected_ask_thread.thread_id == thread.id %}on{% endif %}" href="/file/{{ f.id }}?tab=ask&amp;ask_thread={{ thread.id }}&amp;return_to={{ return_to_param }}">{{ thread.title | truncate(34) }}</a>{% endfor %}</div>{% endif %}
+      {# The question box follows the suggestions in reading and Tab order (it is drawn at the bottom). #}
+      <form class="ask" data-ask-request data-ask-status="file-ask-status" hx-post="/file/{{ f.id }}/ask" hx-target="#file-answer" hx-sync="#file-answer:drop" hx-swap="innerHTML"
+            hx-indicator="#file-ask-spin">
+        <input type="text" data-ask-question name="q" id="ask-q" aria-label="{{ t('Ask a question about this recording…') }}" placeholder="{{ t('Ask a question about this recording…') }}"
+          autocomplete="off" required {% if not f.has_local_transcript %}disabled{% endif %}>
+        <button class="btn" type="submit" {% if not f.has_local_transcript %}disabled{% endif %}>{{ t('Ask') }}</button>
+      </form>
+      <div id="file-ask-spin" class="htmx-indicator sub" style="margin:-6px 2px 8px"{% if f.has_local_transcript %} data-busy-only{% endif %}>{% if not f.has_local_transcript %}{{ t('A local transcript is required first.') }}{% else %}{{ t('thinking…') }}{% endif %}</div>
+      {% if not f.has_local_transcript %}<p class="ws-ask-unavailable" role="note">{{ icon('info') }}<span>{{ t('Ask answers from the transcript of this recording. It becomes available once a local transcript exists.') }}</span></p>{% endif %}
+      <div id="file-ask-status" class="ask-request-status" role="status" aria-live="polite"></div>
       <div id="file-answer" role="region" aria-label="{{ t('Answer') }}">{% if f.selected_ask_thread %}{% set thread=f.selected_ask_thread %}{% set file_id=f.id %}{% set target='file-answer' %}{% include '_ask_thread.html' %}{% endif %}</div>
     </aside>
     {% endif %}
@@ -503,6 +561,7 @@
     {% if ask_enabled %}<button class="ws-ask-pin" type="button" data-open-ask-sheet {% if not f.has_local_transcript %}hidden{% endif %}>{{ icon('sparkles') }}<span>{{ t('Ask about this recording…') }}</span></button>{% endif %}
     {% if f.has_audio or f.audio_on_demand %}
     <section id="persistent-player" class="recording-player ws-player" aria-label="{{ t('Audio player') }}">
+      {% include "_focus_row.html" %}
       <audio id="player" preload="metadata" src="/audio/{{ f.id }}"></audio>
       <div class="ws-player-row">
         <div class="player-transport">
@@ -510,7 +569,7 @@
           <button class="player-toggle" id="player-toggle" type="button" aria-label="{{ t('Play') }}" title="{{ t('Play') }}"><svg id="player-toggle-icon" class="i" aria-hidden="true" focusable="false"><use href="#i-play"></use></svg></button>
           <button class="player-skip" id="player-forward" type="button" aria-label="{{ t('Forward 15 seconds') }}" title="{{ t('Forward 15 seconds') }}">{{ icon('rotate-cw') }}<span aria-hidden="true">15</span></button>
         </div>
-        <span id="player-current" class="player-clock ws-time" aria-hidden="true">0:00</span>
+        <span id="player-current" class="player-clock ws-time" aria-hidden="true"{% if f.duration_ms %} data-total="{{ f.duration_ms | dur }}"{% endif %}>0:00</span>
         <div class="player-waveform"><canvas id="waveform" height="40" aria-hidden="true"></canvas><input id="player-progress" type="range" min="0" max="1000" value="0" aria-label="{{ t('Playback position') }}" aria-valuetext="0:00"></div>
         <span id="player-clock" class="player-clock" aria-live="off">0:00 / {{ (f.duration_ms | dur) if f.duration_ms else '0:00' }}</span>
         <div class="ws-speed">
@@ -520,9 +579,12 @@
             {% for rate in ['0.75', '1', '1.25', '1.5', '1.75', '2'] %}<button type="button" role="menuitemradio" aria-checked="{{ 'true' if rate == '1' else 'false' }}" data-rate="{{ rate }}">{{ rate }}×</button>{% endfor %}
           </div>
         </div>
+        {% if ask_enabled and f.has_local_transcript %}<button class="ws-player-ask" type="button" data-open-ask-sheet aria-label="{{ t('Ask about this recording…') }}">{{ icon('sparkles') }}<span aria-hidden="true">{{ t('Ask') }}</span></button>{% endif %}
         <button class="icon-action icon-only ws-shortcuts-btn" type="button" id="player-shortcuts" aria-label="{{ t('Keyboard shortcuts') }}" data-tooltip="{{ t('Keyboard shortcuts') }} (?)">{{ icon('keyboard') }}</button>
       </div>
     </section>
+    {% else %}
+    <div class="ws-focus-dock">{% include "_focus_row.html" %}</div>
     {% endif %}
   </section>
   </div>
@@ -658,6 +720,33 @@
   </form>
 </dialog>
 {% endif %}
+{% if f.transcript and (notes or f.user_notes) %}
+<dialog class="dialog sheet-on-phone ws-source-dialog" id="ws-source-dialog" aria-labelledby="ws-source-title" aria-describedby="ws-source-help">
+  <div class="dialog-head"><h2 class="dialog-title" id="ws-source-title">{{ t('Find in transcript') }}</h2><button class="icon-action icon-only" type="button" data-dialog-close aria-label="{{ t('Close') }}">{{ icon('x') }}</button></div>
+  <div class="dialog-body">
+    <p class="ws-source-label sub">{{ t('Note passage') }}</p>
+    <blockquote class="ws-source-quote" data-source-quote></blockquote>
+    <p class="sub ws-source-help" id="ws-source-help">{{ t('Matched by similar wording in the transcript you are viewing. Notes do not store citations, so play a passage to confirm it.') }}</p>
+    <div class="ws-source-results" data-source-results aria-live="polite"></div>
+  </div>
+</dialog>
+<script type="application/json" id="ws-source-strings">{{ {
+  "searching": t('Searching the transcript…'),
+  "none": t('No similar passage found. The note may paraphrase or translate what was said.'),
+  "search": t('Search the transcript instead'),
+  "error": t('Could not search the transcript.'),
+  "retry": t('Try again'),
+  "play": t('Play only'),
+  "show": t('Play in transcript'),
+  "close_match": t('Close match'),
+  "partial_match": t('Partial match'),
+  "playing_from": t('Playing from {time}'),
+  "hint_label": t('Find this passage in the transcript'),
+  "back_to": t('Back to note'),
+  "not_loaded": t('This passage is not in the loaded transcript.'),
+  "no_speaker": t('No speaker'),
+} | tojson }}</script>
+{% endif %}
 <dialog class="dialog sheet-on-phone" id="ws-merge-confirm" aria-labelledby="ws-merge-title" aria-describedby="ws-merge-explanation">
   <div class="dialog-head"><h2 class="dialog-title" id="ws-merge-title">{{ t('Merge') }}</h2></div>
   <div class="dialog-body"><p data-merge-message></p><p class="sub" id="ws-merge-explanation">{{ t('A new transcript revision is created; the previous one stays in history.') }}</p></div>
@@ -736,11 +825,18 @@
   document.getElementById('metadata-form').addEventListener('submit',event=>{event.preventDefault();const data=new FormData(event.currentTarget),folder=data.get('folder_id');saveMetadata(folder?+folder:null,data.getAll('tag_ids').map(Number));});document.getElementById('clear-recording-metadata').onclick=()=>saveMetadata(null,[]);
   // The title is edited in place, as in Plaud: click it, type, Enter or click away to save.
   const titleNodes=[...document.querySelectorAll('[data-title-saved][contenteditable]')];
-  const focusTitle=()=>{const node=titleNodes.find(item=>item.offsetParent!==null);if(!node)return;node.focus();const range=document.createRange();range.selectNodeContents(node);const selection=getSelection();selection.removeAllRanges();selection.addRange(range);};
+  // Touch screens read the title first (a tap shows all of it); "Edit title" makes it editable.
+  const touchTitle=matchMedia('(hover: none) and (pointer: coarse)').matches;
+  const makeEditable=node=>{node.contentEditable='plaintext-only';if(node.contentEditable!=='plaintext-only')node.contentEditable='true';};
+  const focusTitle=()=>{const node=titleNodes.find(item=>item.offsetParent!==null);if(!node)return;if(touchTitle)makeEditable(node);node.focus();const range=document.createRange();range.selectNodeContents(node);const selection=getSelection();selection.removeAllRanges();selection.addRange(range);};
   document.getElementById('menu-edit-title')?.addEventListener('click',event=>{event.currentTarget.closest('details').open=false;focusTitle();});
   titleNodes.forEach(titleNode=>{
-    if(titleNode.contentEditable!=='plaintext-only')titleNode.contentEditable='true';
-    const saveTitle=async()=>{const value=titleNode.textContent.replace(/\s+/g,' ').trim(),saved=titleNode.dataset.titleSaved;titleNode.textContent=value||saved;if(!value||value===saved)return;const response=await fetch('/api/files/{{ f.id }}/title',{method:'PATCH',headers:{'content-type':'application/json'},body:JSON.stringify({title:value})}),data=await response.json().catch(()=>({}));if(!response.ok){titleNode.textContent=saved;document.getElementById('reprocess-msg').textContent=typeof data.detail==='string'?data.detail:tr('Save failed');return;}const title=data.title||value;document.title=`${title} — localplaud`;titleNodes.forEach(node=>{node.dataset.titleSaved=title;});document.querySelectorAll(`#recording-title-display, .recording-reading-title, .ws-crumb-title, .card[data-recording-id=${JSON.stringify('{{ f.id }}')}] .ct`).forEach(node=>{if(node!==document.activeElement)node.textContent=title;node.title=title;});};
+    if(touchTitle)titleNode.contentEditable='false';
+    else if(titleNode.contentEditable!=='plaintext-only')titleNode.contentEditable='true';
+    // Narrow screens keep the header to the title and one line of facts; the
+    // chevron opens the full title with the folder, tags and their editor.
+    if(touchTitle||matchMedia('(max-width: 820px)').matches){const head=titleNode.closest('.ws-head');const more=document.createElement('button');more.type='button';more.className='ws-title-more';more.setAttribute('aria-expanded','false');more.setAttribute('aria-label',{{ t('Show the full title, folder and tags') | tojson }});more.innerHTML={{ icon('chevron-down') | string | tojson }};titleNode.after(more);const toggleHead=()=>{if(titleNode.isContentEditable)return;const open=!head.classList.contains('ws-head-open');head.classList.toggle('ws-head-open',open);titleNode.classList.toggle('ws-title-open',open);more.setAttribute('aria-expanded',String(open));more.setAttribute('aria-label',open?{{ t('Show less of the header') | tojson }}:{{ t('Show the full title, folder and tags') | tojson }});};if(touchTitle){titleNode.addEventListener('click',toggleHead);titleNode.addEventListener('blur',()=>{titleNode.contentEditable='false';});}more.addEventListener('click',toggleHead);}
+    const saveTitle=async()=>{const value=titleNode.textContent.replace(/\s+/g,' ').trim(),saved=titleNode.dataset.titleSaved;titleNode.textContent=value||saved;if(!value||value===saved)return;const response=await fetch('/api/files/{{ f.id }}/title',{method:'PATCH',headers:{'content-type':'application/json'},body:JSON.stringify({title:value})}),data=await response.json().catch(()=>({}));if(!response.ok){titleNode.textContent=saved;document.getElementById('reprocess-msg').textContent=typeof data.detail==='string'?data.detail:tr('Save failed');return;}const title=data.title||value;document.title=`${title} — localplaud`;titleNodes.forEach(node=>{node.dataset.titleSaved=title;});document.querySelectorAll(`#recording-title-display, .ws-crumb-title, .card[data-recording-id=${JSON.stringify('{{ f.id }}')}] .ct`).forEach(node=>{if(node!==document.activeElement)node.textContent=title;node.title=title;});};
     titleNode.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();titleNode.blur();}else if(event.key==='Escape'){event.preventDefault();titleNode.textContent=titleNode.dataset.titleSaved;titleNode.blur();}});
     titleNode.addEventListener('paste',event=>{event.preventDefault();document.execCommand('insertText',false,(event.clipboardData?.getData('text/plain')||'').replace(/\s+/g,' '));});
     titleNode.addEventListener('blur',saveTitle);
@@ -910,7 +1006,12 @@
         node.dataset.state = status;
       }
       node.hidden = done;
+      // A status chip reads as a word, not a cut-off sentence: no trailing "…" (working chips pulse instead).
+      label = String(label || '').replace(/…$/, '');
       if (node.textContent !== label) node.textContent = label;
+      // Same tiers as the server's status_view.
+      const tier = ({ done: 'done', metadata_only: 'idle', error: 'failed', failed: 'failed', stalled: 'attention', processing: 'working', downloading: 'working', discovered: 'working' })[status] || (needsAttention ? 'attention' : 'working');
+      if (node.dataset.tier !== undefined && node.dataset.tier !== tier) node.dataset.tier = tier;
     };
     setBadge(badge);
     badgeSeparator.hidden = done;
@@ -1128,6 +1229,7 @@
           const replacement = focused?.id && updated.querySelector('#' + CSS.escape(focused.id));
           body.replaceWith(updated);
           body = updated;
+          if (updated.dataset.tier) retryPanel.dataset.tier = updated.dataset.tier;
           if (focused) (replacement || retryPanel.querySelector('h2')).focus({preventScroll:true});
         }
         const details = recordingShell.querySelector('#processing-details');
@@ -1249,7 +1351,8 @@
       }
       if(status&&pendingStates.includes(status)){
         if(progressEmpty&&!progressEmpty.hasAttribute('data-static-title'))document.getElementById('generation-progress-title').textContent=friendly(status);
-        if(stateLabel)stateLabel.textContent=friendly(status);
+        // A run judged stalled keeps saying so; the card below says the same.
+        if(stateLabel&&stateLabel.dataset.state!=='stalled')stateLabel.textContent=friendly(status);
         statusTimer=setTimeout(tick,2500);
         return;
       }
@@ -1281,7 +1384,8 @@
   // tabs
   const panels = document.querySelectorAll('.tabpanel');
   const askDock=document.getElementById('recording-panel-ask'),askDockLayout=document.querySelector('.recording-workspace-layout'),askDockButton=document.getElementById('open-ask-dock'),askDockMedia=window.matchMedia('(min-width:1200px)'),askDockStorageKey='localplaud:recording-ask-dock';
-  const storedAskDockOpen=()=>{try{return localStorage.getItem(askDockStorageKey)==='open';}catch(_error){return false;}};
+  // Without a transcript Ask cannot answer: the dock starts closed (its button still opens it and says why).
+  const storedAskDockOpen=()=>{if(!{{ 'true' if f.has_local_transcript else 'false' }})return false;try{return localStorage.getItem(askDockStorageKey)==='open';}catch(_error){return false;}};
   const setAskDock=(open,{remember=true,focus=false}={})=>{if(!askDock||!askDockMedia.matches)return false;askDockLayout.classList.toggle('ask-dock-open',open);askDock.hidden=!open;askDockButton.setAttribute('aria-expanded',String(open));if(remember){try{localStorage.setItem(askDockStorageKey,open?'open':'closed');}catch(_error){}}if(open&&focus)requestAnimationFrame(()=>document.getElementById('ask-q')?.focus());return open;};
   const workspacePathForTab=(raw,name)=>{const url=new URL(raw,location.origin);url.searchParams.set('tab',name);url.searchParams.delete('note');url.searchParams.delete('note_id');return `${url.pathname}${url.search}${url.hash}`;};
   const tabWorkspace=globalThis.crypto?.randomUUID?.()||Math.random().toString(36);
@@ -1293,8 +1397,9 @@
     history.pushState({...state,localplaudTabWorkspace:tabWorkspace},'',url);
   };
   const syncFilelistTab=name=>document.querySelectorAll('#recording-file-list [data-recording-id]').forEach(link=>{for(const attribute of ['href','hx-get']){const raw=link.getAttribute(attribute);if(raw)link.setAttribute(attribute,workspacePathForTab(raw,name));}});
+  const currentNoteButton=()=>{const visible=document.querySelector('#recording-panel-notes [data-note-panel]:not([hidden])');return (visible&&document.querySelector(`.tabs>button[data-note-target="${CSS.escape(visible.dataset.notePanel)}"]`))||document.querySelector('.tabs>button[data-note-target].on');};
   const activePanelName=()=>document.querySelector('.tabs>button.on')?.dataset.panel||'transcript';
-  const activatePanel=(requested,push=false)=>{if(requested==='ask'&&!askDock)requested='notes';const previous=activePanelName();if(requested==='ask'&&previous!=='ask')askDockLayout.dataset.previousPanel=previous;const dockRequest=requested==='ask'&&askDockMedia.matches,name=dockRequest?'transcript':requested,button=(name==='notes'&&document.querySelector('.tabs>button[data-note-target].on'))||document.querySelector(`.tabs>button[data-panel="${name}"]`);if(!button)return;recordingShell.dataset.activePanel=name;if(dockRequest)setAskDock(true);document.querySelectorAll('.tabs>button').forEach(item=>{const active=item===button;item.classList.toggle('on',active);item.setAttribute('aria-selected',String(active));item.tabIndex=active?0:-1;});panels.forEach(panel=>{if(panel===askDock&&askDockMedia.matches)panel.hidden=!askDockLayout.classList.contains('ask-dock-open');else panel.hidden=panel.dataset.panel!==name;});syncFilelistTab(name);if(push){const url=new URL(location.href);url.searchParams.set('tab',requested);if(requested!=='notes'){url.searchParams.delete('note');url.searchParams.delete('note_id');}pushWorkspaceUrl(url,{localplaudTab:requested});}if(name==='transcript')retryPanel?.dispatchEvent(new Event('localplaud:transcript-open'));};
+  const activatePanel=(requested,push=false)=>{if(requested==='ask'&&!askDock)requested='notes';const previous=activePanelName();if(requested==='ask'&&previous!=='ask')askDockLayout.dataset.previousPanel=previous;const dockRequest=requested==='ask'&&askDockMedia.matches,name=dockRequest?'transcript':requested,button=(name==='notes'&&currentNoteButton())||document.querySelector(`.tabs>button[data-panel="${name}"]`);if(!button)return;recordingShell.dataset.activePanel=name;if(dockRequest)setAskDock(true);document.querySelectorAll('.tabs>button').forEach(item=>{const active=item===button;item.classList.toggle('on',active);item.setAttribute('aria-selected',String(active));item.tabIndex=active?0:-1;});panels.forEach(panel=>{if(panel===askDock&&askDockMedia.matches)panel.hidden=!askDockLayout.classList.contains('ask-dock-open');else panel.hidden=panel.dataset.panel!==name;});syncFilelistTab(name);if(push){const url=new URL(location.href);url.searchParams.set('tab',requested);if(requested!=='notes'){url.searchParams.delete('note');url.searchParams.delete('note_id');}pushWorkspaceUrl(url,{localplaudTab:requested});}if(name==='transcript')retryPanel?.dispatchEvent(new Event('localplaud:transcript-open'));};
   document.querySelectorAll('.tabs>button').forEach(button=>button.onclick=()=>{if(!button.dataset.noteTarget)activatePanel(button.dataset.panel,true);});
   const mindmapPreview = recordingShell.querySelector('[data-mindmap-preview]');
   if (mindmapPreview) {
@@ -1307,12 +1412,12 @@
     }, {signal:cleanupController.signal});
   }
   askDockButton?.addEventListener('click',()=>{if(askDockMedia.matches){setAskDock(true,{focus:true});syncFilelistTab(activePanelName());}else activatePanel('ask',true);});
-  document.getElementById('close-ask-dock')?.addEventListener('click',()=>{if(!askDockMedia.matches){const back=askDockLayout.dataset.previousPanel||'notes';activatePanel(back,true);document.querySelector(`.tabs>button[data-panel="${back}"]`)?.focus();return;}setAskDock(false);const url=new URL(location.href);if(url.searchParams.get('tab')==='ask'){url.searchParams.delete('tab');history.replaceState({localplaudTab:'transcript'},'',url);}syncFilelistTab(document.querySelector('.tabs>button.on')?.dataset.panel||'transcript');askDockButton.focus();});
+  document.getElementById('close-ask-dock')?.addEventListener('click',()=>{if(!askDockMedia.matches){const back=askDockLayout.dataset.previousPanel||'notes';activatePanel(back,true);const shown=item=>item?.isConnected&&item.getClientRects().length&&getComputedStyle(item).visibility!=='hidden';[document.querySelector(`.tabs>button[data-panel="${back}"]`),window.localplaudAskOpener,document.querySelector(`[data-m-switch="${back==='transcript'?'transcript':'notes'}"]`)].find(shown)?.focus();return;}setAskDock(false);const url=new URL(location.href);if(url.searchParams.get('tab')==='ask'){url.searchParams.delete('tab');history.replaceState({localplaudTab:'transcript'},'',url);}syncFilelistTab(document.querySelector('.tabs>button.on')?.dataset.panel||'transcript');askDockButton.focus();});
   document.addEventListener('htmx:configRequest',event=>{if(event.detail.elt?.closest?.('#recording-file-list [data-recording-id]'))event.detail.path=workspacePathForTab(event.detail.path,activePanelName());},{signal:cleanupController.signal});
   document.querySelector('details:has([data-imported-transcript-loader])')?.addEventListener('toggle',event=>{if(event.currentTarget.open){const loader=event.currentTarget.querySelector('[data-imported-transcript-loader]');if(loader)window.htmx.trigger(loader,'load-imported');}});
   const defaultNoteTarget=document.querySelector('[data-note-target].on')?.dataset.noteTarget||document.querySelector('[data-note-target]')?.dataset.noteTarget||null;
   const noteTargetFromLocation=()=>{const params=new URLSearchParams(location.search),saved=params.get('note_id');return saved?`saved-${saved}`:params.get('note');};
-  const activateNoteTarget=(target,push=false)=>{const button=target?document.querySelector(`[data-note-target="${CSS.escape(target)}"]`):null;if(!button)return false;document.querySelectorAll('[data-note-target]').forEach(item=>item.classList.toggle('on',item===button));document.querySelectorAll('[data-note-panel]').forEach(panel=>panel.hidden=panel.dataset.notePanel!==target);if(push){activatePanel('notes');const url=new URL(location.href);url.searchParams.set('tab','notes');if(target.startsWith('saved-')){url.searchParams.set('note_id',target.slice(6));url.searchParams.delete('note');}else{url.searchParams.set('note',target);url.searchParams.delete('note_id');}pushWorkspaceUrl(url,{localplaudTab:'notes',localplaudNote:target});}return true;};
+  const activateNoteTarget=(target,push=false)=>{const button=target?document.querySelector(`[data-note-target="${CSS.escape(target)}"]`):null;if(!button)return false;document.querySelectorAll('[data-note-target]').forEach(item=>item.classList.toggle('on',item===button));document.querySelectorAll('[data-note-panel]').forEach(panel=>panel.hidden=panel.dataset.notePanel!==target);const notesPanel=document.getElementById('recording-panel-notes');if(notesPanel&&button.id)notesPanel.setAttribute('aria-labelledby',button.id);if(push){activatePanel('notes');const url=new URL(location.href);url.searchParams.set('tab','notes');if(target.startsWith('saved-')){url.searchParams.set('note_id',target.slice(6));url.searchParams.delete('note');}else{url.searchParams.set('note',target);url.searchParams.delete('note_id');}pushWorkspaceUrl(url,{localplaudTab:'notes',localplaudNote:target});}return true;};{const initialNote=currentNoteButton(),notesPanel=document.getElementById('recording-panel-notes');if(initialNote?.id&&notesPanel)notesPanel.setAttribute('aria-labelledby',initialNote.id);}
   document.querySelectorAll('[data-note-target]').forEach(button=>button.addEventListener('click',()=>activateNoteTarget(button.dataset.noteTarget,true)));
   const syncWorkspaceLocation=()=>{const params=new URLSearchParams(location.search),requested=params.get('tab')||'notes',panel=['transcript','notes','mindmap','ask'].includes(requested)?requested:'notes';activatePanel(panel);if(panel==='notes')activateNoteTarget(noteTargetFromLocation()||defaultNoteTarget);};
   if(askDockMedia.matches&&new URLSearchParams(location.search).get('tab')!=='ask')setAskDock(storedAskDockOpen(),{remember:false});

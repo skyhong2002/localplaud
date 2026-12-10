@@ -1,0 +1,12 @@
+{# Where the reader is and the next step: the selected note passage, the way
+   back to the note or Ask, back to the playing paragraph, a note the
+   transcript has outgrown, and what just happened. Part of the player, so it
+   never covers the text being read. Items are moved in by workspace.js. #}
+<div class="ws-focus" id="ws-focus" role="group" aria-label="{{ t('Where you are') }}" hidden>
+  <div class="ws-focus-item ws-focus-notice" data-focus-for="any" hidden>
+    <span class="ws-focus-notice-icon" aria-hidden="true">{{ icon('circle-check') }}</span>
+    <span class="ws-focus-notice-text"></span>
+    <button type="button" class="btn sec ws-focus-action" data-focus-notice-action hidden></button>
+    <button type="button" class="icon-btn ws-focus-close" data-focus-notice-close aria-label="{{ t('Dismiss') }}">{{ icon('x') }}</button>
+  </div>
+</div>

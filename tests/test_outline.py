@@ -190,6 +190,29 @@ def test_edit_stales_outline_but_keeps_its_history(isolated):
         assert payload["chapters"]
 
 
+def test_edit_without_an_outline_does_not_report_one_generating(isolated):
+    from localplaud.api.outline import outline_payload
+    from localplaud.vocabulary import _mark_derived_stale
+
+    with session_scope() as session:
+        _mark_derived_stale(session, "owned")
+    with session_scope() as session:
+        row = session.get(PlaudFile, "owned")
+        assert outline_payload(row)["status"] == "missing"
+        assert pipeline._pending_scope(row, isolated, datetime.now(UTC)) != "outline"
+
+
+def test_edit_without_an_outline_reads_pending_while_the_pipeline_runs(isolated):
+    from localplaud.api.outline import outline_payload
+    from localplaud.vocabulary import _mark_derived_stale
+
+    with session_scope() as session:
+        _mark_derived_stale(session, "owned")
+        session.get(PlaudFile, "owned").status = FileStatus.processing
+    with session_scope() as session:
+        assert outline_payload(session.get(PlaudFile, "owned"))["status"] == "pending"
+
+
 def test_failed_attempt_retries_same_method_without_touching_other_stages(isolated, monkeypatch):
     original = outline.time_slice_outline
     monkeypatch.setattr(

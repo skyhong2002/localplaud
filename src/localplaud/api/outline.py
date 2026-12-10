@@ -34,7 +34,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from ..config import get_settings
-from ..db.models import Outline, PlaudFile, StageName, StageStatus
+from ..db.models import FileStatus, Outline, PlaudFile, StageName, StageStatus
 from ..db.session import session_scope
 from ..db.tenancy import run_in_current_workspace, scoped_to_file
 from ..maintenance import tracked_thread
@@ -92,15 +92,18 @@ def outline_payload(row: PlaudFile) -> dict:
     elif run.status == StageStatus.skipped:
         status = "completed" if live is not None else "skipped"
     elif run.status == StageStatus.pending:
-        # Stale marking leaves the run pending; that is an out-of-date outline,
-        # not queued work, as long as a live outline exists.
-        status = (
-            "completed"
-            if live is not None
-            and (run.detail or {}).get("stale")
-            and not (run.detail or {}).get("outline_only")
-            else "pending"
-        )
+        # Stale marking leaves the run pending; that is an out-of-date (or
+        # still absent) outline, not queued work. Only an outline-only request
+        # or a pipeline run already under way (which builds the outline in
+        # turn) is picked up by the worker.
+        detail = run.detail or {}
+        if detail.get("stale") and not detail.get("outline_only"):
+            if live is not None:
+                status = "completed"
+            else:
+                status = "pending" if row.status == FileStatus.processing else "missing"
+        else:
+            status = "pending"
     else:
         status = "completed" if live is not None else "missing"
     provenance = None

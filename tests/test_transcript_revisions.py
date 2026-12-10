@@ -679,7 +679,9 @@ def test_segment_editor_lists_stable_speakers_and_restores_focus_contract(
     transcript = c.get("/file/r1/transcript-page?view=raw")
     assert transcript.status_code == 200
     assert 'aria-label="Edit segment text and speaker"' in transcript.text
-    assert '<select class="search-input" name="speaker" aria-label="Speaker">' in transcript.text
+    # The inline select changes only this paragraph; the label says so
+    # (renaming or merging speakers lives in the speaker sheet).
+    assert '<select class="search-input" name="speaker" aria-label="Speaker for this paragraph">' in transcript.text
     assert '<option value="__none__"' in transcript.text
     assert '<option value="SPEAKER_00" selected>Speaker 1</option>' in transcript.text
     assert '<option value="SPEAKER_01" >Facilitator</option>' in transcript.text
@@ -1643,6 +1645,10 @@ def test_edit_keeps_stale_notes_readable_and_marks_regeneration_pending(monkeypa
     page = c.get("/file/r1").text
     assert "STALE NOTE" in page
     assert "data-note-stale" in page
+    # One out-of-date strip, pinned with its next step, saying the current
+    # version is kept when notes are regenerated.
+    assert "data-stale-unpin" in page
+    assert "this one stays in version history" in page
     # Reading an explicitly stale artifact must not publish it as current evidence.
     assert "STALE NOTE" not in render_markdown("r1")
     assert "STALE MAP" not in render_markdown("r1")

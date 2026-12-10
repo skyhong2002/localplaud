@@ -540,6 +540,10 @@ def test_metadata_only_recording_guides_audio_import(monkeypatch, tmp_path):
     assert "Import the original audio from Plaud first — everything else is generated here afterwards." in r.text
     assert "configured providers" not in r.text.split("Audio not imported yet", 1)[1].split("</div>", 2)[0]
     assert "data-import-audio" in r.text
+    notes_tab = c.get("/file/r3?tab=notes").text
+    # The notes area leads with what is actually missing: the audio.
+    assert "Import the audio to make notes" in notes_tab
+    assert "No notes yet." not in notes_tab
     # Without local audio there is nothing to generate from yet.
     assert 'id="generate-backdrop"' not in r.text
 
@@ -621,7 +625,7 @@ def test_note_tabs_scan_outputs_and_mark_editable_copies(monkeypatch, tmp_path):
     # Generated-note provenance now carries version and creation time.
     assert _re.search(
         r" · v3</span>(?:<span[^>]*>.*?</span>)?<span>[A-Z][a-z]{2} \d{2}, \d{4} · \d{2}:\d{2}"
-        r"</span><span>Generated from",
+        r'</span><span class="ws-prov-lineage">Generated from',
         r.text,
     )
     # Lockstep invariant: the highlighted tab's target is exactly the one
@@ -823,7 +827,8 @@ def test_processing_recording_shows_friendly_progress(monkeypatch, tmp_path):
     state_label = re.search(r'<span\b[^>]*\bid="recording-state-label"[^>]*>([^<]*)</span>', r.text)
     assert state_label is not None
     assert 'aria-live="polite"' in state_label[0]
-    assert state_label[1] == "Generating…"
+    # The chip reads as a word; a pulsing dot (CSS) stands in for "…".
+    assert state_label[1] == "Generating"
     # The poller reuses the existing read-only status endpoint with cleanup.
     assert "/api/imports/plaud/files/r7/audio/status" in r_assets
     assert "if(statusTimer)clearTimeout(statusTimer)" in r_assets
@@ -1130,7 +1135,9 @@ def test_detail_page_renders(monkeypatch, tmp_path):
     assert 'id="generate-backdrop"' not in r.text  # transcript exists — no pre-generation dialog
     assert '<details class="speaker-pill">' in r_assets
     assert '<form class="speaker-editor" method="post" action="/file/r1/speakers">' in r_assets
-    assert '<h1 id="recording-title-display" class="title-editable" title="Weekly Sync" contenteditable="plaintext-only" role="textbox" aria-label="Recording title" spellcheck="false" data-title-saved="Weekly Sync">Weekly Sync</h1>' in r_assets
+    # An editable heading stays a heading: no textbox role or label replaces
+    # its name and level for assistive tech.
+    assert '<h1 id="recording-title-display" class="title-editable" title="Weekly Sync" contenteditable="plaintext-only" spellcheck="false" data-title-saved="Weekly Sync">Weekly Sync</h1>' in r_assets
     # The title is edited in place; there is no separate edit button or form.
     assert 'id="edit-recording-title"' not in r_assets and 'id="recording-title-form"' not in r_assets
     assert "Transcript polished." in r_assets and "View raw transcript" in r_assets
@@ -1160,8 +1167,9 @@ def test_detail_page_renders(monkeypatch, tmp_path):
     assert 'data-panel="notes" >' in searched.text
     notes_workspace = c.get("/file/r1?tab=notes")
     assert '/file/r1?return_to=%2F&amp;tab=notes' in notes_workspace.text
-    assert notes_workspace.text.index('class="ask"') < notes_workspace.text.index(
-        'id="ask-chips"'
+    # The question box is drawn below the suggestions, so it follows them in Tab order too.
+    assert notes_workspace.text.index('id="ask-chips"') < notes_workspace.text.index(
+        'id="ask-q"'
     )
     evidence = c.get("/api/files/r1/acceptance")
     assert evidence.status_code == 200
@@ -1296,9 +1304,12 @@ def test_safe_markdown_renderer_supports_notes_without_html_or_unsafe_links():
     assert 'href="https://example.com/path"' in rendered
     assert 'src="https://tracker.example' not in rendered and "tracking pixel" in rendered
     assert '<img src="/api/files/f/note-assets/0123456789abcdef.png"' in rendered
-    assert '<input class="task-list-item-checkbox" disabled="disabled" type="checkbox">' in rendered
     assert (
-        '<input class="task-list-item-checkbox" checked="checked" '
+        '<input aria-label="Open" class="task-list-item-checkbox" disabled="disabled" '
+        'type="checkbox">'
+    ) in rendered
+    assert (
+        '<input aria-label="Done" class="task-list-item-checkbox" checked="checked" '
         'disabled="disabled" type="checkbox">'
     ) in rendered
 
@@ -2036,8 +2047,9 @@ def test_recording_reading_and_share_entrypoints(monkeypatch, tmp_path):
     page = client.get("/file/r1")
     assert page.status_code == 200
     html = page.text
-    assert re.search(r'<h2 class="recording-reading-title[^"]*"[^>]*>Weekly Sync</h2>', html)
-    assert 'class="recording-reading-title title-editable" title="Weekly Sync" contenteditable="plaintext-only"' in html
+    # One editable title heading leads every view; notes no longer repeat it.
+    assert '<h1 id="recording-title-display" class="title-editable" title="Weekly Sync" contenteditable="plaintext-only"' in html
+    assert "recording-reading-title" not in html
     disclosure = re.search(r'<details[^>]+id="note-generation-settings"[^>]*>', html)
     assert disclosure and 'open' not in disclosure.group()
     assert 'id="menu-edit-title"' in html

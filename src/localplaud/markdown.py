@@ -17,6 +17,28 @@ def _render_image(renderer, tokens, idx, options, env) -> str:
     token.attrSet("alt", alt)
     return renderer.renderToken(tokens, idx, options, env)
 
+def _name_task_checkboxes(state) -> None:
+    """Give each task checkbox its item text as an accessible name.
+
+    The plugin emits a bare ``<input>`` beside the item text, which assistive
+    technology announces as an unlabelled checkbox.
+    """
+    for token in state.tokens:
+        children = token.children or []
+        if token.type != "inline" or not children or children[0].type != "html_inline":
+            continue
+        box = children[0]
+        if "task-list-item-checkbox" not in box.content:
+            continue
+        text = " ".join("".join(
+            child.content for child in children[1:] if child.type in {"text", "code_inline"}
+        ).split())
+        if text:
+            box.content = box.content.replace(
+                "<input ", f'<input aria-label="{escapeHtml(text)}" ', 1
+            )
+
+
 _MARKDOWN = (
     MarkdownIt("commonmark", {"html": False, "linkify": False})
     .enable("table")
@@ -24,6 +46,7 @@ _MARKDOWN = (
     .use(tasklists_plugin)
 )
 _MARKDOWN.add_render_rule("image", _render_image)
+_MARKDOWN.core.ruler.push("name_task_checkboxes", _name_task_checkboxes)
 
 
 def render_markdown(value: str | None) -> Markup:

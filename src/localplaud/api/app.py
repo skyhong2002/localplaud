@@ -552,7 +552,99 @@ def _mmss(seconds) -> str:
     return f"{s // 60}:{s % 60:02d}"
 
 
+# Plain-language causes for common stage failures. The raw error stays in the
+# technical details; this only names what the reader can act on.
+_FAILURE_REASONS = (
+    (re.compile(r"out of memory|\bOOM\b|cannot allocate|CUDA error: out", re.I),
+     "The speech model ran out of memory on this machine. Choose a smaller model in Settings → Speech, or try the same one again."),
+    (re.compile(r"model[^.]*(not found|could not be found|missing|not installed)|no such model", re.I),
+     "The selected model is not installed. Install it or choose another model in Settings → Speech."),
+    (re.compile(r"ffmpeg|could not decode|invalid data found|corrupt", re.I),
+     "The audio file could not be read. Check the original recording, then try again."),
+    (re.compile(r"timed? ?out|connection (refused|reset|error)|unreachable|name resolution", re.I),
+     "The processing service could not be reached. Check that it is running, then try again."),
+)
+
+
+def _failure_reason(*errors) -> str:
+    text = " ".join(str(error) for error in errors if error)
+    for pattern, reason in _FAILURE_REASONS:
+        if pattern.search(text):
+            return reason
+    return ""
+
+
+_STATUS_TIER = {
+    # Metadata only is neither finished nor in trouble: a neutral chip.
+    "done": "done", "metadata_only": "idle",
+    "error": "failed", "failed": "failed",
+    "processing": "working", "downloading": "working", "discovered": "working",
+}
+
+
+def _retry_tier(status, problem=None, waiting=False) -> str:
+    """One status vocabulary for the speech-recognition card and the header."""
+    if status == "completed":
+        return "done"
+    if status in {"interrupted", "unverified"} or waiting:
+        return "attention"
+    if status in {"running", "queued"} and not problem:
+        return "working"
+    return "failed"
+
+
+_NOTES_WARN_MINUTES = 30
+
+
+def _transcribe_warn_minutes(duration_ms: int | None) -> int:
+    return max(60, round((duration_ms or 0) / 60000 * 1.5))
+
+
+def _stalled_stage(
+    status: str, duration_ms: int | None, transcribe_started_ms: int | None,
+    notes_started_ms: int | None, now_ms: int | None = None,
+) -> str | None:
+    """One judgement of "running far past its usual time" for every surface.
+
+    The header badge, the progress card and the recording list all use it,
+    so a recording never reads "processing" in one place and "may have
+    stopped" in another.
+    """
+    if status != "processing":
+        return None
+    now_ms = _epoch_ms(datetime.now(UTC)) if now_ms is None else now_ms
+    if transcribe_started_ms and now_ms - transcribe_started_ms >= _transcribe_warn_minutes(duration_ms) * 60000:
+        return "transcribe"
+    if notes_started_ms and now_ms - notes_started_ms >= _NOTES_WARN_MINUTES * 60000:
+        return "notes"
+    return None
+
+
+def _status_view(f, retry=None) -> dict:
+    """Where a recording stands, judged once for the header badge, the status
+    card and the banner: a tier (working, attention, failed, done), the words
+    to show, and the state name the page's polling script keeps updated."""
+    get = retry.get if isinstance(retry, dict) else (lambda _key, default=None: default)
+    file_status = get("file_status") or f.get("status")
+    stalled = f.get("stalled_stage")
+    if stalled:
+        title = "Transcription may have stopped" if stalled == "transcribe" else "Note generation may have stopped"
+        return {"tier": "attention", "state": "stalled", "label": "May have stopped", "title": title}
+    if get("failed") and get("status") != "interrupted" and file_status == "error":
+        return {"tier": "failed", "state": "error", "label": "Transcription failed", "title": "Transcription failed"}
+    if file_status == "processing":
+        label = get("file_status_label") or ("Transcribing…" if f.get("transcribe_started_ms") else "Generating…")
+        return {"tier": "working", "state": "processing", "label": label, "title": label}
+    label = get("file_status_label") or file_status
+    tier = _STATUS_TIER.get(file_status)
+    if tier is None:
+        tier = "attention" if get("file_needs_attention", file_status in {"partial", "degraded"}) else "working"
+    return {"tier": tier, "state": file_status, "label": label, "title": label}
+
+
 templates.env.filters["dt"] = _fmt_dt
+templates.env.globals["failure_reason"] = _failure_reason
+templates.env.globals["status_view"] = _status_view
 templates.env.filters["dur"] = _fmt_dur
 templates.env.filters["mmss"] = _mmss
 templates.env.filters["markdown"] = _render_markdown
@@ -671,11 +763,29 @@ def _file_summaries(session, rows: list[PlaudFile]) -> list[dict]:
         folder.id: {"id": folder.id, "name": folder.name, "color": folder.color}
         for folder in session.scalars(select(Folder).where(Folder.id.in_(folder_ids)))
     }
+    running_started: dict[str, dict[StageName, int | None]] = {}
+    processing_ids = [row.id for row in rows if row.status == FileStatus.processing]
+    if processing_ids:
+        for file_id, stage, started_at in session.execute(
+            select(StageRun.file_id, StageRun.stage, StageRun.started_at).where(
+                StageRun.file_id.in_(processing_ids),
+                StageRun.status == StageStatus.running,
+                StageRun.stage.in_((StageName.transcribe, StageName.summarize)),
+            )
+        ):
+            running_started.setdefault(file_id, {})[stage] = _epoch_ms(started_at)
     settings = get_settings()
     independent = settings.pipeline.artifact_mode == "independent"
     result = []
     for row in rows:
         sources = transcript_flags[row.id]
+        started = running_started.get(row.id, {})
+        stalled = _stalled_stage(
+            row.status.value,
+            row.duration_ms,
+            started.get(StageName.transcribe),
+            started.get(StageName.summarize),
+        )
         local_speakers = sources.get("local")
         imported_speakers = next(
             (sources[source] for source in ("plaud", "cloud") if source in sources), None
@@ -689,12 +799,14 @@ def _file_summaries(session, rows: list[PlaudFile]) -> list[dict]:
                 "cloud_filename": row.filename,
                 "local_title": row.local_title,
                 "status": row.status.value,
+                "stalled_stage": stalled,
+                "status_label": "May have stopped" if stalled else None,
                 "duration_ms": row.duration_ms,
                 "start_time_ms": row.start_time_ms,
                 "scene": row.scene,
                 "scene_label": _scene_label(row.scene),
                 "is_trash": row.is_trash,
-                "needs_attention": row.status.value in _ATTENTION_STATES,
+                "needs_attention": bool(stalled) or row.status.value in _ATTENTION_STATES,
                 "retry": {
                     "count": row.pipeline_retry_count or 0,
                     "maximum": settings.pipeline.retry_max_attempts,
@@ -3062,6 +3174,72 @@ def recording_transcript_page(
     )
 
 
+@app.get("/api/files/{file_id}/transcript-matches")
+def recording_transcript_matches(
+    file_id: str,
+    text: str,
+    source: str = "canonical",
+    view: str = "corrected",
+    revision: int | None = None,
+    limit: int = 3,
+):
+    """Transcript paragraphs that read most like a passage of a note.
+
+    Lexical candidates for the reader to verify by listening, computed from the
+    transcript version the workspace shows. Read-only; never calls a model.
+    """
+    from ..source_match import match_segments
+
+    text = text.strip()[:2000]
+    if not text:
+        return JSONResponse({"detail": "Text is required"}, status_code=422)
+    if source not in {"canonical", "local"} or view not in {"corrected", "raw"}:
+        return JSONResponse({"detail": "Unknown transcript view"}, status_code=422)
+    settings = get_settings()
+    with session_scope() as session:
+        row = session.get(PlaudFile, file_id)
+        if row is None:
+            return JSONResponse({"detail": "Not found"}, status_code=404)
+        canonical_raw = _canonical_raw_row(row, settings)
+        raw_row = row.local_transcript if source == "local" else canonical_raw
+        if raw_row is None:
+            return {"matches": [], "revision": None, "view": view}
+        corrected = _canonical_revision(row, raw_row)
+        selected = None
+        if view == "corrected" and corrected is not None:
+            selected = corrected
+            if revision is not None:
+                selected = next(
+                    (
+                        item
+                        for item in row.transcript_revisions
+                        if item.source == raw_row.source and item.revision == revision
+                    ),
+                    None,
+                )
+                if selected is None:
+                    return JSONResponse(
+                        {"detail": "Transcript revision not found"}, status_code=404
+                    )
+        segments = list((selected.segments if selected is not None else raw_row.segments) or [])
+        labels = speaker_labels(session, file_id)
+        explicit = display_names(session, file_id)
+        translate = translator(get_workspace_preferences(session)["locale"])
+        matches = match_segments(text, segments, limit=min(max(1, limit), 5))
+        for match in matches:
+            key = match.pop("speaker")
+            label = labels.get(key) if key else None
+            if label and key not in explicit:
+                label = translate("Speaker {number}").format(number=label.removeprefix("Speaker "))
+            match["speaker"] = label
+            match["speaker_key"] = key
+    return {
+        "matches": matches,
+        "revision": selected.revision if selected is not None else None,
+        "view": "corrected" if selected is not None else "raw",
+    }
+
+
 def _lineage_label(input_transcript_revision: int | None) -> str:
     if input_transcript_revision == 0:
         return "raw ASR"
@@ -3072,6 +3250,13 @@ def _lineage_label(input_transcript_revision: int | None) -> str:
 
 def _fmt_history_time(value: datetime | None) -> str | None:
     return value.strftime("%b %d, %Y · %H:%M") if value else None
+
+
+def _epoch_ms(value: datetime | None) -> int | None:
+    """Stored timestamps are UTC; SQLite hands them back without a zone."""
+    if value is None:
+        return None
+    return int((value if value.tzinfo else value.replace(tzinfo=UTC)).timestamp() * 1000)
 
 
 _NOTE_HISTORY_PREVIEW_LIMIT = 20
@@ -3223,6 +3408,7 @@ def _notes_stage_state(stage_runs) -> dict:
         "error": sanitize_error(run.error, max_length=500) if run.error else None,
         "provider": run.provider,
         "model": run.model,
+        "started_ms": _epoch_ms(run.started_at) if run.status == StageStatus.running else None,
     }
 
 
@@ -3373,6 +3559,11 @@ def _transcription_retry_state(
         else:
             file_status_label = "Waiting for processing" if waiting else "Processing paused"
         needs_attention = not waiting and not unverified_lease
+    elif status == "interrupted" and file_status == "processing" and not leased:
+        # The transcription card reports the stopped attempt and offers its
+        # retry; the header must not keep saying "Generating…" beside it.
+        file_status = "partial" if raw is not None else "downloaded"
+        file_status_label, needs_attention = "Transcription interrupted", True
     return {
         "status": status,
         "file_status": file_status,
@@ -3428,6 +3619,7 @@ def _transcription_retry_state(
         "unverified_lease": unverified_lease,
         "retry_scheduled": bool(recording.pipeline_next_retry_at),
         "speech_failed": speech_failed,
+        "tier": _retry_tier(status, problem, waiting),
     }
 
 
@@ -3653,6 +3845,7 @@ def file_detail(
                     or s.template.replace("-", " ").title(),
                     "template_version": s.template_version,
                     "created_at": _fmt_history_time(s.created_at),
+                    "created_ms": _epoch_ms(s.created_at),
                     "source": s.source,
                     "provider": s.llm_provider,
                     "model": s.model,
@@ -3795,10 +3988,35 @@ def file_detail(
                 and (corrected is None or show_corrected)
             ),
             "summaries": summaries,
+            # Opening a recording shows its fullest local note: the complete
+            # minutes rather than the shortest digest (others are one tap away).
+            "default_note_id": max(
+                (
+                    item
+                    for item in summaries
+                    if item["template"] != "mind_map" and item["source"] == "local"
+                ),
+                key=lambda item: len(item["content_md"] or ""),
+                default={},
+            ).get("id"),
             "mind_map_out_of_date": mind_map_out_of_date,
             "mind_map_rebuild_available": mind_map_rebuild_available,
             "mind_map_rebuild_in_progress": mind_map_rebuild_in_progress,
             "mind_map_rebuild_error": mind_map_rebuild_error,
+            # The out-of-date map stays readable, labelled as such; it is still
+            # never exported or reused as current.
+            "stale_mind_map": next(
+                (
+                    {
+                        "content_md": s.content_md,
+                        "created_ms": _epoch_ms(s.created_at),
+                        "lineage_label": _lineage_label(s.input_transcript_revision),
+                    }
+                    for s in r.summaries
+                    if mind_map_out_of_date and s.source == "local" and s.template == "mind_map"
+                ),
+                None,
+            ),
             "error": r.error,
             "retry": {
                 "count": r.pipeline_retry_count or 0,
@@ -3855,6 +4073,24 @@ def file_detail(
         }
         f["diarization"] = _diarization_state(r.stage_runs, transcript, f["speakers"])
         f["notes_state"] = _notes_stage_state(r.stage_runs)
+        # A worker holds this recording now (not merely "processing" in the DB).
+        f["processing_active"] = _recording_edit_blocked(r)
+        transcribe_run = next((run for run in r.stage_runs if run.stage == StageName.transcribe), None)
+        f["transcribe_started_ms"] = (
+            _epoch_ms(transcribe_run.started_at)
+            if transcribe_run is not None and transcribe_run.status == StageStatus.running
+            else None
+        )
+        # One judgement of "running far past its usual time" feeds both the
+        # header badge and the progress card, so they never disagree.
+        f["transcribe_warn_minutes"] = _transcribe_warn_minutes(r.duration_ms)
+        f["notes_warn_minutes"] = _NOTES_WARN_MINUTES
+        f["stalled_stage"] = _stalled_stage(
+            r.status.value,
+            r.duration_ms,
+            f["transcribe_started_ms"],
+            f["notes_state"].get("started_ms"),
+        )
         profile_rows = list(
             session.scalars(
                 select(ExecutionProfile).order_by(
@@ -3994,15 +4230,14 @@ def file_detail(
         files = _file_summaries(session, file_rows)
         active_file = next(item for item in files if item["id"] == file_id)
         active_file["pinned"] = active_pinned
-        if active_file["status"] == "processing":
-            active_file["status_label"] = "Generating…"
+        # The open recording's row says what its header says.
         retry = f["transcription_retry"]
-        if retry:
-            active_file.update(
-                status=retry["file_status"],
-                status_label=retry["file_status_label"],
-                needs_attention=retry["file_needs_attention"],
-            )
+        view = _status_view(f, retry)
+        active_file.update(status=view["state"], status_label=view["label"])
+        if f["stalled_stage"]:
+            active_file["needs_attention"] = True
+        elif retry:
+            active_file["needs_attention"] = retry["file_needs_attention"]
         previous_return_to = (
             _library_return_url_for_page(return_to, filelist_page - 1)
             if filelist_page > 1
@@ -4630,6 +4865,22 @@ def ask(
             retrieval_scope=fallback_scope,
         )
     return _library_ask_response(request, thread, ui)
+
+
+@app.get("/file/{file_id}/ask/threads/{thread_id}", response_class=HTMLResponse)
+def file_ask_thread_fragment(request: Request, file_id: str, thread_id: str):
+    """One saved single-recording conversation as the Ask panel fragment, so the
+    workspace can open it in place without reloading the note being read."""
+    with session_scope() as session:
+        thread = session.get(AskThread, thread_id)
+        if thread is None or thread.file_id != file_id:
+            return HTMLResponse("Not found", status_code=404)
+        data = thread_to_dict(thread)
+    return templates.TemplateResponse(
+        request=request,
+        name="_ask_thread.html",
+        context=_ask_fragment_context(request, data, file_id, "file-answer"),
+    )
 
 
 @app.post("/file/{file_id}/ask", response_class=HTMLResponse)

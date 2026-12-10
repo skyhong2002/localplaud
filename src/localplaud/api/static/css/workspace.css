@@ -367,7 +367,6 @@
 
 /* sky-mini production reading-first workspace refinements (merged from integration/plaud-ui). */
 /* Reading takes priority; generation controls remain available on demand. */
-.recording-reading-title { font-size:30px;line-height:1.35;letter-spacing:-.025em;margin:20px 0;overflow-wrap:anywhere; }
 .note-generation-settings { margin:0 0 14px; }
 .note-generation-settings>summary { cursor:pointer;color:var(--muted);font-size:13px;padding:8px 0; }
 .note-generation-settings .notes-toolbar { margin-top:8px; }
@@ -391,7 +390,6 @@
   .recording-menu { position:fixed;top:auto;right:12px;left:auto;width:min(300px,calc(100vw - 24px));max-height:65dvh;overflow:auto; }
   .recording-menu button { min-height:46px;font-size:14px; }
   .recording-pane .pane-inner { padding:12px 20px 150px; }
-  .recording-reading-title { font-size:30px;margin:18px 0; }
   .note-panel .md { font-size:16px;line-height:1.85; }
   .note-panel .md h1 { font-size:24px; }
   .note-panel .md h2 { font-size:21px; }

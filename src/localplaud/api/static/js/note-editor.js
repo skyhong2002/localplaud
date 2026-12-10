@@ -142,6 +142,17 @@
   /* ---------- In-place editor ---------- */
 
   const editors = new Map();
+  const readHelp = () => {
+    let help = document.getElementById('note-read-help');
+    if (!help) {
+      help = document.createElement('span');
+      help.id = 'note-read-help';
+      help.className = 'visually-hidden';
+      help.textContent = tr('Up and Down move between passages; Enter finds the current one in the transcript; Edit changes the note.');
+      document.body.append(help);
+    }
+    return help;
+  };
   const panelOf = body => body.closest('.note-panel');
 
   // A generated note is never changed in place: its first edit creates (once)
@@ -216,8 +227,7 @@
       // Read the live DOM, including keystrokes entered while the request was
       // in flight. Never replace it with the older submitted/saved snapshot.
       const draft = contentOf(serialize());
-      body.contentEditable = 'false';
-      body.setAttribute('aria-readonly', 'true');
+      editors.get(body)?.setMode?.(false);
       closeFind();
       setStatus(tr(existing ? 'This note already has an edited copy. Your draft is still here.' : 'This note changed elsewhere. Your draft is still here.'), 'error');
 
@@ -401,15 +411,12 @@
       schedule();
     };
 
-    body.contentEditable = 'true';
-    body.setAttribute('role', 'textbox');
-    body.setAttribute('aria-multiline', 'true');
     body.spellcheck = true;
     on(body, 'focus', () => { try { document.execCommand('defaultParagraphSeparator', false, 'p'); } catch (_error) { /* unsupported */ } });
     on(body, 'input', changed);
     on(body, 'blur', () => save());
     on(body, 'keydown', event => {
-      if (event.key === 'Escape') { event.preventDefault(); body.blur(); }
+      if (event.key === 'Escape' && body.isContentEditable) { event.preventDefault(); editors.get(body)?.setMode?.(false); }
       else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') { event.preventDefault(); save(); }
     });
     // Pasted rich text would bring foreign markup and styles; keep plain text.
@@ -454,6 +461,52 @@
       // A version conflict or an existing edited copy stops saving for good.
       get blocked() { return conflict; },
     };
+    // Notes read first on every device: a click or tap must not drop a caret
+    // or raise a keyboard. Editing is a mode entered with Edit (or a
+    // double-click) and left with Done or Escape.
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'btn sec note-edit-toggle';
+    const setMode = editing => {
+      editing = editing && !conflict;
+      const wasEditing = body.isContentEditable;
+      body.contentEditable = editing ? 'true' : 'false';
+      if (editing) {
+        body.setAttribute('role', 'textbox');
+        body.setAttribute('aria-multiline', 'true');
+        body.removeAttribute('tabindex');
+        body.removeAttribute('aria-describedby');
+      } else {
+        // Read mode: a named article the keyboard can enter and step through.
+        body.setAttribute('role', 'article');
+        body.removeAttribute('aria-multiline');
+        body.tabIndex = 0;
+        body.setAttribute('aria-describedby', readHelp().id);
+      }
+      if (conflict) body.setAttribute('aria-readonly', 'true');
+      else body.removeAttribute('aria-readonly');
+      toggle.textContent = tr(editing ? 'Done' : 'Edit');
+      toggle.setAttribute('aria-pressed', String(editing));
+      toggle.disabled = conflict;
+      panel.classList.toggle('note-editing', editing);
+      if (editing) {
+        // Keep a caret or selection already inside the note (double-click).
+        const selection = window.getSelection();
+        const inside = selection?.rangeCount && body.contains(selection.anchorNode);
+        body.focus({ preventScroll: Boolean(inside) });
+      } else if (wasEditing) {
+        if (body.contains(document.activeElement) || document.activeElement === document.body) body.focus({ preventScroll: true });
+        if (!conflict) save();
+      }
+    };
+    on(toggle, 'click', () => setMode(!body.isContentEditable));
+    on(body, 'dblclick', event => {
+      if (body.isContentEditable || conflict || event.target.closest('a[href], button, input')) return;
+      setMode(true);
+    });
+    panel.querySelector('[data-note-find]')?.before(toggle);
+    setMode(false);
+    editor.setMode = setMode;
     editors.set(body, editor);
     return editor;
   };

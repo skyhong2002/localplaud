@@ -19,33 +19,33 @@
     {% else %}
     <div class="panel" style="border-color:var(--border2);padding:13px 14px">
       <div class="md">{{ message.content | markdown }}</div>
+      {% if message.sources %}
+      <div style="margin-top:12px;border-top:1px solid var(--border);padding-top:9px">
+        <div class="sub" style="font-size:11px;font-weight:700;margin-bottom:5px">{{ t('Sources') }}</div>
+        {% for source in message.sources[:6] %}
+          {% if source.target in ('generated_note', 'saved_note') %}
+          <a class="seg" data-cite="{{ loop.index }}" href="{{ source.url }}" style="padding:5px 8px">
+            <div class="ts"><span class="nav-icon" style="--nav-icon:url('/static/lucide/sticky-note.svg');width:13px;height:13px"></span></div>
+            <div class="txt"><strong>{{ source.artifact_title or source.filename }}</strong> <span class="sub">· {{ source.label or t('Note') }} · {{ source.text | truncate(110) }}</span></div>
+          </a>
+          {% elif file_id %}
+          <button type="button" class="seg ask-cite" data-cite="{{ loop.index }}" data-seek="{{ source.start or 0 }}" style="width:100%;text-align:left;background:none;border:0;padding:5px 8px">
+            <div class="ts"><span class="ask-cite-num" aria-hidden="true">{{ loop.index }}</span><svg class="i ask-cite-play" aria-hidden="true"><use href="#i-play"></use></svg><span class="visually-hidden">{{ t('Source') }} {{ loop.index }} · {{ t('Play from') }} </span><span class="ask-cite-time">{{ source.start | mmss }}</span></div><div class="txt">{% if source.speaker %}<strong>{{ source.speaker }}</strong> {% endif %}{{ source.text | truncate(140) }}</div>
+          </button>
+          {% else %}
+          <a class="seg" data-cite="{{ loop.index }}" href="{{ source.url or ('/file/' ~ source.file_id) }}" style="padding:5px 8px">
+            <div class="ts">{{ source.start | mmss }}</div><div class="txt"><strong>{{ source.filename }}</strong> <span class="sub">· {{ source.text | truncate(110) }}</span></div>
+          </a>
+          {% endif %}
+        {% endfor %}
+      </div>
+      {% endif %}
       {% if message.provider or message.model or message.estimated_cost_usd %}
       <details class="sub" style="font-size:11px;margin-top:8px"><summary style="cursor:pointer;width:max-content">{{ t('Response details') }}</summary><div style="margin-top:4px">
         {{ message.provider or t('unknown provider') }}{% if message.model %} · {{ message.model }}{% endif %}
         {% if message.fallback %} · {{ t('fallback') }} {{ message.fallback.index }}{% endif %}
         {% if message.estimated_cost_usd %} · {{ t('estimated') }} ${{ '%.4f' | format(message.estimated_cost_usd) }}{% endif %}
       </div></details>
-      {% endif %}
-      {% if message.sources %}
-      <div style="margin-top:12px;border-top:1px solid var(--border);padding-top:9px">
-        <div class="sub" style="font-size:11px;font-weight:700;margin-bottom:5px">{{ t('Sources') }}</div>
-        {% for source in message.sources[:6] %}
-          {% if source.target in ('generated_note', 'saved_note') %}
-          <a class="seg" href="{{ source.url }}" style="padding:5px 8px">
-            <div class="ts"><span class="nav-icon" style="--nav-icon:url('/static/lucide/sticky-note.svg');width:13px;height:13px"></span></div>
-            <div class="txt"><strong>{{ source.artifact_title or source.filename }}</strong> <span class="sub">· {{ source.label or t('Note') }} · {{ source.text | truncate(110) }}</span></div>
-          </a>
-          {% elif file_id %}
-          <button type="button" class="seg" data-seek="{{ source.start or 0 }}" style="width:100%;text-align:left;background:none;border:0;padding:5px 8px">
-            <div class="ts">{{ source.start | mmss }}</div><div class="txt">{% if source.speaker %}<strong>{{ source.speaker }}</strong> {% endif %}{{ source.text | truncate(140) }}</div>
-          </button>
-          {% else %}
-          <a class="seg" href="{{ source.url or ('/file/' ~ source.file_id) }}" style="padding:5px 8px">
-            <div class="ts">{{ source.start | mmss }}</div><div class="txt"><strong>{{ source.filename }}</strong> <span class="sub">· {{ source.text | truncate(110) }}</span></div>
-          </a>
-          {% endif %}
-        {% endfor %}
-      </div>
       {% endif %}
       {% if message.id %}<div style="display:flex;align-items:center;gap:8px;margin-top:9px">
         <button class="btn sec" type="button" style="padding:6px 9px;font-size:12px" onclick="saveAskNote({{ message.id }},this)">{{ t('Save as note') }}</button>
@@ -58,10 +58,42 @@
   {% if thread.thread_id %}
   <form class="ask" data-ask-request data-ask-status="{{ 'file-ask-status' if file_id else 'library-ask-status' }}" hx-post="{% if file_id %}/file/{{ file_id }}/ask{% else %}/ask{% endif %}" hx-target="#{{ target }}" hx-sync="#{{ target }}:drop" hx-swap="innerHTML" style="margin:2px 0 0">
     <input type="hidden" name="thread_id" value="{{ thread.thread_id }}">
-    <input data-ask-question name="q" placeholder="{{ t('Ask a follow-up…') }}" autocomplete="off" required>
+    <input data-ask-question name="q" aria-label="{{ t('Ask a follow-up…') }}" placeholder="{{ t('Ask a follow-up…') }}" autocomplete="off" required>
     <button class="btn" type="submit">{{ t('Follow up') }}</button>
   </form>
   {% endif %}
+  <script>
+  // Inline [n] markers become links to source n of the same answer.
+  (()=>{const tr=window.localplaudT||(message=>message);
+  document.currentScript.closest('.ask-thread').querySelectorAll(':scope > .panel').forEach(panel=>{
+    const md=panel.querySelector('.md');if(!md)return;
+    const walker=document.createTreeWalker(md,NodeFilter.SHOW_TEXT),nodes=[];
+    while(walker.nextNode()){const node=walker.currentNode;if(/\[\d+(?:\s*[,，、]\s*\d+)*\]/.test(node.nodeValue)&&!node.parentElement.closest('a,code,pre'))nodes.push(node);}
+    nodes.forEach(node=>{
+      const fragment=document.createDocumentFragment();
+      const parts=node.nodeValue.split(/(\[\d+(?:\s*[,，、]\s*\d+)*\])/);
+      parts.forEach((part,partIndex)=>{
+        const numbers=/^\[[\d\s,，、]+\]$/.test(part)?part.match(/\d+/g):null;
+        const sources=numbers&&numbers.map(n=>panel.querySelector(`[data-cite="${n}"]`));
+        if(!sources||sources.some(source=>!source)){if(part)fragment.append(part);return;}
+        // The markers and the punctuation right after them wrap as one, so a
+        // full stop never starts a line on its own.
+        const group=document.createElement('span');group.className='ask-cite-group';
+        sources.forEach((source,index)=>{
+          const ref=document.createElement(source.tagName==='A'?'a':'button');
+          if(ref.tagName==='A')ref.href=source.getAttribute('href');else{ref.type='button';ref.dataset.seek=source.dataset.seek;}
+          ref.className='ask-cite-ref';ref.dataset.citeRef=numbers[index];ref.textContent=numbers[index];
+          const stampText=(source.querySelector('.ask-cite-time')||source.querySelector('.ts'))?.textContent.trim();ref.setAttribute('aria-label',`${tr('Source')} ${numbers[index]}${stampText?(source.querySelector('.ask-cite-time')?` · ${tr('Play from')} ${stampText}`:` · ${stampText}`):''}`);
+          group.append(ref);
+        });
+        const trailing=(parts[partIndex+1]||'').match(/^[。．.，,、；;：:！!？?」』）)]+/);
+        if(trailing){group.append(trailing[0]);parts[partIndex+1]=parts[partIndex+1].slice(trailing[0].length);}
+        fragment.append(group);
+      });
+      node.replaceWith(fragment);
+    });
+  });})();
+  </script>
 </div>
 <script>
 window.saveAskNote=async function(messageId,button){

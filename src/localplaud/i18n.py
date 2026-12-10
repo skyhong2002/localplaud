@@ -1272,7 +1272,7 @@ _ZH_HANT_TW = {
     "remaining": "剩餘",
     "ceiling": "上限",
     "ceiling exceeded; choose another profile before resuming": "已超過成本上限；請先改用其他執行設定檔再繼續",
-    "legacy / unknown transcript": "舊版／未知逐字稿",
+    "legacy / unknown transcript": "較早的逐字稿",
     "Corrected": "已修正",
     "preview": "預覽",
     "MP3, MP4, M4A, WAV, OGG, Opus, WebM, FLAC or AAC · up to 2 GB": "MP3、MP4、M4A、WAV、OGG、Opus、WebM、FLAC 或 AAC · 最大 2 GB",
