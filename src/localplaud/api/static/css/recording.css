@@ -1401,8 +1401,8 @@ body:has(.recording-shell .seg.editing) .ws-follow-pill { display: none !importa
 .recording-shell .ws-mm-stale.empty > :is(.empty-sub, .generate-cta, #mindmap-rebuild-result) { grid-column: 2; margin: 0; max-width: 60ch; }
 .recording-shell .ws-mm-stale.empty > .generate-cta { margin-top: 6px; }
 .ws-prov-stale { color: var(--c-warning-text, #8a5300); font-weight: 600; }
-.recording-shell .ws-mm-stale.empty:not(:has(> .empty-icon)) { grid-template-columns: 1fr; }
-.recording-shell .ws-mm-stale.empty:not(:has(> .empty-icon)) > * { grid-column: 1; }
+.recording-shell .ws-mm-stale.ws-mm-stale-plain.empty { grid-template-columns: 1fr; }
+.recording-shell .ws-mm-stale.ws-mm-stale-plain.empty > * { grid-column: 1; }
 
 /* Touch screens keep no hover look after a tap: a tapped paragraph must not
    read as a second selected one. */

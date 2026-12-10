@@ -828,7 +828,7 @@
         const mapPanel = document.getElementById('recording-panel-mindmap');
         if (mapPanel && $('#mindmap-viewport', mapPanel) && !$('.ws-mm-stale', mapPanel)) {
           const notice = document.createElement('div');
-          notice.className = 'empty generate-empty ws-mm-stale';
+          notice.className = 'empty generate-empty ws-mm-stale ws-mm-stale-plain';
           const title = document.createElement('strong');
           title.className = 'empty-title';
           title.textContent = tr('Mind map is out of date.');
