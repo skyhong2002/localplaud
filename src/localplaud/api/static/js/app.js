@@ -43,7 +43,14 @@
       toast.append(button);
     }
     region.append(toast);
-    if (timeout > 0) setTimeout(dismiss, timeout);
+    // Stays while the pointer or keyboard focus is on it (its action stays reachable).
+    let timer = 0;
+    const arm = () => { clearTimeout(timer); if (timeout > 0) timer = setTimeout(dismiss, timeout); };
+    toast.addEventListener('mouseenter', () => clearTimeout(timer));
+    toast.addEventListener('focusin', () => clearTimeout(timer));
+    toast.addEventListener('mouseleave', () => { if (!toast.contains(document.activeElement)) arm(); });
+    toast.addEventListener('focusout', event => { if (!toast.contains(event.relatedTarget) && !toast.matches(':hover')) arm(); });
+    arm();
     return {dismiss};
   };
 

@@ -213,4 +213,11 @@ ZH_HANT_TW = {
     "Only this paragraph changes. Pick who said it.": "只會改這一段。請選出這段是誰說的。",
     "Every paragraph of {from} becomes {to}: the two speakers are merged.": "{from}的所有段落都會改成{to}：兩位講者會合併。",
     "Renames {from} to {to} in every paragraph.": "所有段落中的{from}都會改名為{to}。",
+    "This version stays in history.": "這一版會保留在版本紀錄中。",
+    "Single-key shortcuts are off.": "單鍵快速鍵已關閉。",
+    "Single-key shortcuts are on.": "單鍵快速鍵已開啟。",
+    "Turn off single-key shortcuts": "關閉單鍵快速鍵",
+    "Turn on single-key shortcuts": "開啟單鍵快速鍵",
+    "Notes and sections": "筆記與章節",
+    "This is taking much longer than usual.": "這次花的時間遠比平常久。",
 }

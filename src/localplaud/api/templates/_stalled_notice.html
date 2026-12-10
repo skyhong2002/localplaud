@@ -2,7 +2,8 @@
    the same threshold the header badge uses is reached); the page reveals it
    in place if the threshold passes while it is open. #}
 <div class="ws-elapsed-long" data-stalled-notice{% if not stalled %} hidden{% endif %}>
-  <span>{{ t('This is taking much longer than usual and may have stopped.') }}</span>
+  {# The notes card's title already says "may have stopped"; it only adds why. #}
+  <span>{{ t('This is taking much longer than usual.') if retry_notes else t('This is taking much longer than usual and may have stopped.') }}</span>
   <span class="ws-stalled-actions">
     {% if retry_notes %}<button type="button" class="btn sec" data-open-note-dialog>{{ icon('rotate-cw') }}{{ t('Try again') }}</button>{% endif %}
     {% if show_transcript %}<button type="button" class="btn sec" data-show-transcript>{{ icon('list-collapse') }}{{ t('Read the transcript meanwhile') }}</button>{% endif %}
