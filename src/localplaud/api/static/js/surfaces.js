@@ -975,9 +975,11 @@
     if (!palette.open) palette.openPalette(initial);
   }
   const editable = (node) => node && (node.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(node.tagName));
+  // The recording page's switch for single-character shortcuts (WCAG 2.1.4) also covers "/".
+  const singleKeysOff = () => { try { return localStorage.getItem('localplaud:single-key-shortcuts') === 'off'; } catch (_error) { return false; } };
   document.addEventListener('keydown', (event) => {
     if ((event.key === 'k' || event.key === 'K') && (event.ctrlKey || event.metaKey) && !event.altKey) { event.preventDefault(); openSearch(); }
-    else if (event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey && !editable(event.target) && !document.querySelector('dialog[open]')) { event.preventDefault(); openSearch(); }
+    else if (event.key === '/' && !singleKeysOff() && !event.ctrlKey && !event.metaKey && !event.altKey && !editable(event.target) && !document.querySelector('dialog[open]')) { event.preventDefault(); openSearch(); }
   });
   document.addEventListener('click', (event) => {
     const link = event.target.closest?.('a[href="/search"]');

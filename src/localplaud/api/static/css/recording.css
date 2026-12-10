@@ -1482,7 +1482,7 @@ body:has(.recording-shell .seg.editing) .ws-follow-pill { display: none !importa
   display: flex; align-items: center; justify-content: space-between; gap: 10px; text-align: left; font-weight: 500;
   border: 1px solid var(--c-border-strong, #CCCCCC) !important; box-shadow: none; background: var(--panel) !important; color: var(--c-text, var(--fg));
 }
-.recording-shell .ask-dock #ask-chips .ask-chip.ask-chip::after { content: "→"; flex: none; color: var(--c-text-2, #646A73); font-weight: 400; }
+.recording-shell .ask-dock #ask-chips .ask-chip.ask-chip::after { content: "→"; content: "→" / ""; flex: none; color: var(--c-text-2, #646A73); font-weight: 400; }
 .recording-shell .ask-dock #ask-chips .ask-chip.ask-chip:hover { background: var(--c-hover-ui, #F2F2F2) !important; border-color: var(--c-text-2, #646A73) !important; }
 /* Escape over an unsaved correction: the question sits inside the editor,
    right above Save, with "Keep editing" focused. */
@@ -1734,7 +1734,7 @@ body:has(.recording-shell .seg.editing) .ws-follow-pill { display: none !importa
   .recording-shell .ws-stale-strip-text { flex: 1 1 calc(100% - 30px); }
   .recording-shell .ws-stale-strip .btn { margin-left: 26px; }
   .recording-shell .ws-stale-strip-unpin { margin-left: auto; }
-  .recording-shell .ws-stale-strip-sub { display: none; }
+  .recording-shell .ws-stale-strip-sub { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   .recording-shell [data-note-stale].ws-stale-strip { font-size: 13px; padding: 4px 2px 4px 8px; gap: 6px; }
 }
 /* Touch: an inline citation's target is 44 px (the chip drawn inside it stays

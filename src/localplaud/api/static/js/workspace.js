@@ -593,7 +593,8 @@
       if (isTyping(event.target) || document.body.classList.contains('dialog-open')) return;
       const onControl = event.target?.closest?.('button,a,summary,[role="tab"]');
       const key = event.key;
-      if (key.length === 1 && singleKeysOff()) return;
+      // Space is not a character key in WCAG 2.1.4; it keeps play/pause.
+      if (key.length === 1 && key !== ' ' && singleKeysOff()) return;
       if ((key === ' ' && !onControl) || key === 'k' || key === 'K') { event.preventDefault(); togglePlay(); }
       else if (key === 'ArrowLeft' || key === 'ArrowRight') {
         if (event.target?.closest?.('[role="tablist"],#player-progress')) return;
@@ -2093,7 +2094,7 @@
   const showShortcuts = () => {
     const off = singleKeysOff();
     toast([
-      ...(off ? [tr('Single-key shortcuts are off.')] : [
+      ...(off ? [tr('Single-key shortcuts are off.'), `${tr('Space')} · ${tr('Play')} / ${tr('Pause')}`] : [
         `${tr('Space')} / K · ${tr('Play')} / ${tr('Pause')}`,
         `J / L · 15 s`,
         `[ ] · ${tr('Playback speed')}`,
@@ -2105,6 +2106,7 @@
       setSingleKeysOff(!off);
       const askButton = document.getElementById('open-ask-dock');
       if (off) askButton?.setAttribute('aria-keyshortcuts', 'A'); else askButton?.removeAttribute('aria-keyshortcuts');
+      document.getElementById('player-shortcuts')?.focus();
       toast(off ? tr('Single-key shortcuts are on.') : tr('Single-key shortcuts are off.'));
     } } });
   };
