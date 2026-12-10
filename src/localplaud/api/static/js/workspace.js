@@ -3187,7 +3187,9 @@
   };
   async function fetchSourceMatches(text, request) {
     const url = new URL(`/api/files/${encodeURIComponent(cfg.fileId)}/transcript-matches`, location.origin);
-    url.searchParams.set('text', text);
+    // A query string stays well under the server's request-line limit even for
+    // a very long CJK passage (about 9 bytes per character once encoded).
+    url.searchParams.set('text', text.trim().slice(0, 800));
     url.searchParams.set('view', state.view === 'raw' ? 'raw' : 'corrected');
     if (new URLSearchParams(location.search).get('source') === 'local') url.searchParams.set('source', 'local');
     const response = await fetch(url, { signal: AbortSignal.any ? AbortSignal.any([signal, request.signal]) : request.signal, credentials: 'same-origin', headers: { accept: 'application/json' } });

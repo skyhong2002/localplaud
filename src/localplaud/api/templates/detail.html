@@ -309,7 +309,7 @@
       <div class="ws-progress-card ws-status{% if notes_stalled %} ws-run-long{% endif %}" data-tier="{{ 'attention' if notes_stalled else 'working' }}" data-generation-progress data-static-title role="status">
         <span class="ws-progress-icons">{{ icon('rotate-cw', none, cls='generate-progress-icon') }}{{ icon('alert-circle', none, cls='generate-stalled-icon') }}</span>
         <div><strong id="generation-progress-title" data-stalled-title="{{ t('Note generation may have stopped') }}">{{ t('Note generation may have stopped') if notes_stalled else t('Generating notes…') }}</strong><div class="sub" id="generation-progress-note"{% if notes_stalled %} hidden{% endif %}>{{ t('This page updates automatically when results are ready.') }}</div>{% if f.notes_state.started_ms %}<div class="sub ws-elapsed" data-elapsed-since="{{ f.notes_state.started_ms }}" data-elapsed-warn="{{ f.notes_warn_minutes }}"></div>
-          {% with stalled = notes_stalled, retry_notes = f.has_local_transcript and not f.is_trash, show_transcript = f.transcript %}{% include "_stalled_notice.html" %}{% endwith %}{% endif %}
+          {% with stalled = notes_stalled, retry_notes = f.has_local_transcript and not f.is_trash and not f.processing_active, show_transcript = f.transcript %}{% include "_stalled_notice.html" %}{% endwith %}{% endif %}
           {% if f.transcript %}<button type="button" class="btn sec ws-status-next" data-show-transcript>{{ icon('list-collapse') }}{{ t('Read the transcript meanwhile') }}</button>{% endif %}</div>
         <span class="ws-progress-bar" aria-hidden="true"><span></span></span>
       </div>

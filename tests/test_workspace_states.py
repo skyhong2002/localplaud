@@ -190,6 +190,37 @@ def test_stalled_note_generation_offers_retry_in_place(monkeypatch, tmp_path):
     assert "data-open-note-dialog" in notice[: notice.index("</div>")]
 
 
+def test_stalled_note_generation_still_held_by_a_worker_offers_no_retry(monkeypatch, tmp_path):
+    """While a worker's lease is live, a new note request would be refused
+    (409 already processing), so the stalled notice offers no Try again."""
+    from localplaud.db.models import (
+        FileStatus,
+        PlaudFile,
+        StageName,
+        StageRun,
+        StageStatus,
+        Transcript,
+    )
+    from localplaud.db.session import session_scope
+
+    c = _client(monkeypatch, tmp_path)
+    with session_scope() as s:
+        s.add(PlaudFile(id="notes", filename="Synthetic review", status=FileStatus.processing,
+                        start_time_ms=1000, duration_ms=600_000, processing_token="daemon:test",
+                        processing_lease_until=datetime.now(UTC) + timedelta(hours=1)))
+        s.add(Transcript(file_id="notes", provider="faster-whisper", model="large-v3-turbo",
+                         language="en", source="local", text="hello", segments=[
+                             {"start": 0.0, "end": 1.0, "text": "hello"}]))
+        s.add(StageRun(file_id="notes", stage=StageName.summarize, status=StageStatus.running,
+                       started_at=datetime.now(UTC) - timedelta(hours=2)))
+    html = c.get("/file/notes?tab=notes").text
+    assert 'data-state="stalled"' in html
+    notice = html[html.index("data-stalled-notice>"):]
+    notice = notice[: notice.index("</div>")]
+    assert "data-open-note-dialog" not in notice
+    assert "data-open-processing" in notice
+
+
 def test_recording_list_says_may_have_stopped_like_the_header(monkeypatch, tmp_path):
     from localplaud.api.ui import recording_state
     from localplaud.db.models import (
