@@ -118,3 +118,39 @@ with completed ASR reused on resume, ASGI/detached handoff races, watcher childr
 and authenticated remote completion/poll/cancel plus natural explicit-resume
 recovery with automatic processing disabled. These checks do not invoke real
 models/providers or establish that an old production interpreter is idle.
+
+## Library updates (needrestart) on the Linux controller
+
+Unattended upgrades run needrestart, which by default restarts every service
+using an outdated library (for example after a libc update). For localplaud that
+would stop recording work mid-flight: maintenance does not gate it, and the
+unit's `KillMode=mixed` only allows `TimeoutStopSec` (5 minutes) to drain. On
+2026-12-11 a libc update restarted both units at 06:37 this way.
+
+Instead, needrestart keeps reporting the localplaud units but never restarts
+them (`scripts/deploy/needrestart-91-localplaud.conf` as
+`/etc/needrestart/conf.d/91-localplaud.conf`), and a daily system timer restarts
+them through maintenance:
+
+```sh
+sudo install -m 755 scripts/deploy/localplaud_maintenance_restart.py /usr/local/sbin/localplaud-maintenance-restart
+sudo install -m 644 scripts/deploy/needrestart-91-localplaud.conf /etc/needrestart/conf.d/91-localplaud.conf
+sudo install -m 644 scripts/deploy/localplaud-maintenance-restart.{service,timer} /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now localplaud-maintenance-restart.timer
+sudo /usr/bin/python3 -I /usr/local/sbin/localplaud-maintenance-restart --healthz-url http://<host>:<port>/healthz --dry-run
+```
+
+The script exits 0 when no localplaud unit is listed by `needrestart -b`.
+Otherwise it begins maintenance as the service user with the deployed release's
+`PYTHONPATH`, and waits up to 30 minutes for `status` to be quiescent. That
+includes no live repair runner. It then restarts only the listed units, checks
+`/healthz` and resumes. It never aborts work. If quiescence does not come in time
+(exit 3), the health check fails (exit 4), or anything else fails (exit 2), it
+resumes and the unit shows as failed. If maintenance is already begun by someone
+else it exits 2 without touching it. The timer runs at 05:15 (plus up to 5
+minutes), inside the 05:00-09:00 block that had no processing over the last 30
+days and clear of UniCourse's 04:22-04:45 refresh and apt-daily-upgrade.
+
+Rollback: `sudo rm /etc/needrestart/conf.d/91-localplaud.conf` and
+`sudo systemctl disable --now localplaud-maintenance-restart.timer`.

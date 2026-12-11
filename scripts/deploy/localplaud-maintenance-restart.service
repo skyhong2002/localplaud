@@ -1,0 +1,10 @@
+[Unit]
+Description=Restart localplaud for updated libraries, only through maintenance
+After=localplaud.service
+
+[Service]
+Type=oneshot
+# Waits up to 30 minutes for quiescence; never aborts work in progress.
+ExecStart=/usr/bin/python3 -I /usr/local/sbin/localplaud-maintenance-restart --healthz-url http://100.78.158.33:18093/healthz
+TimeoutStartSec=45min
+UMask=0077
