@@ -260,9 +260,14 @@ def _claim_processing(
     require_audio: bool = True,
     retry_scope: StageName | None = None,
     mark_processing: bool = True,
+    token: str | None = None,
 ) -> str:
-    """Atomically claim one recording so UI and daemon work cannot overlap."""
-    token = new_processing_token()
+    """Atomically claim one recording so UI and daemon work cannot overlap.
+
+    ``token`` lets a caller that must record its claim before taking it (the
+    operator repair runner) choose the token; otherwise a fresh one is made.
+    """
+    token = token or new_processing_token()
     now = datetime.now(UTC)
     with session_scope() as session:
         _admit_processing(session, file_id, now)
@@ -1603,10 +1608,12 @@ def claim_mind_map_rebuild(file_id: str) -> str:
 
 
 def claim_processing_work(
-    file_id: str, *, require_audio: bool, mark_processing: bool = True
+    file_id: str, *, require_audio: bool, mark_processing: bool = True, token: str | None = None
 ) -> str:
     """Synchronously reserve an API-triggered worker before queue mutation."""
-    return _claim_processing(file_id, require_audio=require_audio, mark_processing=mark_processing)
+    return _claim_processing(
+        file_id, require_audio=require_audio, mark_processing=mark_processing, token=token
+    )
 
 
 def release_processing_claim(

@@ -259,6 +259,19 @@ def test_status_fails_closed_when_a_runners_liveness_is_unknown(gate, monkeypatc
         status()
 
 
+def test_a_corrupt_runner_record_fails_status_but_not_other_recovery(gate, monkeypatch, capsys):
+    cli, status = _status_cli(gate, monkeypatch, capsys)
+    cli("begin")
+    _stale_runner(gate, lock="missing")
+    (gate.path / ("runner-" + "f" * 32 + ".json")).write_text("{not json")
+    (gate.path / ("runner-" + "f" * 32 + ".json")).chmod(0o600)
+    with pytest.raises(ValueError, match="liveness unavailable"):
+        status()
+    # Claim recovery still sees the dead runner next to the unreadable record.
+    dead = m.dead_runner_records(gate.path)
+    assert [record["file_id"] for _name, record in dead] == ["recording-1"]
+
+
 def test_runner_liveness_does_not_depend_on_locale_or_timezone(gate, monkeypatch, capsys):
     # The kernel lock, not a formatted process start time, decides liveness.
     cli, status = _status_cli(gate, monkeypatch, capsys)

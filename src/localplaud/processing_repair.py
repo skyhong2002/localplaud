@@ -24,33 +24,12 @@ from sqlalchemy import select
 from .config import get_settings
 from .db.models import FileStatus, PlaudFile
 from .db.session import session_scope
+from .db.tenancy import scoped_to_file
 from .llm.ai_gateway import AiGatewayLLM
 from .providers.service import resolve_recording_profile
 from .worker.pipeline import _settings_for_stage, new_recordings_waiting, processing_claim_active
 
 SPEECH_STAGES = {"convert", "transcribe", "align", "diarize"}
-
-
-def in_recording_workspace(function):
-    """Run ``function(file_id, ...)`` inside the recording's own workspace.
-
-    With accounts enabled each recording belongs to one account's workspace;
-    the runner is not bound to any, so it adopts each recording's in turn.
-    """
-    import functools
-
-    @functools.wraps(function)
-    def wrapper(file_id, *args, **kwargs):
-        from .db.tenancy import system_scope, workspace_of_file, workspace_scope
-
-        with system_scope(), session_scope() as session:
-            owner = workspace_of_file(session, file_id)
-        if owner is None:
-            return function(file_id, *args, **kwargs)
-        with workspace_scope(owner):
-            return function(file_id, *args, **kwargs)
-
-    return wrapper
 
 
 def needs_model_upgrade(item: dict, state: dict) -> bool:
@@ -113,7 +92,7 @@ def recovery_kind(item: dict, state: dict) -> str:
     return "reprocess"
 
 
-@in_recording_workspace
+@scoped_to_file
 def run_recovery(file_id: str, kind: str) -> None:
     """Claim and run one recovery to completion in this process.
 
@@ -121,6 +100,7 @@ def run_recovery(file_id: str, kind: str) -> None:
     and ``RecoveryRefused`` when the recording cannot be claimed right now.
     """
     from .maintenance import MaintenancePaused, get_gate, registered_runner
+    from .worker.claims import new_processing_token
     from .worker.pipeline import process_derived_artifacts, process_file
     from .worker.recovery import claim_notes_regeneration, claim_reprocess
 
@@ -129,46 +109,52 @@ def run_recovery(file_id: str, kind: str) -> None:
     # makes `maintenance status` wait for this process until the recovery ends.
     gate = get_gate()
     with registered_runner(gate.path, file_id) as registration, gate.activity():
-        claim = None
+        # Record the claim before taking it, with a token chosen here: there is
+        # never a moment where this process holds a claim nobody could find.
+        token = new_processing_token()
+        try:
+            registration.record_claim(token)
+        except (OSError, ValueError) as exc:
+            raise MaintenancePaused(f"could not record the recovery claim: {exc}") from exc
         try:
             if kind == "generate-notes":
-                claim = claim_notes_regeneration(file_id)
+                claim_notes_regeneration(file_id, token=token)
+                process_derived_artifacts(file_id, claim_token=token)
             else:
-                claim = claim_reprocess(file_id)
-            # If this process dies, the daemon releases exactly this claim.
-            try:
-                registration.record_claim(claim.token)
-            except (OSError, ValueError) as exc:
-                claim.release()
-                raise MaintenancePaused(f"could not record the recovery claim: {exc}") from exc
-            if kind == "generate-notes":
-                process_derived_artifacts(file_id, claim_token=claim.token)
-            else:
-                process_file(file_id, force=kind == "reprocess-force", claim_token=claim.token)
+                claim_reprocess(file_id, token=token)
+                process_file(file_id, force=kind == "reprocess-force", claim_token=token)
             registration.claim_closed()  # the pipeline released its claim
         except (SystemExit, KeyboardInterrupt):
-            # Stopped at any point after claiming: release the claim if it is
-            # still ours, close interrupted stages and requeue the recording.
-            if claim is not None:
-                _close_interrupted(file_id, claim.token)
-                registration.claim_closed()
+            # Stopped at any point: release the claim if this process still
+            # holds it, close interrupted stages and requeue the recording.
+            _close_interrupted(file_id, token)
+            registration.claim_closed()
             raise
         except BaseException:
-            # Every other path has released the claim (the pipeline, or the
-            # claim functions on a refusal or start failure).
+            # Refusals and start failures never kept the claim; a pipeline that
+            # failed before or while releasing it may have. Close it if held.
+            _close_held(file_id, token)
             registration.claim_closed()
             raise
 
 
-def _close_interrupted(file_id: str, token: str) -> None:
+def _close_held(file_id: str, token: str) -> None:
     import hashlib
 
     from .db.tenancy import system_scope
     from .poller.poll import close_runner_claim
 
     with system_scope():
-        # Still holding it (stopped before the pipeline ran or released it).
         close_runner_claim(file_id, claim_sha256=hashlib.sha256(token.encode()).hexdigest())
+
+
+def _close_interrupted(file_id: str, token: str) -> None:
+    from .db.tenancy import system_scope
+    from .poller.poll import close_runner_claim
+
+    # Still holding it (stopped before the pipeline ran or released it).
+    _close_held(file_id, token)
+    with system_scope():
         # Already released by the pipeline on its way out, still marked processing.
         close_runner_claim(file_id)
 
@@ -200,7 +186,7 @@ def check_service_user(settings) -> None:
         )
 
 
-@in_recording_workspace
+@scoped_to_file
 def recording_state(file_id: str) -> dict:
     with session_scope() as session:
         row = session.get(PlaudFile, file_id)
@@ -230,7 +216,7 @@ def recording_state(file_id: str) -> dict:
         }
 
 
-@in_recording_workspace
+@scoped_to_file
 def text_provider_health(file_id: str, cache: dict) -> tuple[bool, str]:
     settings = get_settings()
     with session_scope() as session:
@@ -257,7 +243,7 @@ def text_provider_health(file_id: str, cache: dict) -> tuple[bool, str]:
     return True, "Configured text providers may run"
 
 
-@in_recording_workspace
+@scoped_to_file
 def profile_matches(file_id: str, required: dict) -> bool:
     with session_scope() as session:
         selected = resolve_recording_profile(session, file_id).to_dict()["stages"]
@@ -268,8 +254,13 @@ def profile_matches(file_id: str, required: dict) -> bool:
 
 
 def priority_work_pending(settings) -> bool:
-    """Maintenance yields to new downloads and work already using the pipeline."""
-    with session_scope() as session:
+    """Maintenance yields to new downloads and work already using the pipeline.
+
+    Every workspace counts: the runner serves recordings from any account.
+    """
+    from .db.tenancy import system_scope
+
+    with system_scope(), session_scope() as session:
         now = datetime.now(UTC)
         if new_recordings_waiting(session, settings, now):
             return True

@@ -85,7 +85,9 @@ def mark_derived_stale(session, file_id: str, stages: tuple[StageName, ...]) -> 
         }
 
 
-def _claim(file_id: str, *, require_audio: bool, mark_processing: bool = True) -> str:
+def _claim(
+    file_id: str, *, require_audio: bool, mark_processing: bool = True, token: str | None = None
+) -> str:
     """Take the durable processing lease; the daemon's owner applies when present."""
     from ..poller.poll import current_daemon_owner
     from .claims import processing_owner
@@ -94,7 +96,7 @@ def _claim(file_id: str, *, require_audio: bool, mark_processing: bool = True) -
     try:
         with processing_owner(current_daemon_owner()):
             return claim_processing_work(
-                file_id, require_audio=require_audio, mark_processing=mark_processing
+                file_id, require_audio=require_audio, mark_processing=mark_processing, token=token
             )
     except PipelineCapacityBusy as exc:
         raise RecoveryRefused(str(exc)) from exc
@@ -102,11 +104,14 @@ def _claim(file_id: str, *, require_audio: bool, mark_processing: bool = True) -
         raise RecoveryRefused("already processing") from exc
 
 
-def claim_reprocess(file_id: str, *, retry_id: str | None = None) -> RecoveryClaim:
+def claim_reprocess(
+    file_id: str, *, retry_id: str | None = None, token: str | None = None
+) -> RecoveryClaim:
     """Reserve a full pipeline resume (the Resume button).
 
     ``retry_id`` continues one accepted transcription retry instead of starting
     a new run. Missing local audio is first restored from Plaud (read-only).
+    ``token`` claims with a caller-chosen token (see ``_claim_processing``).
     """
     from ..imports import ensure_plaud_audio
     from .claims import processing_claim
@@ -139,7 +144,7 @@ def claim_reprocess(file_id: str, *, retry_id: str | None = None) -> RecoveryCla
             raise RecoveryRefused(
                 f"could not restore Plaud audio: {exc}", status_code=502
             ) from exc
-    token = _claim(file_id, require_audio=True, mark_processing=retry_id is None)
+    token = _claim(file_id, require_audio=True, mark_processing=retry_id is None, token=token)
     claim = RecoveryClaim(
         file_id, token, previous_status if retry_id is None else None, previous_error
     )
@@ -163,7 +168,7 @@ def claim_reprocess(file_id: str, *, retry_id: str | None = None) -> RecoveryCla
     return claim
 
 
-def claim_notes_regeneration(file_id: str) -> RecoveryClaim:
+def claim_notes_regeneration(file_id: str, *, token: str | None = None) -> RecoveryClaim:
     """Reserve notes, mind map, outline and index regeneration (Generate notes).
 
     Completed speech stages are kept; the derived stages are marked stale so
@@ -179,7 +184,7 @@ def claim_notes_regeneration(file_id: str) -> RecoveryClaim:
         if row.local_transcript is None:
             raise RecoveryRefused("a local transcript is required first")
         previous_status, previous_error = row.status, row.error
-    token = _claim(file_id, require_audio=False)
+    token = _claim(file_id, require_audio=False, token=token)
     claim = RecoveryClaim(file_id, token, previous_status, previous_error)
     try:
         transcript_missing = False

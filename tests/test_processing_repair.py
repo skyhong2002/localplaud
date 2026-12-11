@@ -2,7 +2,12 @@ import json
 
 import pytest
 
-from localplaud.processing_repair import check_service_user, recovery_action, save_manifest
+from localplaud.processing_repair import (
+    check_service_user,
+    priority_work_pending,
+    recovery_action,
+    save_manifest,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -573,26 +578,71 @@ def test_a_stopped_runner_requeues_its_recording_before_exiting(monkeypatch, tmp
 
 
 def test_a_stop_right_after_claiming_releases_the_claim(monkeypatch, tmp_path):
-    from localplaud import maintenance as m
+    from localplaud import processing_repair as repair
+    from localplaud.worker import pipeline, recovery
+
+    settings = _database(monkeypatch, tmp_path)
+    _seed(tmp_path)
+    control = settings.poller.download_dir.parent / ".maintenance"
+    real_claim = recovery._claim
+
+    def claim_then_stop(*args, **kwargs):
+        real_claim(*args, **kwargs)  # committed
+        raise SystemExit(143)  # SIGTERM before the claim function sees its token
+
+    monkeypatch.setattr(recovery, "_claim", claim_then_stop)
+    monkeypatch.setattr(pipeline, "process_file", lambda *a, **k: pytest.fail("ran"))
+    with pytest.raises(SystemExit):
+        repair.run_recovery("one", "reprocess")
+    status, held, _, _ = _row_and_stage()
+    # The digest was recorded before claiming, so the runner released it itself.
+    assert (status, held) == ("downloaded", None)
+    assert _runner_files(control) == []
+
+
+def test_a_killed_runner_before_its_claim_function_returned_is_recoverable(monkeypatch, tmp_path):
+    from localplaud import processing_repair as repair
+    from localplaud.poller.poll import recover_dead_runner_claims
+    from localplaud.worker import recovery
+
+    settings = _database(monkeypatch, tmp_path)
+    _seed(tmp_path)
+    control = settings.poller.download_dir.parent / ".maintenance"
+    real_claim = recovery._claim
+
+    def claim_then_die(*args, **kwargs):
+        real_claim(*args, **kwargs)
+        raise SystemExit(137)
+
+    def killed(*_args):
+        # SIGKILL: no cleanup of any kind runs in the dying process.
+        raise SystemExit(137)
+
+    monkeypatch.setattr(recovery, "_claim", claim_then_die)
+    monkeypatch.setattr(repair, "_close_interrupted", killed)
+    with pytest.raises(SystemExit):
+        repair.run_recovery("one", "reprocess")
+    assert _row_and_stage()[1] is not None
+    assert recover_dead_runner_claims() == 1
+    assert _row_and_stage()[:2] == ("downloaded", None)
+    assert _runner_files(control) == []
+
+
+def test_a_pipeline_failure_that_kept_the_claim_closes_it(monkeypatch, tmp_path):
     from localplaud import processing_repair as repair
     from localplaud.worker import pipeline
 
     settings = _database(monkeypatch, tmp_path)
     _seed(tmp_path)
     control = settings.poller.download_dir.parent / ".maintenance"
-    original = m.RunnerRegistration.record_claim
 
-    def record_then_stop(self, token):
-        original(self, token)
-        raise SystemExit(143)  # SIGTERM before the pipeline starts
+    def fails_before_releasing(*_a, **_k):
+        raise RuntimeError("database is locked")
 
-    monkeypatch.setattr(m.RunnerRegistration, "record_claim", record_then_stop)
-    monkeypatch.setattr(pipeline, "process_file", lambda *a, **k: pytest.fail("ran"))
-    with pytest.raises(SystemExit):
+    monkeypatch.setattr(pipeline, "process_file", fails_before_releasing)
+    with pytest.raises(RuntimeError):
         repair.run_recovery("one", "reprocess")
-    status, held, _, _ = _row_and_stage()
-    # Still holding it: released by its own digest and requeued.
-    assert (status, held) == ("downloaded", None)
+    assert _row_and_stage()[:2] == ("downloaded", None)
     assert _runner_files(control) == []
 
 
@@ -757,3 +807,22 @@ def test_generate_notes_keeps_its_error_order_with_a_profile(monkeypatch, tmp_pa
                        segments=[{"text": "hi", "start": 0.0, "end": 1.0}])
         )
     assert client.post("/file/one/generate-notes", data=missing_profile).status_code == 422
+
+
+def test_priority_work_counts_every_workspace(monkeypatch, tmp_path):
+    from datetime import UTC, datetime, timedelta
+
+    from localplaud.db.models import FileStatus, PlaudFile, Workspace
+    from localplaud.db.session import session_scope
+    from localplaud.db.tenancy import system_scope, workspace_scope
+
+    settings = _database(monkeypatch, tmp_path)
+    # The autouse fixture stubs the module attribute; this is the real check.
+    assert priority_work_pending(settings) is False
+    with system_scope(), session_scope() as session:
+        session.add(Workspace(id=2, name="member"))
+    with workspace_scope(2), session_scope() as session:
+        session.add(PlaudFile(id="theirs", filename="Member", status=FileStatus.processing,
+                              processing_token="e" * 32,
+                              processing_lease_until=datetime.now(UTC) + timedelta(hours=1)))
+    assert priority_work_pending(settings) is True

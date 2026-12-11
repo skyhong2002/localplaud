@@ -490,7 +490,14 @@ def _runner_records(fd):
         match = _RUNNER_RECORD.fullmatch(name)
         if not match:
             continue
-        record = read_json(fd, name)
+        try:
+            record = read_json(fd, name)
+        except (OSError, ValueError):
+            # Unreadable or unsafe: liveness and claim unknown. ``status`` fails
+            # closed on it; claim recovery skips it and still serves the rest.
+            runners.append({"name": name, "nonce": match.group(1), "record": {},
+                            "alive": None})
+            continue
         runners.append({"name": name, "nonce": match.group(1), "record": record,
                         "alive": _runner_alive(fd, match.group(1))})
     return runners

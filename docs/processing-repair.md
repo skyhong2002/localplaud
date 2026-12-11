@@ -57,8 +57,15 @@ tick) or the next runner releases exactly that claim, closes the running stage
 as interrupted and requeues the recording. A recording claimed by anyone else
 is never touched, and a runner whose liveness is unknown is left alone.
 
+A `runner-*.json` record that cannot be read safely (corrupt, wrong owner or
+mode) keeps `maintenance status` failing closed; other runners' claims are
+still recovered. Inspect it, make sure no runner is running (`pgrep -f
+repair_processing.py`), then remove that record and its matching
+`runner-<id>.lock` from the control directory.
+
 With accounts enabled, the runner adopts each recording's own workspace, so a
-manifest can name recordings from any account. It refuses to start when its
+manifest can name recordings from any account, and new downloads or active
+processing in any workspace take priority. It refuses to start when its
 SQLite database file does not exist (a relative path from the wrong
 directory), or, for another database, when the download directory is owned by
 a different user.
