@@ -197,7 +197,8 @@ def review_corrections(
                 if isinstance(exc, LLMOutputTruncated):
                     raise LLMError(
                         f"correction review: one edit still exceeds the output budget "
-                        f"({exc}); not retryable as is"
+                        f"({exc}); splitting cannot help, so the stage fails here "
+                        "(a later stage retry repeats the same request)"
                     ) from exc
                 if isinstance(exc, LLMContentFiltered):
                     # The provider refuses to look at this one edit's text. An edit

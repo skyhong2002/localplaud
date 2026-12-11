@@ -302,7 +302,8 @@ def _propose_corrections(
                 if end - start <= 1:
                     raise LLMError(
                         f"transcript polish: segment {start} still exceeds the output "
-                        f"budget on its own ({exc}); not retryable as is"
+                        f"budget on its own ({exc}); splitting cannot help, so the stage "
+                        "fails here (a later stage retry repeats the same request)"
                     ) from exc
                 midpoint = start + (end - start) // 2
                 stack[0:0] = [(start, midpoint), (midpoint, end)]

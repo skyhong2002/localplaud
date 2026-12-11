@@ -312,5 +312,5 @@ def test_one_edit_whose_review_still_does_not_fit_fails_clearly(monkeypatch):
 
     reviewer = TruncatingReviewer(fits=0)
     monkeypatch.setattr("localplaud.worker.polish.build_llm", lambda _cfg: reviewer)
-    with pytest.raises(LLMError, match="one edit still exceeds the output budget"):
+    with pytest.raises(LLMError, match="one edit still exceeds the output budget.*cannot help"):
         polish_transcript(source(), Settings())
