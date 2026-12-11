@@ -186,8 +186,10 @@ def review_corrections(
     def review_with_split(batch):
         """Review one batch; a malformed or timed-out large batch is halved, never skipped.
 
-        Every edit still needs an explicit decision, so a single edit that cannot be
-        reviewed fails the stage exactly as before.
+        Every edit still needs an explicit decision. A single edit whose review is
+        refused (content filter) or still cut off by the output budget is recorded
+        as not applied, so its source wording stays; any other single-edit failure
+        fails the stage.
         """
         try:
             return [ask(batch)], 1

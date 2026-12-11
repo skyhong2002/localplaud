@@ -347,3 +347,22 @@ def test_processing_details_mark_uncorrected_segments_as_degraded():
         f=f, retry=None, t=translator("zh-Hant-TW")
     )
     assert "data-correction-degraded" not in html
+
+
+def test_recording_level_degradation_reads_only_completed_correction():
+    from types import SimpleNamespace
+
+    from localplaud.api.app import _correction_degraded_segments
+
+    def run(status, detail):
+        return SimpleNamespace(stage="correct", status=status, detail=detail)
+
+    assert _correction_degraded_segments([
+        run("completed", {"truncated_segment_ids": [3, 1], "review": {"truncated_segment_ids": [1, 7]}})
+    ]) == [1, 3, 7]
+    # Malformed or unrelated values never break the page.
+    assert _correction_degraded_segments([
+        run("completed", {"truncated_segment_ids": ["x", -1, None], "review": "oops"})
+    ]) == []
+    assert _correction_degraded_segments([run("running", {"truncated_segment_ids": [1]})]) == []
+    assert _correction_degraded_segments([]) == []
