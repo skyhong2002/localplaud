@@ -7,7 +7,13 @@ import re
 import threading
 from difflib import SequenceMatcher
 
-from ..llm.base import LLMContentFiltered, LLMOutputInvalid, LLMTimeout
+from ..llm.base import (
+    LLMContentFiltered,
+    LLMError,
+    LLMOutputInvalid,
+    LLMOutputTruncated,
+    LLMTimeout,
+)
 from .concurrent import run_ordered
 
 SYSTEM = """Review individual proposed ASR spelling edits against ORIGINAL dialogue.
@@ -141,6 +147,9 @@ def review_corrections(
         batches.append(batch)
     reported = 0
     report_lock = threading.Lock()
+    from .polish import reasoning_reserve
+
+    reserve = reasoning_reserve(provider)
 
     def ask(batch):
         prompt = payload(batch)
@@ -148,7 +157,7 @@ def review_corrections(
             prompt,
             system=SYSTEM,
             temperature=0,
-            max_tokens=max(2048, len(batch) * 80),
+            max_tokens=max(2048, len(batch) * 80) + reserve,
             json_schema=SCHEMA,
         )
         from .polish import _json_completion
@@ -183,8 +192,13 @@ def review_corrections(
         """
         try:
             return [ask(batch)], 1
-        except (LLMOutputInvalid, LLMTimeout) as exc:
+        except (LLMOutputInvalid, LLMOutputTruncated, LLMTimeout) as exc:
             if len(batch) <= 1:
+                if isinstance(exc, LLMOutputTruncated):
+                    raise LLMError(
+                        f"correction review: one edit still exceeds the output budget "
+                        f"({exc}); not retryable as is"
+                    ) from exc
                 if isinstance(exc, LLMContentFiltered):
                     # The provider refuses to look at this one edit's text. An edit
                     # nobody could review is not applied; the source wording stays.

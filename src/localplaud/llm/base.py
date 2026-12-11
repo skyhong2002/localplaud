@@ -109,6 +109,14 @@ class LLMStreamInterrupted(LLMTransientError):
     """A streamed response ended or broke before the provider completed it."""
 
 
+class LLMOutputTruncated(LLMError):
+    """The reply hit its output-token limit and was cut off.
+
+    Resending the same request cannot help; a smaller request can. High-effort
+    reasoning models spend hidden reasoning tokens from the same budget.
+    """
+
+
 class LLMTimeout(LLMTransientError):
     """Raised when one request exceeds the provider's per-call time limit.
 

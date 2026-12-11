@@ -274,3 +274,43 @@ def test_script_normalization_skips_non_chinese_text(monkeypatch, language, text
         Transcript(language=language, segments=[Segment(text=text, start=0, end=1)]), Settings()
     )
     assert result["transcript"].segments[0].text == text
+
+
+class TruncatingReviewer(Reviewer):
+    """Review replies are cut off when a batch holds more than ``fits`` edits."""
+
+    def __init__(self, fits):
+        super().__init__()
+        self.fits = fits
+        self.review_sizes = []
+
+    def complete(self, prompt, **kw):
+        from localplaud.llm.base import LLMOutputTruncated
+
+        body = json.loads(prompt)
+        if "proposals" in body:
+            self.review_sizes.append(len(body["proposals"]))
+            if len(body["proposals"]) > self.fits:
+                raise LLMOutputTruncated("OpenAI LLM: response incomplete (max_output_tokens)")
+            return json.dumps({"decisions": [
+                {"id": p["id"], "approve": True, "reason": "supported by context"}
+                for p in body["proposals"]
+            ]})
+        return super().complete(prompt, **kw)
+
+
+def test_a_truncated_review_batch_is_halved(monkeypatch):
+    reviewer = TruncatingReviewer(fits=1)
+    monkeypatch.setattr("localplaud.worker.polish.build_llm", lambda _cfg: reviewer)
+    result = polish_transcript(source(), Settings())
+    assert reviewer.review_sizes[0] == 2 and reviewer.review_sizes[1:] == [1, 1]
+    assert [s.text for s in result["transcript"].segments][:2] == ["社團迎新派對", "好"]
+
+
+def test_one_edit_whose_review_still_does_not_fit_fails_clearly(monkeypatch):
+    from localplaud.llm.base import LLMError
+
+    reviewer = TruncatingReviewer(fits=0)
+    monkeypatch.setattr("localplaud.worker.polish.build_llm", lambda _cfg: reviewer)
+    with pytest.raises(LLMError, match="one edit still exceeds the output budget"):
+        polish_transcript(source(), Settings())

@@ -120,15 +120,28 @@ def _summary_chunk_chars(settings: Settings, llm) -> int:
     return settings.pipeline.summary_chunk_chars
 
 
+_REASONING_RESERVE_TOKENS = {"low": 4_000, "medium": 8_000, "high": 24_000, "xhigh": 24_000}
+
+
+def reasoning_reserve_tokens(provider_name: str | None, effort: str | None) -> int:
+    """Output tokens a reasoning model may spend before any visible text.
+
+    OpenAI-compatible providers count hidden reasoning against the same
+    ``max_output_tokens`` as the answer, so callers add this on top of the
+    budget they need for the text itself.
+    """
+    if provider_name not in {"openai", "ai-gateway"}:
+        return 0
+    return _REASONING_RESERVE_TOKENS.get(effort, 0)
+
+
 def note_reasoning_tokens(settings: Settings) -> int:
     """Reserve reasoning tokens separately from the intended note text budget."""
     provider = settings.llm.provider
     if provider not in {"openai", "ai-gateway"}:
         return 0
     config = getattr(settings.llm, provider.replace("-", "_"))
-    return {"low": 4_000, "medium": 8_000, "high": 24_000, "xhigh": 24_000}.get(
-        config.reasoning_effort, 0
-    )
+    return reasoning_reserve_tokens(provider, config.reasoning_effort)
 
 
 _COVERAGE_PROMPT = """\

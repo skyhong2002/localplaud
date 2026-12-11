@@ -1022,3 +1022,64 @@ def test_content_filter_raises_a_splittable_error_from_the_openai_client(monkeyp
         provider.complete("text")
     assert isinstance(excinfo.value, LLMOutputInvalid)  # so existing stages split on it
     assert "content_filter" in str(excinfo.value)
+
+
+class ReasoningPolisher(FakePolisher):
+    """A gateway-like provider whose replies are cut off above a target count."""
+
+    name = "ai-gateway"
+
+    def __init__(self, effort="medium", fits=None):
+        super().__init__()
+        from types import SimpleNamespace
+
+        self.cfg = SimpleNamespace(reasoning_effort=effort)
+        self.fits = fits
+        self.max_tokens = []
+
+    def complete(self, prompt, **kwargs):
+        from localplaud.llm.base import LLMOutputTruncated
+
+        self.max_tokens.append(kwargs["max_tokens"])
+        targets = json.loads(prompt)["target_segments"]
+        if self.fits is not None and len(targets) > self.fits:
+            self.requests.append(json.loads(prompt))
+            raise LLMOutputTruncated("OpenAI LLM: response incomplete (max_output_tokens)")
+        return super().complete(prompt, **kwargs)
+
+
+def _segments(count):
+    return Transcript(
+        language="zh",
+        segments=[
+            Segment(text=f"我我第{i}段", start=float(i), end=float(i) + 0.9, speaker="a")
+            for i in range(count)
+        ],
+    )
+
+
+@pytest.mark.parametrize(("effort", "reserve"), [("medium", 8_000), ("high", 24_000)])
+def test_correction_reserves_reasoning_tokens_for_the_effort_it_runs(effort, reserve):
+    provider = ReasoningPolisher(effort=effort)
+    polish_transcript(_segments(2), Settings(), provider=provider)
+    targets_chars = sum(len(f"我我第{i}段") for i in range(2))
+    assert provider.max_tokens == [max(2048, 2 * 80 + targets_chars * 2) + reserve]
+
+
+def test_a_truncated_chunk_is_halved_until_it_fits():
+    provider = ReasoningPolisher(fits=2)
+    result = polish_transcript(_segments(8), Settings(), provider=provider)
+    assert [s.text for s in result["transcript"].segments] == [f"我第{i}段" for i in range(8)]
+    assert result["detail"]["split_retries"] >= 2
+    assert "max_output_tokens" in result["detail"]["last_split_reason"]
+
+
+def test_one_segment_that_still_does_not_fit_fails_clearly():
+    from localplaud.llm.base import LLMError, LLMOutputTruncated, LLMTransientError
+
+    provider = ReasoningPolisher(fits=0)
+    with pytest.raises(LLMError, match="still exceeds the output budget") as raised:
+        polish_transcript(_segments(2), Settings(), provider=provider)
+    # A clear, non-retryable stage error; not an endless split or a transient retry.
+    assert not isinstance(raised.value, (LLMOutputTruncated, LLMTransientError))
+    assert len(provider.max_tokens) == 2  # the pair, then the first segment alone

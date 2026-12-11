@@ -15,6 +15,7 @@ from ..openai_budget import (
 from .base import (
     LLMContentFiltered,
     LLMError,
+    LLMOutputTruncated,
     LLMStreamInterrupted,
     LLMTimeout,
     LLMUnavailable,
@@ -241,4 +242,6 @@ def _raise_incomplete(reason: str | None) -> None:
     # usable completion.
     if reason == "content_filter":
         raise LLMContentFiltered("OpenAI LLM: response incomplete (content_filter)")
+    if reason == "max_output_tokens":
+        raise LLMOutputTruncated("OpenAI LLM: response incomplete (max_output_tokens)")
     raise LLMError(f"OpenAI LLM: response incomplete ({reason})")
