@@ -11,7 +11,7 @@ from dataclasses import asdict
 
 from ..asr.base import Segment, Transcript, Word
 from ..config import Settings
-from ..llm.base import LLMError, LLMOutputInvalid, LLMTimeout, build_llm
+from ..llm.base import LLMError, LLMOutputInvalid, LLMOutputTruncated, LLMTimeout, build_llm
 from .concurrent import run_ordered
 
 PROMPT_VERSION = "transcript-polish/v5"
@@ -75,6 +75,20 @@ def _chunks(segments: list[dict], limit: int) -> list[tuple[int, int]]:
     if start < len(segments):
         ranges.append((start, len(segments)))
     return ranges
+
+
+def reasoning_reserve(provider) -> int:
+    """Reasoning tokens to add to a correction call's text budget.
+
+    Uses the effort this provider will actually run with: correction may lower
+    the configured effort (``polish_reasoning_effort``).
+    """
+    from .summarize import reasoning_reserve_tokens
+
+    cfg = getattr(provider, "cfg", None)
+    return reasoning_reserve_tokens(
+        getattr(provider, "name", None), getattr(cfg, "reasoning_effort", None)
+    )
 
 
 def _json_completion(value: str) -> dict:
@@ -144,6 +158,7 @@ def _propose_corrections(
         else 1
     )
     lock = threading.Lock()
+    reserve = reasoning_reserve(provider)
 
     def report_progress() -> None:
         if progress is None:
@@ -220,7 +235,7 @@ def _propose_corrections(
                     request_json,
                     system=SYSTEM_PROMPT,
                     temperature=0.1,
-                    max_tokens=max(2048, len(targets) * 80 + target_chars * 2),
+                    max_tokens=max(2048, len(targets) * 80 + target_chars * 2) + reserve,
                     json_schema=RESPONSE_SCHEMA,
                 )
                 with lock:
@@ -280,6 +295,24 @@ def _propose_corrections(
                     # recursive retry that may repeat the same omission.
                     for index in emptied:
                         by_id[index] = str(source[index].get("text") or "").strip()
+            except LLMOutputTruncated as exc:
+                # The reply ran out of output tokens: a smaller request fits. One
+                # segment that still does not fit fails the stage clearly instead
+                # of being split without end.
+                if end - start <= 1:
+                    raise LLMError(
+                        f"transcript polish: segment {start} still exceeds the output "
+                        f"budget on its own ({exc}); splitting cannot help, so the stage "
+                        "fails here (a later stage retry repeats the same request)"
+                    ) from exc
+                midpoint = start + (end - start) // 2
+                stack[0:0] = [(start, midpoint), (midpoint, end)]
+                with lock:
+                    unfinished += 1
+                    split_retries += 1
+                    last_split_reason = str(exc)
+                    report_progress()
+                continue
             except LLMTimeout as exc:
                 # A timeout on a multi-segment request is usually its size. Retry the
                 # same coverage as two smaller requests; a single segment that still

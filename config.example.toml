@@ -208,6 +208,9 @@ provider = "ollama"              # ollama | openai | anthropic | opencode-go | a
   reasoning_effort = "high"
   api_mode = "responses"         # streamed, so long reasoning turns keep the connection busy
   timeout_seconds = 1800         # whole-call limit; no SDK retries; timeouts are never retried
+  # reasoning_effort also reserves hidden-reasoning output tokens on every notes
+  # and correction call (low 4k, medium 8k, high/xhigh 24k); a tight cost ceiling
+  # sees that larger projection.
   retry_attempts = 3             # whole requests per call for overload/5xx/429/broken streams
   retry_base_seconds = 4.0       # backoff doubles from here with jitter...
   retry_max_seconds = 30.0       # ...up to this; a longer Retry-After leaves it to the stage retry

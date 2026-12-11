@@ -64,6 +64,8 @@ def clock(monkeypatch):
     """Retries never really sleep, and no backoff leaks between tests."""
     fake = _FakeClock()
     monkeypatch.setattr(ai_gateway, "_GATE", ai_gateway._RetryGate(fake.monotonic, fake.sleep))
+    # A leaked slot must fail the test at hand, not stall every later retry test.
+    monkeypatch.setattr(ai_gateway, "_RETRY_SLOTS", {})
     # Deterministic jitter: always the upper bound of the window.
     monkeypatch.setattr(ai_gateway.random, "uniform", lambda low, high: high)
     return fake

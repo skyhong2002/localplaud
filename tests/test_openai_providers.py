@@ -263,3 +263,15 @@ def test_profile_options_project_gpt_5_4_medium_without_mutating_base_settings()
     assert resolved.llm.openai.reasoning_effort == "medium"
     assert settings.llm.provider == "ollama"
     assert settings.llm.openai.reasoning_effort is None
+
+
+def test_a_reply_cut_off_by_max_output_tokens_is_a_truncation():
+    import pytest
+
+    from localplaud.llm.base import LLMOutputInvalid, LLMOutputTruncated, LLMTransientError
+    from localplaud.llm.openai_llm import _raise_incomplete
+
+    with pytest.raises(LLMOutputTruncated) as raised:
+        _raise_incomplete("max_output_tokens")
+    # Not retryable as is, and not mistaken for malformed output.
+    assert not isinstance(raised.value, (LLMTransientError, LLMOutputInvalid))
