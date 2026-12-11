@@ -188,6 +188,61 @@ def test_cli_status_binds_fresh_process_request_and_abort_resume(gate, monkeypat
         pass
 
 
+def _status_cli(gate, monkeypatch, capsys):
+    def cli(*args):
+        monkeypatch.setattr(sys, "argv", ["maintenance", "--control-dir", str(gate.path), *args])
+        rc = m.main()
+        return rc, json.loads(capsys.readouterr().out)
+
+    def quiet_services():
+        value = gate.snapshot() | {"process_birth": m.process_birth(os.getpid())}
+        with m.directory(gate.path) as fd:
+            for role in ("main", "voice"):
+                m.write_json(fd, role + ".json", value | {"role": role})
+
+    def status():
+        quiet_services()
+        return cli("status", "--main-pid", str(os.getpid()), "--voice-pid", str(os.getpid()))
+
+    return cli, status
+
+
+def test_a_live_repair_runner_keeps_maintenance_from_quiescing(gate, monkeypatch, capsys):
+    cli, status = _status_cli(gate, monkeypatch, capsys)
+    with m.registered_runner(gate.path, "recording-1"):
+        cli("begin")
+        rc, result = status()
+        assert rc == 2 and result["quiescent"] is False
+        assert result["runners"] == [
+            {"pid": os.getpid(), "file_id": "recording-1", "alive": True}
+        ]
+        assert all(s["current_and_quiescent"] for s in result["services"].values())
+    rc, result = status()
+    assert rc == 0 and result["quiescent"] is True and result["runners"] == []
+
+
+def test_a_repair_runner_is_refused_once_maintenance_began(gate, monkeypatch, capsys):
+    cli, _status = _status_cli(gate, monkeypatch, capsys)
+    cli("begin")
+    with pytest.raises(m.MaintenancePaused):
+        with m.registered_runner(gate.path, "recording-1"):
+            pytest.fail("admitted during maintenance")
+    assert not [name for name in os.listdir(gate.path) if name.startswith("runner-")]
+
+
+def test_a_killed_runner_record_is_reported_stale_and_does_not_block(gate, monkeypatch, capsys):
+    cli, status = _status_cli(gate, monkeypatch, capsys)
+    cli("begin")
+    with m.directory(gate.path) as fd:
+        m.write_json(fd, f"runner-{os.getpid()}.json", {
+            "role": "runner", "pid": os.getpid(), "process_birth": "an earlier process",
+            "file_id": "recording-1",
+        })
+    rc, result = status()
+    assert rc == 0 and result["quiescent"] is True
+    assert result["runners"] == [{"pid": os.getpid(), "file_id": "recording-1", "alive": False}]
+
+
 @pytest.mark.skipif(
     not getattr(sys, "_localplaud_runtime_guard", False),
     reason="requires interpreter-startup isolation: use tests/run_runtime_offline.sh",

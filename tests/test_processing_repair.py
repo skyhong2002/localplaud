@@ -315,29 +315,39 @@ def _seed(tmp_path, file_id="one"):
 
 
 def test_in_process_recovery_runs_the_pipeline_under_its_own_claim(monkeypatch, tmp_path):
+    import os
+
     from localplaud import processing_repair as repair
     from localplaud.db.models import PlaudFile
     from localplaud.db.session import session_scope
     from localplaud.worker import pipeline
 
-    _database(monkeypatch, tmp_path)
+    settings = _database(monkeypatch, tmp_path)
     _seed(tmp_path)
     seen = []
+
+    control = settings.poller.download_dir.parent / ".maintenance"
+
+    def registered():
+        return sorted(name for name in os.listdir(control) if name.startswith("runner-"))
 
     def process_file(file_id, *, force=False, claim_token=None, **_):
         with session_scope() as session:
             row = session.get(PlaudFile, file_id)
             seen.append((file_id, force, claim_token, row.processing_token,
-                         row.pipeline_retry_count))
+                         row.pipeline_retry_count, registered()))
         pipeline.release_processing_claim(file_id, claim_token)
 
     monkeypatch.setattr(pipeline, "process_file", process_file)
     repair.run_recovery("one", "reprocess-force")
-    ((file_id, force, token, held, retries),) = seen
+    ((file_id, force, token, held, retries, runners),) = seen
     assert file_id == "one" and force is True
     # The pipeline ran under the claim this runner took, with a fresh retry budget.
     assert token and held == token
     assert retries == 0
+    # Maintenance could see this runner while it worked, and not afterwards.
+    assert runners == [f"runner-{os.getpid()}.json"]
+    assert registered() == []
 
 
 def test_in_process_recovery_never_takes_a_claimed_recording(monkeypatch, tmp_path):

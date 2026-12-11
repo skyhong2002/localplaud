@@ -33,13 +33,16 @@ reserve protection. Speech recovery can run once during that wait.
 failures are marked `needs_attention` in the manifest, not falsely completed in
 the library.
 
-Maintenance: a recovery is admitted through the same maintenance gate as the
-service, so none starts while maintenance is paused (the item waits as
-`waiting_for_maintenance`, without spending an attempt). A recovery already
-running finishes. The service's quiescence receipts do not count this separate
-process: stop the runner, or wait until it is idle, before stopping the service
-or changing shared source files. If the runner dies mid-recovery, its claim
-lease expires and the normal expired-lease recovery resumes the recording.
+Maintenance: each recovery registers the runner in the maintenance control
+directory (`runner-<pid>.json`) for exactly as long as it runs, under the same
+lock as `maintenance begin`. So none starts while maintenance is paused (the
+item waits as `waiting_for_maintenance`, without spending an attempt), and
+`maintenance status` is not quiescent while a registered runner process is
+alive: it lists it under `runners`. A recovery already running finishes, then
+the runner waits. Stop the service only after `status` reports quiescent, as
+usual. If the runner is killed mid-recovery, its record names a dead process,
+is reported with `"alive": false` and does not block; the recording's claim
+lease expires and the normal expired-lease recovery resumes it.
 
 For an explicitly authorized model migration, set each item's `target_asr_model`.
 An existing local transcript from another model triggers `force=true`; subsequent

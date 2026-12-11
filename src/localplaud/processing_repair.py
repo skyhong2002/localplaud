@@ -95,13 +95,15 @@ def run_recovery(file_id: str, kind: str) -> None:
     Raises ``MaintenancePaused`` before claiming while maintenance is paused,
     and ``RecoveryRefused`` when the recording cannot be claimed right now.
     """
-    from .maintenance import get_gate
+    from .maintenance import get_gate, registered_runner
     from .worker.pipeline import process_derived_artifacts, process_file
     from .worker.recovery import claim_notes_regeneration, claim_reprocess
 
     # Admission follows the service's rules: refused while paused, and work
-    # already admitted finishes if maintenance begins meanwhile.
-    with get_gate().activity():
+    # already admitted finishes if maintenance begins meanwhile. Registration
+    # makes `maintenance status` wait for this process until the recovery ends.
+    gate = get_gate()
+    with registered_runner(gate.path, file_id), gate.activity():
         if kind == "generate-notes":
             claim = claim_notes_regeneration(file_id)
             process_derived_artifacts(file_id, claim_token=claim.token)

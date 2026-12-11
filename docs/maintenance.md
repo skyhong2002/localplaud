@@ -46,10 +46,14 @@ This CLI performs no service action. Keep the request present throughout planned
 stop, source update, and restart. Check identities and receipts again immediately
 before acting; an explicit concurrent resume invalidates this precondition.
 
-The receipts cover the main process and voice watcher using this code. Separate
-CLI/backfill processes, another worker host, and unmanaged processes are outside
-these counts and must be independently excluded or drained before changing shared
-source/runtime files. Existing host-wide concurrency, cost reserves, model scope,
+The receipts cover the main process and voice watcher using this code. The
+operator repair runner (`scripts/maintenance/repair_processing.py`, see
+[processing-repair](processing-repair.md)) registers itself while a recovery is
+running, so `status` also lists `runners` and is not quiescent while one is
+alive; a record left by a killed runner shows `"alive": false` and does not
+block. Other separate CLI/backfill processes, another worker host, and unmanaged
+processes are outside these counts and must be independently excluded or drained
+before changing shared source/runtime files. Existing host-wide concurrency, cost reserves, model scope,
 and workspace isolation still apply.
 
 Resume is always explicit, including after an aborted maintenance or crash:
