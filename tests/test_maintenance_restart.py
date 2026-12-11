@@ -1,179 +1,302 @@
-"""localplaud restarts for updated libraries only through maintenance."""
+"""localplaud restarts for updated libraries only through maintenance.
+
+These run the real maintenance CLI and control lock in a temporary control
+directory; only needrestart, systemctl and the HTTP health check are faked.
+"""
 
 import importlib.util
+import json
+import os
+import re
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from localplaud import maintenance as m
+
+ROOT = Path(__file__).parents[1]
 spec = importlib.util.spec_from_file_location(
-    "localplaud_maintenance_restart",
-    Path(__file__).parents[1] / "scripts/deploy/localplaud_maintenance_restart.py",
+    "localplaud_maintenance_restart", ROOT / "scripts/deploy/localplaud_maintenance_restart.py"
 )
 restart = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(restart)
 
-NEEDRESTART = """\
-NEEDRESTART-VER: 3.11
-NEEDRESTART-KSTA: 3
-NEEDRESTART-SVC: dbus.service
-NEEDRESTART-SVC: localplaud.service
-NEEDRESTART-SESS: sky @ user manager
-"""
+LISTED = "NEEDRESTART-VER: 3.11\nNEEDRESTART-SVC: dbus.service\nNEEDRESTART-SVC: {units}\n"
 
 
-class World:
-    """Fake host: needrestart output, systemctl, maintenance CLI, health."""
+class Host:
+    """Fake needrestart/systemctl/health around the real maintenance CLI."""
 
-    def __init__(self, monkeypatch, *, listed=NEEDRESTART, quiet_after=0, healthy=True,
-                 begin_fails=False, voice_active=True):
-        self.commands = []
-        self.events = []
-        self.status_calls = 0
-        self.now = 0.0
-        self.listed = listed
-        self.quiet_after = quiet_after
-        self.begin_fails = begin_fails
-        self.voice_active = voice_active
+    def __init__(self, monkeypatch, tmp_path, *, units="localplaud.service", healthy=True):
+        import pwd
 
-        def run(args, timeout=120, check=True):
-            self.commands.append(args)
+        self.workdir = tmp_path / "app"
+        (self.workdir / "data").mkdir(parents=True)
+        self.control = self.workdir / "data" / ".maintenance"
+        self.state = tmp_path / "state" / "request"
+        self.listed = LISTED.format(units=units)
+        self.restarts = []
+        self.on_restart = None
+        self.healthy = healthy
+        self.args = [
+            "--healthz-url", "http://127.0.0.1:1/healthz",
+            "--workdir", str(self.workdir),
+            "--python", sys.executable,
+            "--user", pwd.getpwuid(os.geteuid()).pw_name,
+            "--state", str(self.state),
+            "--poll-seconds", "0",
+        ]
+        src = str(ROOT / "src")
+
+        def run(args, timeout=120):
             if args[0] == "needrestart":
                 return SimpleNamespace(returncode=0, stdout=self.listed)
             if args[:2] == ["systemctl", "restart"]:
-                self.events.append(("restart", args[2]))
+                self.restarts.append(args[2])
+                if self.on_restart:
+                    self.on_restart()
             return SimpleNamespace(returncode=0, stdout="")
 
         def unit_property(unit, name):
-            if name == "ActiveState":
-                if unit == restart.VOICE and not self.voice_active:
-                    return "failed"
-                return "active"
-            return {"MainPID": "4242"}.get(name, "")
-
-        world = self
-
-        class Maintenance:
-            def __init__(self, args):
-                pass
-
-            def begin(self):
-                if world.begin_fails:
-                    raise RuntimeError("maintenance begin failed")
-                world.events.append(("begin",))
-                return "a" * 32
-
-            def quiescent(self):
-                world.status_calls += 1
-                quiet = world.status_calls > world.quiet_after
-                runners = [] if quiet else [{"pid": 1, "file_id": "x", "alive": True}]
-                return quiet, {"quiescent": quiet, "runners": runners}
-
-            def resume(self, request_id):
-                world.events.append(("resume", request_id))
-
-        def sleep(seconds):
-            self.now += seconds
+            # Quoted with a space, as systemd prints such a value.
+            return {
+                "MainPID": str(os.getpid()),
+                "ActiveState": "active",
+                "Environment": f'"PYTHONPATH={src}" "OTHER=a b"',
+            }[name]
 
         monkeypatch.setattr(restart, "run", run)
         monkeypatch.setattr(restart, "unit_property", unit_property)
-        monkeypatch.setattr(restart, "Maintenance", Maintenance)
-        monkeypatch.setattr(restart, "healthy", lambda url, **_: healthy)
-        monkeypatch.setattr(restart.time, "sleep", sleep)
-        monkeypatch.setattr(restart.time, "monotonic", lambda: self.now)
+        monkeypatch.setattr(restart, "healthy", lambda url, **_: self.healthy)
+        monkeypatch.setattr(restart.time, "sleep", lambda seconds: None)
+        # Fresh service receipts before each status, as the services' reporters
+        # would write them while maintenance is paused and nothing is running.
+        real_quiescent = restart.Maintenance.quiescent
+
+        def quiescent(maintenance, request_id):
+            self.write_receipts(request_id)
+            return real_quiescent(maintenance, request_id)
+
+        monkeypatch.setattr(restart.Maintenance, "quiescent", quiescent)
+
+    def write_receipts(self, request_id):
+        value = {
+            "request_id": request_id, "paused": True, "active": 0, "serving": True,
+            "quiescent": True, "pid": os.getpid(),
+            "process_birth": m.process_birth(os.getpid()),
+            "observed_at_utc": m.datetime.now(m.UTC).isoformat(),
+        }
+        with m.directory(self.control) as fd:
+            for role in ("main", "voice"):
+                m.write_json(fd, role + ".json", value | {"role": role})
+
+    def request(self):
+        try:
+            return json.loads((self.control / "request.json").read_text())
+        except FileNotFoundError:
+            return None
+
+    def main(self, *extra):
+        return restart.main([*self.args, *extra])
+
+    def maintenance(self):
+        args = restart.argparse.Namespace(
+            workdir=str(self.workdir), control_dir="data/.maintenance",
+            python=sys.executable, user=self.args[self.args.index("--user") + 1],
+        )
+        return restart.Maintenance(args)
 
 
-def _main(*extra):
-    return restart.main(["--healthz-url", "http://127.0.0.1:18093/healthz",
-                         "--poll-seconds", "10", *extra])
+def test_full_restart_under_real_maintenance_and_lock(monkeypatch, tmp_path):
+    host = Host(monkeypatch, tmp_path)
+    assert host.main() == 0
+    assert host.restarts == ["localplaud.service"]
+    assert host.request() is None  # resumed
+    assert not host.state.exists()
 
 
-def test_parses_needrestart_batch_output(monkeypatch):
-    World(monkeypatch)
-    assert restart.units_needing_restart() == ["localplaud.service"]
-
-
-def test_nothing_to_do_touches_nothing(monkeypatch, capsys):
-    world = World(monkeypatch, listed="NEEDRESTART-SVC: dbus.service\n")
-    assert _main() == 0
-    assert world.events == []
+def test_nothing_listed_touches_nothing(monkeypatch, tmp_path, capsys):
+    host = Host(monkeypatch, tmp_path, units="other.service")
+    assert host.main() == 0
+    assert host.restarts == [] and host.request() is None
     assert "nothing to do" in capsys.readouterr().out
 
 
-def test_dry_run_decides_without_maintenance_or_restart(monkeypatch, capsys):
-    world = World(monkeypatch)
-    assert _main("--dry-run") == 0
-    assert world.events == []
-    assert "dry run: would begin maintenance" in capsys.readouterr().out
+def test_dry_run_and_failed_health_precheck_begin_nothing(monkeypatch, tmp_path, capsys):
+    host = Host(monkeypatch, tmp_path)
+    assert host.main("--dry-run") == 0
+    assert host.request() is None and host.restarts == []
+    host.healthy = False
+    assert host.main() == 2
+    assert host.request() is None and host.restarts == []
+    assert "does not answer before restarting" in capsys.readouterr().out
 
 
-def test_restarts_only_the_listed_unit_after_quiescence(monkeypatch):
-    listed = NEEDRESTART + "NEEDRESTART-SVC: localplaud-voice.service\n"
-    world = World(monkeypatch, listed=listed, quiet_after=2)
-    assert _main() == 0
-    assert world.events == [
-        ("begin",),
-        ("restart", "localplaud.service"),
-        ("restart", "localplaud-voice.service"),
-        ("resume", "a" * 32),
-    ]
-    # It waited, polling, while a repair runner was still alive.
-    assert world.status_calls == 3
+def test_a_resume_after_quiescence_is_caught_by_the_fence(monkeypatch, tmp_path, capsys):
+    host = Host(monkeypatch, tmp_path)
+    real_quiescent = restart.Maintenance.quiescent
+
+    def quiescent_then_operator_resumes(maintenance, request_id):
+        result = real_quiescent(maintenance, request_id)
+        assert maintenance.cli("resume", "--request-id", request_id).returncode == 0
+        return result
+
+    monkeypatch.setattr(restart.Maintenance, "quiescent", quiescent_then_operator_resumes)
+    assert host.main() == 2
+    assert host.restarts == []  # never restarted after maintenance was lifted
+    assert "request changed before the restart" in capsys.readouterr().out
+    assert host.request() is None and not host.state.exists()
 
 
-def test_waiting_too_long_resumes_without_restarting(monkeypatch, capsys):
-    world = World(monkeypatch, quiet_after=10_000)
-    assert _main("--wait-minutes", "1") == 3
-    assert ("restart", "localplaud.service") not in world.events
-    assert world.events[-1] == ("resume", "a" * 32)
-    assert "not quiescent in time" in capsys.readouterr().out
+def test_the_fence_blocks_a_concurrent_resume_during_the_restart(monkeypatch, tmp_path):
+    host = Host(monkeypatch, tmp_path)
+    blocked = []
+
+    def operator_tries_to_resume():
+        request_id = host.request()["request_id"]
+        result = host.maintenance().cli("resume", "--request-id", request_id)
+        blocked.append((result.returncode, host.request() is not None))
+
+    host.on_restart = operator_tries_to_resume
+    assert host.main() == 0
+    # The CLI could not take the control lock while the units restarted.
+    assert blocked and blocked[0][0] != 0 and blocked[0][1] is True
+    assert host.request() is None
 
 
-def test_failed_health_check_resumes_and_exits_non_zero(monkeypatch):
-    world = World(monkeypatch, healthy=False)
-    assert _main() == 4
-    assert world.events[-1] == ("resume", "a" * 32)
+def test_resume_is_retried(monkeypatch, tmp_path):
+    host = Host(monkeypatch, tmp_path)
+    real_cli = restart.Maintenance.cli
+    failures = {"resume": 2}
+
+    def flaky(maintenance, *action):
+        if action[0] == "resume" and failures["resume"]:
+            failures["resume"] -= 1
+            return SimpleNamespace(returncode=2, stdout="")
+        return real_cli(maintenance, *action)
+
+    monkeypatch.setattr(restart.Maintenance, "cli", flaky)
+    assert host.main() == 0
+    assert host.request() is None and not host.state.exists()
 
 
-def test_voice_unit_that_does_not_come_back_fails(monkeypatch):
-    listed = "NEEDRESTART-SVC: localplaud-voice.service\n"
-    world = World(monkeypatch, listed=listed, voice_active=False)
-    assert _main() == 4
-    assert world.events[-1] == ("resume", "a" * 32)
+def test_a_failed_resume_is_recovered_by_the_next_run(monkeypatch, tmp_path, capsys):
+    host = Host(monkeypatch, tmp_path)
+    real_cli = restart.Maintenance.cli
+
+    def resume_always_fails(maintenance, *action):
+        if action[0] == "resume":
+            return SimpleNamespace(returncode=2, stdout="")
+        return real_cli(maintenance, *action)
+
+    monkeypatch.setattr(restart.Maintenance, "cli", resume_always_fails)
+    assert host.main() == 5
+    pending = host.request()["request_id"]
+    assert host.state.read_text() == pending
+    assert "RESUME FAILED" in capsys.readouterr().out
+
+    monkeypatch.setattr(restart.Maintenance, "cli", real_cli)
+    host.listed = LISTED.format(units="other.service")
+    assert host.main() == 0
+    assert host.request() is None and not host.state.exists()
 
 
-def test_maintenance_already_running_is_left_alone(monkeypatch, capsys):
-    world = World(monkeypatch, begin_fails=True)
-    assert _main() == 2
-    # Never resumes (or restarts under) someone else's maintenance request.
-    assert world.events == []
-    assert "failed: maintenance begin failed" in capsys.readouterr().out
+def test_a_stop_signal_while_waiting_still_resumes(monkeypatch, tmp_path):
+    host = Host(monkeypatch, tmp_path)
+
+    def stopped(*_args):
+        raise SystemExit(143)
+
+    monkeypatch.setattr(restart.Maintenance, "quiescent", lambda *a: (False, None))
+    monkeypatch.setattr(restart.time, "sleep", stopped)
+    with pytest.raises(SystemExit):
+        host.main()
+    assert host.restarts == []
+    assert host.request() is None and not host.state.exists()
 
 
-def test_status_that_cannot_be_read_is_never_quiescent(monkeypatch):
-    args = SimpleNamespace(user="sky", python="/venv/python", control_dir="data/.maintenance",
-                           workdir="/srv/app")
-    monkeypatch.setattr(restart, "service_environment", lambda: {"PYTHONPATH": "/rel/src"})
-    monkeypatch.setattr(restart, "unit_property", lambda unit, name: "4242")
-    seen = []
+def test_maintenance_begun_by_someone_else_is_left_alone(monkeypatch, tmp_path, capsys):
+    host = Host(monkeypatch, tmp_path)
+    assert host.maintenance().cli("begin").returncode == 0
+    theirs = host.request()["request_id"]
+    assert host.main() == 2
+    assert host.request()["request_id"] == theirs
+    assert host.restarts == [] and not host.state.exists()
+    assert "already begun by someone else" in capsys.readouterr().out
 
-    def fake_run(command, **kwargs):
-        seen.append(command)
-        return SimpleNamespace(returncode=2, stdout="Maintenance precondition unconfirmed")
 
-    monkeypatch.setattr(restart.subprocess, "run", fake_run)
-    quiet, report = restart.Maintenance(args).quiescent()
-    assert (quiet, report) == (False, None)
-    # Runs as the service user with the deployed release's code.
-    assert seen[0][:5] == ["runuser", "-u", "sky", "--", "env"]
-    assert "PYTHONPATH=/rel/src" in seen[0]
+def test_an_ambiguous_begin_adopts_the_request_it_created(monkeypatch, tmp_path):
+    host = Host(monkeypatch, tmp_path)
+    real_cli = restart.Maintenance.cli
+
+    def begin_loses_its_output(maintenance, *action):
+        result = real_cli(maintenance, *action)
+        if action[0] == "begin":
+            return SimpleNamespace(returncode=1, stdout="")
+        return result
+
+    monkeypatch.setattr(restart.Maintenance, "cli", begin_loses_its_output)
+    assert host.main() == 0
+    assert host.restarts == ["localplaud.service"]
+    assert host.request() is None and not host.state.exists()
+
+
+def test_strict_status_checks_without_receipt_helper(monkeypatch, tmp_path):
+    spec2 = importlib.util.spec_from_file_location(
+        "lmr_plain", ROOT / "scripts/deploy/localplaud_maintenance_restart.py"
+    )
+    plain = importlib.util.module_from_spec(spec2)
+    spec2.loader.exec_module(plain)
+    monkeypatch.setattr(plain, "unit_property", lambda unit, name: "1" if name == "MainPID" else "")
+    maintenance = plain.Maintenance(plain.argparse.Namespace(
+        workdir=str(tmp_path), control_dir="c", python=sys.executable, user="nobody"))
+    good = {
+        "quiescent": True, "request_id": "a" * 32,
+        "services": {"main": {"current_and_quiescent": True},
+                     "voice": {"current_and_quiescent": True}},
+        "runners": [],
+    }
+    for report, code, expected in [
+        (good, 0, True),
+        (good, 2, False),
+        (good | {"request_id": "b" * 32}, 0, False),
+        (good | {"runners": [{"alive": True}]}, 0, False),
+        (good | {"runners": "none"}, 0, False),
+        ({"quiescent": True}, 0, False),
+    ]:
+        monkeypatch.setattr(
+            plain.Maintenance, "cli",
+            lambda self, *a, r=report, c=code: SimpleNamespace(returncode=c, stdout=json.dumps(r)),
+        )
+        assert maintenance.quiescent("a" * 32)[0] is expected
+    monkeypatch.setattr(plain.Maintenance, "cli",
+                        lambda self, *a: SimpleNamespace(returncode=2, stdout="not json"))
+    assert maintenance.quiescent("a" * 32) == (False, None)
+
+
+def test_environment_parsing_keeps_quoted_values():
+    env = restart.parse_environment('"PYTHONPATH=/srv/rel a/src:/srv/b" HOME=/x "Q=c d"')
+    assert env == {"PYTHONPATH": "/srv/rel a/src:/srv/b", "HOME": "/x", "Q": "c d"}
+
+
+def test_unit_timeout_covers_the_worst_case():
+    unit = (ROOT / "scripts/deploy/localplaud-maintenance-restart.service").read_text()
+    minutes = int(re.search(r"TimeoutStartSec=(\d+)min", unit).group(1))
+    worst = (
+        30 * 60  # quiescence wait
+        + 2 * restart.RESTART_TIMEOUT
+        + restart.HEALTH_ATTEMPTS * (restart.HEALTH_DELAY + 5)
+        + sum(2.0 * 2 ** i for i in range(5))  # resume retries
+    )
+    assert minutes * 60 > worst
+    assert "EnvironmentFile=" in unit and "--healthz-url" not in unit
 
 
 @pytest.mark.parametrize("name", ["localplaud.service", "localplaud-voice.service"])
 def test_needrestart_config_excludes_both_units(name):
-    import re
-
-    conf = (Path(__file__).parents[1] / "scripts/deploy/needrestart-91-localplaud.conf").read_text()
+    conf = (ROOT / "scripts/deploy/needrestart-91-localplaud.conf").read_text()
     pattern = re.search(r"qr\((.+)\)\}", conf).group(1)
     assert re.fullmatch(pattern, name)
     assert not re.fullmatch(pattern, "localplaud-maintenance-restart.service")

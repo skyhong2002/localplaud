@@ -135,22 +135,39 @@ them through maintenance:
 ```sh
 sudo install -m 755 scripts/deploy/localplaud_maintenance_restart.py /usr/local/sbin/localplaud-maintenance-restart
 sudo install -m 644 scripts/deploy/needrestart-91-localplaud.conf /etc/needrestart/conf.d/91-localplaud.conf
+echo 'LOCALPLAUD_HEALTHZ_URL=http://<listen address>:<port>/healthz' | sudo tee /etc/default/localplaud-maintenance-restart
 sudo install -m 644 scripts/deploy/localplaud-maintenance-restart.{service,timer} /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now localplaud-maintenance-restart.timer
-sudo /usr/bin/python3 -I /usr/local/sbin/localplaud-maintenance-restart --healthz-url http://<host>:<port>/healthz --dry-run
+sudo env LOCALPLAUD_HEALTHZ_URL=... /usr/bin/python3 -I /usr/local/sbin/localplaud-maintenance-restart --dry-run
 ```
 
 The script exits 0 when no localplaud unit is listed by `needrestart -b`.
-Otherwise it begins maintenance as the service user with the deployed release's
-`PYTHONPATH`, and waits up to 30 minutes for `status` to be quiescent. That
-includes no live repair runner. It then restarts only the listed units, checks
-`/healthz` and resumes. It never aborts work. If quiescence does not come in time
-(exit 3), the health check fails (exit 4), or anything else fails (exit 2), it
-resumes and the unit shows as failed. If maintenance is already begun by someone
-else it exits 2 without touching it. The timer runs at 05:15 (plus up to 5
-minutes), inside the 05:00-09:00 block that had no processing over the last 30
-days and clear of UniCourse's 04:22-04:45 refresh and apt-daily-upgrade.
+Otherwise:
+
+1. `/healthz` must answer first, so a wrong URL never leads to a restart.
+2. It begins maintenance as the service user, with the deployed release's
+   `PYTHONPATH` read from systemd. It never touches a request someone else
+   began.
+3. It records its request id in a root-owned state file
+   (`/var/lib/localplaud-maintenance-restart/request`).
+4. It waits up to 30 minutes for `status` to be strictly quiescent for that
+   request: both services current and drained, and no live repair runner.
+5. It takes the maintenance control lock as the service user, through a helper
+   that confirms the request is still its own and holds the lock while the
+   listed units restart. A concurrent `resume` or repair-runner registration
+   therefore cannot slip in between.
+6. It checks health and resumes, retrying with backoff.
+
+It never aborts work. A timeout (exit 3), failed health check (4), failed
+resume (5) or other failure (2) resumes and the unit shows as failed.
+SIGTERM/SIGHUP go through the same cleanup. If a run dies before resuming, the
+next run finds its own request in the state file and resumes it first. The
+timer runs at 05:15 (plus up to 5 minutes), inside the 05:00-09:00 block that
+had no processing over the last 30 days and clear of UniCourse's 04:22-04:45
+refresh and apt-daily-upgrade. `TimeoutStartSec=60min` covers the worst case.
 
 Rollback: `sudo rm /etc/needrestart/conf.d/91-localplaud.conf` and
-`sudo systemctl disable --now localplaud-maintenance-restart.timer`.
+`sudo systemctl disable --now localplaud-maintenance-restart.timer`. If the
+unit failed with exit 5, check `maintenance status` and resume the request
+named in the state file by hand.

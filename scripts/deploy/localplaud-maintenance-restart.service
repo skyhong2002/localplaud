@@ -4,7 +4,11 @@ After=localplaud.service
 
 [Service]
 Type=oneshot
-# Waits up to 30 minutes for quiescence; never aborts work in progress.
-ExecStart=/usr/bin/python3 -I /usr/local/sbin/localplaud-maintenance-restart --healthz-url http://100.78.158.33:18093/healthz
-TimeoutStartSec=45min
+# LOCALPLAUD_HEALTHZ_URL=http://<listen address>:<port>/healthz
+EnvironmentFile=/etc/default/localplaud-maintenance-restart
+ExecStart=/usr/bin/python3 -I /usr/local/sbin/localplaud-maintenance-restart
+# Worst case: 30 min for quiescence, 2 x 7 min restarts, ~1 min health check
+# and ~1 min of resume retries. SIGTERM still runs the resume on the way out.
+TimeoutStartSec=60min
+KillMode=mixed
 UMask=0077
