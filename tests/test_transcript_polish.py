@@ -1074,15 +1074,28 @@ def test_a_truncated_chunk_is_halved_until_it_fits():
     assert "max_output_tokens" in result["detail"]["last_split_reason"]
 
 
-def test_one_segment_that_still_does_not_fit_fails_clearly():
-    from localplaud.llm.base import LLMError, LLMOutputTruncated, LLMTransientError
+def test_one_segment_that_still_does_not_fit_keeps_its_original_text():
+    provider = ReasoningPolisher(fits=1)
+    transcript = _segments(3)
+    # Segment 1 never fits, even alone; the others are corrected normally.
+    original_complete = provider.complete
 
-    provider = ReasoningPolisher(fits=0)
-    with pytest.raises(LLMError, match="splitting cannot help") as raised:
-        polish_transcript(_segments(2), Settings(), provider=provider)
-    # A clear, non-retryable stage error; not an endless split or a transient retry.
-    assert not isinstance(raised.value, (LLMOutputTruncated, LLMTransientError))
-    assert len(provider.max_tokens) == 2  # the pair, then the first segment alone
+    def complete(prompt, **kwargs):
+        from localplaud.llm.base import LLMOutputTruncated
+
+        if any(t["id"] == 1 for t in json.loads(prompt)["target_segments"]):
+            provider.max_tokens.append(kwargs["max_tokens"])
+            raise LLMOutputTruncated("OpenAI LLM: response incomplete (max_output_tokens)")
+        return original_complete(prompt, **kwargs)
+
+    provider.complete = complete
+    result = polish_transcript(transcript, Settings(), provider=provider)
+    texts = [s.text for s in result["transcript"].segments]
+    assert texts == ["我第0段", "我我第1段", "我第2段"]  # segment 1 left uncorrected
+    detail = result["detail"]
+    assert detail["truncated_segment_ids"] == [1]
+    assert detail["kept_truncated_segments"] == 1
+    assert "max_output_tokens" in detail["last_split_reason"]
 
 
 def test_reserve_follows_the_lowered_correction_effort_through_the_dispatch_guard(monkeypatch):

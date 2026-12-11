@@ -667,6 +667,7 @@ _ZH_HANT_TW = {
     "Forced alignment was not used": "未使用 forced alignment",
     "timed words": "個具時間戳記的詞",
     "AI-polished transcript": "AI 潤飾逐字稿",
+    "Correction degraded: segment not corrected": "校正降級：此段未校正",
     "revision": "修訂",
     "segments": "個段落",
     "chunks": "個區塊",
