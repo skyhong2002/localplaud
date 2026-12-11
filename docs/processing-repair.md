@@ -34,27 +34,34 @@ failures are marked `needs_attention` in the manifest, not falsely completed in
 the library.
 
 Maintenance: each recovery registers the runner in the maintenance control
-directory (`runner-<pid>.json`) for exactly as long as it runs, under the same
-lock as `maintenance begin`, and records the digest of the claim it holds. So
-none starts while maintenance is paused (the item waits as
-`waiting_for_maintenance`, without spending an attempt), and `maintenance
-status` is not quiescent while a registered runner process is alive: it lists
+directory for exactly as long as it runs (`runner-<id>.json` and a lock file
+it holds), under the same lock as `maintenance begin`, and records the digest
+of the claim it holds. So none starts while maintenance is paused (the item
+waits as `waiting_for_maintenance`, without spending an attempt), and
+`maintenance status` is not quiescent while a runner holds its lock: it lists
 it under `runners`. A recovery already running finishes, then the runner waits.
-Stop the service only after `status` reports quiescent, as usual. If `ps`
-cannot establish a runner's liveness (for example it times out), `status`
-fails closed rather than report quiescent. An unsafe or unreadable control
-directory also counts as paused, without spending attempts.
+Stop the service only after `status` reports quiescent, as usual. Liveness is
+the kernel lock itself: the kernel drops it when the process ends for any
+reason, so it does not depend on process listings, locale or time zone. If it
+cannot be established, `status` fails closed rather than report quiescent. An
+unsafe or unreadable control directory also counts as paused, without spending
+attempts.
 
-Stopping the runner: SIGTERM, SIGHUP and Ctrl-C end it cleanly. The current
-recovery releases its claim, its running stage closes as interrupted, and the
-recording returns to the normal queue. If the runner is killed outright, its
-record names a dead process: `status` reports it with `"alive": false` and does
-not block, and the daemon (on its next work tick) or the next runner releases
-exactly the claim that record holds, closes the running stage as interrupted
-and requeues the recording. A recording claimed by anyone else is never
-touched. The runner refuses to start when its SQLite database file does not
-exist (a relative path from the wrong directory), or, for another database,
-when the download directory is owned by a different user.
+Stopping the runner: SIGTERM, SIGHUP and Ctrl-C end it cleanly at any point.
+Its claim is released (by its own digest if it still holds it), its running
+stage closes as interrupted, and the recording returns to the normal queue. If
+the runner is killed outright, or is stopped again during that cleanup, its
+record stays with the claim digest while its lock is gone: `status` reports it
+with `"alive": false` and does not block, and the daemon (on its next work
+tick) or the next runner releases exactly that claim, closes the running stage
+as interrupted and requeues the recording. A recording claimed by anyone else
+is never touched, and a runner whose liveness is unknown is left alone.
+
+With accounts enabled, the runner adopts each recording's own workspace, so a
+manifest can name recordings from any account. It refuses to start when its
+SQLite database file does not exist (a relative path from the wrong
+directory), or, for another database, when the download directory is owned by
+a different user.
 
 For an explicitly authorized model migration, set each item's `target_asr_model`.
 An existing local transcript from another model triggers `force=true`; subsequent

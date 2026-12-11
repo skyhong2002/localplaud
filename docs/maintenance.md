@@ -49,9 +49,9 @@ before acting; an explicit concurrent resume invalidates this precondition.
 The receipts cover the main process and voice watcher using this code. The
 operator repair runner (`scripts/maintenance/repair_processing.py`, see
 [processing-repair](processing-repair.md)) registers itself while a recovery is
-running, so `status` also lists `runners` and is not quiescent while one is
-alive, and fails closed if a runner's liveness cannot be established. A record
-left by a killed runner shows `"alive": false` and does not block; the daemon
+running, so `status` also lists `runners` and is not quiescent while one holds
+its kernel lock, and fails closed if that cannot be established. A record left
+by a killed runner shows `"alive": false` and does not block; the daemon
 releases the claim it recorded. The CLI waits up to five seconds for a runner
 that briefly holds the control lock. Other separate CLI/backfill processes, another worker host, and unmanaged
 processes are outside these counts and must be independently excluded or drained

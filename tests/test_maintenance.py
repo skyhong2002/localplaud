@@ -230,44 +230,45 @@ def test_a_repair_runner_is_refused_once_maintenance_began(gate, monkeypatch, ca
     assert not [name for name in os.listdir(gate.path) if name.startswith("runner-")]
 
 
+def _stale_runner(gate, *, lock):
+    import uuid
+
+    nonce = uuid.uuid4().hex
+    with m.directory(gate.path) as fd:
+        if lock == "unknown":
+            os.symlink("/dev/null", gate.path / f"runner-{nonce}.lock")
+        m.write_json(fd, f"runner-{nonce}.json", {
+            "role": "runner", "pid": 4_000_000, "file_id": "recording-1",
+        })
+
+
 def test_a_killed_runner_record_is_reported_stale_and_does_not_block(gate, monkeypatch, capsys):
     cli, status = _status_cli(gate, monkeypatch, capsys)
     cli("begin")
-    with m.directory(gate.path) as fd:
-        m.write_json(fd, f"runner-{os.getpid()}.json", {
-            "role": "runner", "pid": os.getpid(), "process_birth": "an earlier process",
-            "file_id": "recording-1",
-        })
+    _stale_runner(gate, lock="missing")
     rc, result = status()
     assert rc == 0 and result["quiescent"] is True
-    assert result["runners"] == [{"pid": os.getpid(), "file_id": "recording-1", "alive": False}]
+    assert result["runners"] == [{"pid": 4_000_000, "file_id": "recording-1", "alive": False}]
 
 
 def test_status_fails_closed_when_a_runners_liveness_is_unknown(gate, monkeypatch, capsys):
-    cli, _status = _status_cli(gate, monkeypatch, capsys)
+    cli, status = _status_cli(gate, monkeypatch, capsys)
     cli("begin")
-    other = 4_000_000
-    with m.directory(gate.path) as fd:
-        m.write_json(fd, f"runner-{other}.json", {
-            "role": "runner", "pid": other, "process_birth": "x", "file_id": "recording-1",
-        })
-    real = m.process_birth
-
-    def birth(pid):
-        if pid == other:
-            raise ValueError("maintenance process identity unavailable")  # ps timed out
-        return real(pid)
-
-    monkeypatch.setattr(m, "process_birth", birth)
-    value = gate.snapshot() | {"process_birth": real(os.getpid())}
-    with m.directory(gate.path) as fd:
-        for role in ("main", "voice"):
-            m.write_json(fd, role + ".json", value | {"role": role})
-    monkeypatch.setattr(sys, "argv", ["maintenance", "--control-dir", str(gate.path), "status",
-                                      "--main-pid", str(os.getpid()),
-                                      "--voice-pid", str(os.getpid())])
+    _stale_runner(gate, lock="unknown")
     with pytest.raises(ValueError, match="liveness unavailable"):
-        m.main()
+        status()
+
+
+def test_runner_liveness_does_not_depend_on_locale_or_timezone(gate, monkeypatch, capsys):
+    # The kernel lock, not a formatted process start time, decides liveness.
+    cli, status = _status_cli(gate, monkeypatch, capsys)
+    with m.registered_runner(gate.path, "recording-1"):
+        cli("begin")
+        for env in ({"LC_ALL": "zh_TW.UTF-8", "TZ": "Asia/Taipei"}, {"LC_ALL": "C", "TZ": "UTC"}):
+            for key, value in env.items():
+                monkeypatch.setenv(key, value)
+            rc, result = status()
+            assert rc == 2 and [r["alive"] for r in result["runners"]] == [True]
 
 
 def test_cli_waits_briefly_for_a_runner_holding_the_control_lock(gate, monkeypatch, capsys):

@@ -329,7 +329,9 @@ def test_in_process_recovery_runs_the_pipeline_under_its_own_claim(monkeypatch, 
     control = settings.poller.download_dir.parent / ".maintenance"
 
     def registered():
-        return sorted(name for name in os.listdir(control) if name.startswith("runner-"))
+        return sorted(
+            name.rsplit(".", 1)[1] for name in os.listdir(control) if name.startswith("runner-")
+        )
 
     def process_file(file_id, *, force=False, claim_token=None, **_):
         with session_scope() as session:
@@ -345,8 +347,8 @@ def test_in_process_recovery_runs_the_pipeline_under_its_own_claim(monkeypatch, 
     # The pipeline ran under the claim this runner took, with a fresh retry budget.
     assert token and held == token
     assert retries == 0
-    # Maintenance could see this runner while it worked, and not afterwards.
-    assert runners == [f"runner-{os.getpid()}.json"]
+    # Maintenance could see this runner (record and held lock) while it worked.
+    assert runners == ["json", "lock"]
     assert registered() == []
 
 
@@ -411,16 +413,34 @@ def test_notes_recovery_requires_a_local_transcript(monkeypatch, tmp_path):
         repair.run_recovery("one", "generate-notes")
 
 
-def _runner_record(control, *, pid, birth, file_id="one", token=None):
+def _runner_record(control, *, token=None, lock="free", file_id="one"):
+    """A runner record as a runner leaves it; ``lock`` free/held/missing/unknown."""
+    import fcntl
     import hashlib
+    import os
+    import uuid
 
     from localplaud import maintenance as m
 
-    record = {"role": "runner", "pid": pid, "process_birth": birth, "file_id": file_id}
+    nonce = uuid.uuid4().hex
+    record = {"role": "runner", "pid": 4_000_000, "file_id": file_id}
     if token is not None:
         record["claim_sha256"] = hashlib.sha256(token.encode()).hexdigest()
+    held = None
     with m.directory(control, create=True) as fd:
-        m.write_json(fd, f"runner-{pid}.json", record)
+        lock_path = control / f"runner-{nonce}.lock"
+        if lock in ("free", "held"):
+            held = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+            if lock == "held":
+                fcntl.flock(held, fcntl.LOCK_EX)
+            else:
+                os.close(held)
+                held = None
+        elif lock == "unknown":
+            # Not a regular file the runner could own: liveness cannot be established.
+            os.symlink("/dev/null", lock_path)
+        m.write_json(fd, f"runner-{nonce}.json", record)
+    return held
 
 
 def _hold_claim(token, *, status=None):
@@ -444,14 +464,18 @@ def _row_and_stage():
 
     with session_scope() as session:
         row = session.get(PlaudFile, "one")
-        run = next(r for r in row.stage_runs if str(r.stage) == "correct")
-        return str(row.status), row.processing_token, str(run.status), run.error
+        run = next((r for r in row.stage_runs if str(r.stage) == "correct"), None)
+        return (str(row.status), row.processing_token,
+                str(run.status) if run else None, run.error if run else None)
+
+
+def _runner_files(control):
+    import os
+
+    return sorted(n for n in os.listdir(control) if n.startswith("runner-"))
 
 
 def test_a_killed_runners_claim_is_released_by_the_daemon(monkeypatch, tmp_path):
-    import os
-
-    from localplaud import maintenance as m
     from localplaud.poller.poll import recover_dead_runner_claims
 
     settings = _database(monkeypatch, tmp_path)
@@ -459,23 +483,34 @@ def test_a_killed_runners_claim_is_released_by_the_daemon(monkeypatch, tmp_path)
     control = settings.poller.download_dir.parent / ".maintenance"
     token = "c" * 32
     _hold_claim(token)
-    _runner_record(control, pid=os.getpid(), birth="a process that is gone", token=token)
-
-    def gone(pid):
-        raise m.ProcessGone("not alive")
-
-    monkeypatch.setattr(m, "process_birth", gone)
+    _runner_record(control, token=token, lock="free")
     assert recover_dead_runner_claims() == 1
     status, held, stage, error = _row_and_stage()
     assert (status, held, stage) == ("downloaded", None, "failed")
     assert error == "Repair runner stopped; queued for retry."
-    assert not [n for n in os.listdir(control) if n.startswith("runner-")]
+    assert _runner_files(control) == []
+
+
+def test_a_live_runners_claim_is_never_released(monkeypatch, tmp_path):
+    import os
+
+    from localplaud.poller.poll import recover_dead_runner_claims
+
+    settings = _database(monkeypatch, tmp_path)
+    _seed(tmp_path)
+    control = settings.poller.download_dir.parent / ".maintenance"
+    token = "c" * 32
+    _hold_claim(token)
+    held = _runner_record(control, token=token, lock="held")
+    try:
+        assert recover_dead_runner_claims() == 0
+        assert _row_and_stage()[:3] == ("processing", token, "running")
+        assert len(_runner_files(control)) == 2
+    finally:
+        os.close(held)
 
 
 def test_dead_runner_recovery_never_touches_a_claim_it_does_not_own(monkeypatch, tmp_path):
-    import os
-
-    from localplaud import maintenance as m
     from localplaud.poller.poll import recover_dead_runner_claims
 
     settings = _database(monkeypatch, tmp_path)
@@ -483,22 +518,14 @@ def test_dead_runner_recovery_never_touches_a_claim_it_does_not_own(monkeypatch,
     control = settings.poller.download_dir.parent / ".maintenance"
     _hold_claim("d" * 32)
     # Dead runner, but the recording has since been claimed by someone else.
-    _runner_record(control, pid=os.getpid(), birth="gone", token="c" * 32)
-
-    def gone(pid):
-        raise m.ProcessGone("not alive")
-
-    monkeypatch.setattr(m, "process_birth", gone)
+    _runner_record(control, token="c" * 32, lock="missing")
     assert recover_dead_runner_claims() == 0
     assert _row_and_stage()[:3] == ("processing", "d" * 32, "running")
     # The dead runner's record is cleared even though it owned nothing anymore.
-    assert not [n for n in os.listdir(control) if n.startswith("runner-")]
+    assert _runner_files(control) == []
 
 
 def test_a_runner_of_unknown_liveness_keeps_its_claim(monkeypatch, tmp_path):
-    import os
-
-    from localplaud import maintenance as m
     from localplaud.poller.poll import recover_dead_runner_claims
 
     settings = _database(monkeypatch, tmp_path)
@@ -506,20 +533,13 @@ def test_a_runner_of_unknown_liveness_keeps_its_claim(monkeypatch, tmp_path):
     control = settings.poller.download_dir.parent / ".maintenance"
     token = "c" * 32
     _hold_claim(token)
-    _runner_record(control, pid=os.getpid(), birth="whatever", token=token)
-
-    def timed_out(pid):
-        raise ValueError("maintenance process identity unavailable")
-
-    monkeypatch.setattr(m, "process_birth", timed_out)
+    _runner_record(control, token=token, lock="unknown")
     assert recover_dead_runner_claims() == 0
     assert _row_and_stage()[:3] == ("processing", token, "running")
-    assert [n for n in os.listdir(control) if n.startswith("runner-")]
+    assert len(_runner_files(control)) == 2
 
 
 def test_a_stopped_runner_requeues_its_recording_before_exiting(monkeypatch, tmp_path):
-    import os
-
     from localplaud import processing_repair as repair
     from localplaud.db.models import PlaudFile, StageName, StageRun, StageStatus
     from localplaud.db.session import session_scope
@@ -534,8 +554,8 @@ def test_a_stopped_runner_requeues_its_recording_before_exiting(monkeypatch, tmp
         with session_scope() as session:
             session.add(StageRun(file_id=file_id, stage=StageName.correct,
                                  status=StageStatus.running, attempts=1, detail={}))
-        name = f"runner-{os.getpid()}.json"
-        records.append(json.loads((control / name).read_text()))
+        (record,) = [n for n in _runner_files(control) if n.endswith(".json")]
+        records.append(json.loads((control / record).read_text()))
         # As the pipeline does on the way out of a SIGTERM-raised SystemExit.
         pipeline._release_processing(file_id, claim_token)
         raise SystemExit(143)
@@ -545,11 +565,139 @@ def test_a_stopped_runner_requeues_its_recording_before_exiting(monkeypatch, tmp
         repair.run_recovery("one", "reprocess")
     # The registration recorded the claim the daemon would need to release.
     assert len(records[0]["claim_sha256"]) == 64
-    status, held, stage, error = _row_and_stage()
+    status, held, stage, _ = _row_and_stage()
     assert (status, held, stage) == ("downloaded", None, "failed")
     with session_scope() as session:
         assert session.get(PlaudFile, "one").processing_lease_until is None
-    assert not [n for n in os.listdir(control) if n.startswith("runner-")]
+    assert _runner_files(control) == []
+
+
+def test_a_stop_right_after_claiming_releases_the_claim(monkeypatch, tmp_path):
+    from localplaud import maintenance as m
+    from localplaud import processing_repair as repair
+    from localplaud.worker import pipeline
+
+    settings = _database(monkeypatch, tmp_path)
+    _seed(tmp_path)
+    control = settings.poller.download_dir.parent / ".maintenance"
+    original = m.RunnerRegistration.record_claim
+
+    def record_then_stop(self, token):
+        original(self, token)
+        raise SystemExit(143)  # SIGTERM before the pipeline starts
+
+    monkeypatch.setattr(m.RunnerRegistration, "record_claim", record_then_stop)
+    monkeypatch.setattr(pipeline, "process_file", lambda *a, **k: pytest.fail("ran"))
+    with pytest.raises(SystemExit):
+        repair.run_recovery("one", "reprocess")
+    status, held, _, _ = _row_and_stage()
+    # Still holding it: released by its own digest and requeued.
+    assert (status, held) == ("downloaded", None)
+    assert _runner_files(control) == []
+
+
+def test_a_stop_inside_the_claim_function_releases_the_claim(monkeypatch, tmp_path):
+    from localplaud import processing_repair as repair
+    from localplaud.db.models import PlaudFile
+    from localplaud.db.session import session_scope
+    from localplaud.worker import pipeline
+
+    settings = _database(monkeypatch, tmp_path)
+    _seed(tmp_path)
+    control = settings.poller.download_dir.parent / ".maintenance"
+
+    def stop(row):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(pipeline, "reset_pipeline_retry", stop)
+    with pytest.raises(KeyboardInterrupt):
+        repair.run_recovery("one", "reprocess")
+    with session_scope() as session:
+        row = session.get(PlaudFile, "one")
+        assert row.processing_token is None
+        assert str(row.status) == "partial"  # previous status restored
+    assert _runner_files(control) == []
+
+
+def test_a_claim_left_open_by_a_second_stop_stays_recoverable(monkeypatch, tmp_path):
+    from localplaud import processing_repair as repair
+    from localplaud.poller.poll import recover_dead_runner_claims
+    from localplaud.worker import pipeline
+
+    settings = _database(monkeypatch, tmp_path)
+    _seed(tmp_path)
+    control = settings.poller.download_dir.parent / ".maintenance"
+
+    def stop(*_a, **_k):
+        raise SystemExit(143)
+
+    monkeypatch.setattr(pipeline, "process_file", stop)
+    # A second signal interrupts the runner's own cleanup.
+    monkeypatch.setattr(repair, "_close_interrupted", stop)
+    with pytest.raises(SystemExit):
+        repair.run_recovery("one", "reprocess")
+    status, held, _, _ = _row_and_stage()
+    assert status == "processing" and held is not None
+    # The record stays, its lock is free: the daemon releases exactly that claim.
+    assert len(_runner_files(control)) == 2
+    assert recover_dead_runner_claims() == 1
+    assert _row_and_stage()[:2] == ("downloaded", None)
+    assert _runner_files(control) == []
+
+
+def test_runner_adopts_each_recordings_workspace(monkeypatch, tmp_path):
+    from localplaud import processing_repair as repair
+    from localplaud.db.models import FileStatus, PlaudFile, Workspace
+    from localplaud.db.session import session_scope
+    from localplaud.db.tenancy import system_scope, workspace_scope
+    from localplaud.worker import pipeline
+
+    _database(monkeypatch, tmp_path)
+    audio = tmp_path / "theirs.wav"
+    audio.write_bytes(b"RIFF")
+    with system_scope(), session_scope() as session:
+        session.add(Workspace(id=2, name="member"))
+    with workspace_scope(2), session_scope() as session:
+        session.add(PlaudFile(id="theirs", filename="Member", status=FileStatus.partial,
+                              audio_path=str(audio), duration_ms=1000))
+    assert repair.recording_state("theirs").get("missing") is None
+    ran = []
+
+    def process_file(file_id, *, claim_token=None, **_):
+        ran.append(file_id)
+        pipeline._release_processing(file_id, claim_token)
+
+    monkeypatch.setattr(pipeline, "process_file", process_file)
+    repair.run_recovery("theirs", "reprocess")
+    assert ran == ["theirs"]
+
+
+def test_endpoints_keep_500_before_a_claim_and_503_after_it(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+
+    from localplaud.api.app import app
+    from localplaud.db.models import PlaudFile
+    from localplaud.db.session import session_scope
+    from localplaud.worker import pipeline, recovery
+
+    _database(monkeypatch, tmp_path)
+    _seed(tmp_path)
+    client = TestClient(app, raise_server_exceptions=False)
+
+    def unexpected(*_a, **_k):
+        raise ValueError("unknown file one")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(recovery, "_claim", unexpected)
+        assert client.post("/file/one/reprocess").status_code == 500
+
+    def broken(row):
+        raise RuntimeError("database hiccup")
+
+    monkeypatch.setattr(pipeline, "reset_pipeline_retry", broken)
+    assert client.post("/file/one/reprocess").status_code == 503
+    with session_scope() as session:
+        assert session.get(PlaudFile, "one").processing_token is None
 
 
 def test_an_unsafe_control_directory_pauses_instead_of_spending_attempts(monkeypatch, tmp_path):

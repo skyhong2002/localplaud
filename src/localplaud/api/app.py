@@ -5125,7 +5125,7 @@ def export_original_audio(file_id: str):
 def reprocess(file_id: str, force: bool = False, retry_id: str | None = None):
     """Kick off a pipeline re-run for one recording in the background."""
     from ..worker.pipeline import process_file
-    from ..worker.recovery import RecoveryRefused, claim_reprocess
+    from ..worker.recovery import RecoveryRefused, RecoveryStartFailed, claim_reprocess
 
     try:
         claim = claim_reprocess(file_id, retry_id=retry_id)
@@ -5137,7 +5137,7 @@ def reprocess(file_id: str, force: bool = False, retry_id: str | None = None):
             f'<span style="color:var(--{tone})">{escape(str(exc))}</span>',
             status_code=exc.status_code,
         )
-    except Exception:  # noqa: BLE001 - the claim was already released
+    except RecoveryStartFailed:  # the claim was already released
         return HTMLResponse(
             '<span style="color:var(--err)">could not start reprocessing</span>',
             status_code=503,
@@ -5308,7 +5308,11 @@ def generate_recording_notes(
 ):
     """Regenerate notes, mind map, and index without rerunning completed speech stages."""
     from ..worker.pipeline import process_derived_artifacts
-    from ..worker.recovery import RecoveryRefused, claim_notes_regeneration
+    from ..worker.recovery import (
+        RecoveryRefused,
+        RecoveryStartFailed,
+        claim_notes_regeneration,
+    )
 
     if profile_id is not None:
         # Same order as before: missing recording, missing transcript, then profile.
@@ -5324,7 +5328,7 @@ def generate_recording_notes(
         claim = claim_notes_regeneration(file_id)
     except RecoveryRefused as exc:
         return HTMLResponse(str(exc), status_code=exc.status_code)
-    except Exception:  # noqa: BLE001 - the claim was already released
+    except RecoveryStartFailed:  # the claim was already released
         return HTMLResponse("could not start regeneration", status_code=503)
     try:
         worker = tracked_thread(

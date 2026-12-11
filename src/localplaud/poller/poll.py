@@ -504,12 +504,13 @@ def recover_dead_runner_claims() -> int:
     """Release recording claims held by operator repair runners that are gone.
 
     The repair runner registers in the maintenance control directory with the
-    digest of the claim it holds. When ``ps`` proves its process no longer
-    exists, the claim is released only if the recording still carries exactly
-    that token, and its running stages close as interrupted, as for a restart.
-    A runner whose liveness is unknown is left alone. Returns recordings reset.
+    digest of the claim it holds, while holding a kernel lock. Once that lock
+    can be taken the runner is provably gone; its claim is released only if
+    the recording still carries exactly that token, and its running stages
+    close as interrupted, as for a restart. A runner whose liveness is unknown
+    is left alone. Returns recordings reset.
     """
-    from ..maintenance import dead_runner_records, get_gate, remove_runner_record
+    from ..maintenance import dead_runner_records, get_gate, remove_dead_runner_record
 
     path = get_gate().path
     try:
@@ -522,7 +523,8 @@ def recover_dead_runner_claims() -> int:
         file_id, digest = record.get("file_id"), record.get("claim_sha256")
         if isinstance(file_id, str) and isinstance(digest, str):
             recovered += close_runner_claim(file_id, claim_sha256=digest)
-        remove_runner_record(path, name)
+        # Only after the claim is closed, and only if it is still that record.
+        remove_dead_runner_record(path, name, record)
     if recovered:
         log.info("Recovered %d recording(s) from stopped repair runners", recovered)
     return recovered

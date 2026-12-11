@@ -40,6 +40,10 @@ class RecoveryRefused(RuntimeError):
         self.hard = hard
 
 
+class RecoveryStartFailed(RuntimeError):
+    """Preparing a claimed recovery failed; the claim was released again."""
+
+
 @dataclass(frozen=True)
 class RecoveryClaim:
     """A reserved recovery: run it with ``token`` or release it with the rest."""
@@ -145,7 +149,10 @@ def claim_reprocess(file_id: str, *, retry_id: str | None = None) -> RecoveryCla
             changed = retry_id is not None and (row.transcription_retry or {}).get("id") != retry_id
             if not changed:
                 reset_pipeline_retry(row)
-    except Exception:
+    except Exception as exc:
+        claim.release()
+        raise RecoveryStartFailed(str(exc)) from exc
+    except BaseException:
         claim.release()
         raise
     if changed:
@@ -192,7 +199,10 @@ def claim_notes_regeneration(file_id: str) -> RecoveryClaim:
                         detail.pop("mind_map_only", None)
                         run.detail = detail
                 reset_pipeline_retry(row)
-    except Exception:
+    except Exception as exc:
+        claim.release()
+        raise RecoveryStartFailed(str(exc)) from exc
+    except BaseException:
         claim.release()
         raise
     if transcript_missing:

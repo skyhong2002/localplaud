@@ -29,9 +29,6 @@ class MaintenancePaused(RuntimeError):
     pass
 
 
-class ProcessGone(ValueError):
-    """``ps`` positively reported that the process does not exist."""
-
 
 @contextlib.contextmanager
 def directory(path, *, create=False):
@@ -116,9 +113,7 @@ def process_birth(pid):
             child.communicate()
             raise ValueError("maintenance process identity unavailable") from None
     if child.returncode or not output.strip():
-        # Only a completed ps run proves absence; a timeout above stays a plain
-        # ValueError so callers fail closed rather than assume the process died.
-        raise ProcessGone("maintenance process not alive")
+        raise ValueError("maintenance process not alive")
     return output.strip()
 
 
@@ -338,7 +333,7 @@ def tracked_submit(pool, target, *args, **kwargs):
         raise
 
 
-_RUNNER_RECORD = re.compile(r"runner-([1-9][0-9]{0,9})\.json")
+_RUNNER_RECORD = re.compile(r"runner-([0-9a-f]{32})\.json")
 
 
 @contextlib.contextmanager
@@ -369,21 +364,34 @@ def control_lock(fd, *, blocking=False):
         os.close(lock)
 
 
+def _runner_lock_name(nonce):
+    return f"runner-{nonce}.lock"
+
+
 class RunnerRegistration:
-    """A registered runner's record; ``record_claim`` adds the claim it holds."""
+    """A registered runner's record; ``record_claim`` adds the claim it holds.
+
+    ``claim_open`` is true from recording a claim until the runner has released
+    or closed it. A registration whose claim is still open keeps its record on
+    exit, so the daemon can release that claim once the runner is gone.
+    """
 
     def __init__(self, path, name, record):
         self.path, self.name, self.record = path, name, record
+        self.claim_open = False
 
     def record_claim(self, token):
         """Store the claim token's digest so a dead runner's claim can be released."""
         import hashlib
 
-        self.record = self.record | {
-            "claim_sha256": hashlib.sha256(token.encode()).hexdigest(),
-        }
+        record = self.record | {"claim_sha256": hashlib.sha256(token.encode()).hexdigest()}
         with directory(self.path) as fd, control_lock(fd, blocking=True):
-            write_json(fd, self.name, self.record)
+            write_json(fd, self.name, record)
+        self.record = record
+        self.claim_open = True
+
+    def claim_closed(self):
+        self.claim_open = False
 
 
 @contextlib.contextmanager
@@ -391,15 +399,18 @@ def registered_runner(path, file_id):
     """Admit one out-of-service recovery and make maintenance wait for it.
 
     The operator repair runner is a separate process, so the service's receipts
-    cannot count its work. While registered it leaves a private record in the
-    control directory; ``status`` is not quiescent while that process is alive.
-    Registration and ``begin`` take the same lock, so a runner either registers
-    before a request (and is waited for) or sees the request and is refused.
+    cannot count its work. While registered it holds an exclusive lock on its
+    own lock file and leaves a private record in the control directory. The
+    kernel drops that lock when the process ends for any reason, so a lock that
+    can be taken proves the runner gone; no process listing, clock or locale is
+    involved. ``status`` is not quiescent while a runner holds its lock.
+    Registration and ``begin`` take the control lock, so a runner either
+    registers before a request (and is waited for) or sees it and is refused.
     An unsafe or unreadable control directory refuses registration the same way.
-    A record left by a killed runner names a dead process and does not block;
-    ``recover_dead_runner_claims`` releases the claim it recorded.
     """
-    name = f"runner-{os.getpid()}.json"
+    nonce = uuid.uuid4().hex
+    name, lock_name = f"runner-{nonce}.json", _runner_lock_name(nonce)
+    held = None
     try:
         with directory(path, create=True) as fd, control_lock(fd, blocking=True):
             try:
@@ -412,40 +423,96 @@ def registered_runner(path, file_id):
                 raise MaintenancePaused(
                     "Service is draining for maintenance; try again after resume."
                 )
+            held = os.open(lock_name, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                           0o600, dir_fd=fd)
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
             record = {
                 "role": "runner",
                 "pid": os.getpid(),
-                "process_birth": process_birth(os.getpid()),
                 "file_id": str(file_id)[:128],
                 "started_at_utc": datetime.now(UTC).isoformat(),
             }
             write_json(fd, name, record)
     except MaintenancePaused:
+        if held is not None:
+            os.close(held)
         raise
     except (OSError, ValueError) as exc:
+        if held is not None:
+            os.close(held)
         # Without a safe registration maintenance could not see this work.
         raise MaintenancePaused(f"maintenance control directory unavailable: {exc}") from exc
+    registration = RunnerRegistration(path, name, record)
     try:
-        yield RunnerRegistration(path, name, record)
+        yield registration
     finally:
-        remove_runner_record(path, name)
+        try:
+            if not registration.claim_open:
+                with directory(path) as fd, control_lock(fd, blocking=True):
+                    with contextlib.suppress(FileNotFoundError):
+                        os.unlink(name, dir_fd=fd)
+                    with contextlib.suppress(FileNotFoundError):
+                        os.unlink(lock_name, dir_fd=fd)
+                    os.fsync(fd)
+        finally:
+            # Closing drops the lock; a record kept for an open claim is then
+            # provably abandoned and the daemon releases exactly that claim.
+            os.close(held)
 
 
-def remove_runner_record(path, name):
-    if not _RUNNER_RECORD.fullmatch(name):
-        raise ValueError("not a runner record")
-    with directory(path) as fd, control_lock(fd, blocking=True):
-        with contextlib.suppress(FileNotFoundError):
-            os.unlink(name, dir_fd=fd)
-        os.fsync(fd)
+def _runner_alive(fd, nonce):
+    """True while the runner holds its lock, False once provably gone, None if unknown."""
+    try:
+        handle = os.open(_runner_lock_name(nonce), os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
+    except FileNotFoundError:
+        return False  # the lock is created before the record and removed after it
+    except OSError:
+        return None
+    try:
+        info = os.fstat(handle)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            return None
+        try:
+            fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        except OSError:
+            return None
+        return False
+    finally:
+        os.close(handle)
+
+
+def _runner_records(fd):
+    """All runner records with liveness: True, False (provably gone) or None (unknown)."""
+    runners = []
+    for name in sorted(os.listdir(fd)):
+        match = _RUNNER_RECORD.fullmatch(name)
+        if not match:
+            continue
+        record = read_json(fd, name)
+        runners.append({"name": name, "nonce": match.group(1), "record": record,
+                        "alive": _runner_alive(fd, match.group(1))})
+    return runners
+
+
+def _runners(fd):
+    """Registered repair runners: live ones block quiescence, dead ones are stale.
+
+    Liveness that cannot be established fails closed.
+    """
+    runners = []
+    for runner in _runner_records(fd):
+        if runner["alive"] is None:
+            raise ValueError("repair runner liveness unavailable")
+        runners.append({"pid": runner["record"].get("pid"),
+                        "file_id": runner["record"].get("file_id"),
+                        "alive": runner["alive"]})
+    return runners
 
 
 def dead_runner_records(path):
-    """Records of runners whose process positively no longer exists.
-
-    A runner whose liveness cannot be established (for example ``ps`` timing
-    out) is never returned, so its claim is never released early.
-    """
+    """``(name, record)`` of runners that are provably gone; never an unknown one."""
     try:
         with directory(path) as fd, control_lock(fd, blocking=True):
             return [(r["name"], r["record"]) for r in _runner_records(fd) if r["alive"] is False]
@@ -453,40 +520,22 @@ def dead_runner_records(path):
         return []
 
 
-def _runner_records(fd):
-    """All runner records with liveness: True, False (proven gone) or None (unknown)."""
-    runners = []
-    for name in sorted(os.listdir(fd)):
-        match = _RUNNER_RECORD.fullmatch(name)
-        if not match:
-            continue
-        record = read_json(fd, name)
-        pid = int(match.group(1))
-        if record.get("pid") != pid:
-            alive = False  # a record that does not describe its own pid owns nothing
-        else:
-            try:
-                alive = record.get("process_birth") == process_birth(pid)
-            except ProcessGone:
-                alive = False
-            except ValueError:
-                alive = None
-        runners.append({"name": name, "pid": pid, "record": record, "alive": alive})
-    return runners
-
-
-def _runners(fd):
-    """Registered repair runners: live ones block quiescence, dead ones are stale.
-
-    Liveness that cannot be established (``ps`` timing out) fails closed.
-    """
-    runners = []
-    for runner in _runner_records(fd):
-        if runner["alive"] is None:
-            raise ValueError("repair runner liveness unavailable")
-        runners.append({"pid": runner["pid"], "file_id": runner["record"].get("file_id"),
-                        "alive": runner["alive"]})
-    return runners
+def remove_dead_runner_record(path, name, record):
+    """Remove a dead runner's record, only if it is still that same dead runner's."""
+    match = _RUNNER_RECORD.fullmatch(name)
+    if not match:
+        raise ValueError("not a runner record")
+    with directory(path) as fd, control_lock(fd, blocking=True):
+        try:
+            current = read_json(fd, name)
+        except FileNotFoundError:
+            return
+        if current != record or _runner_alive(fd, match.group(1)) is not False:
+            return
+        os.unlink(name, dir_fd=fd)
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(_runner_lock_name(match.group(1)), dir_fd=fd)
+        os.fsync(fd)
 
 
 class MaintenanceMiddleware:
