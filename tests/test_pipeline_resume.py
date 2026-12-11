@@ -1740,3 +1740,87 @@ def test_timestamp_validation_preserves_forced_evidence_only_for_reused_asr(
             assert run.detail["timing_validation"]["forced_alignment"] is False
             assert row.local_transcript.segments == segments
         assert calls == ([1] if force else [])
+
+
+def test_correction_degradation_survives_reuse_and_does_not_retry(monkeypatch, tmp_path):
+    _reset_db(monkeypatch, tmp_path)
+    from localplaud.asr.base import Segment
+    from localplaud.asr.base import Transcript as AsrTranscript
+    from localplaud.config import get_settings
+    from localplaud.db.models import PlaudFile, StageName, StageRun, Transcript, TranscriptRevision
+    from localplaud.db.session import init_db, session_scope
+    from localplaud.worker import pipeline, polish
+
+    init_db()
+    audio = tmp_path / "speech.wav"
+    audio.write_bytes(b"fixture")
+    segments = [
+        {"text": "口琴社要辦銀心派對", "start": 1.0, "end": 2.0, "speaker": "SPEAKER_00"},
+        {"text": "很長很長的一段", "start": 3.0, "end": 9.0, "speaker": "SPEAKER_01"},
+    ]
+    with session_scope() as session:
+        session.add(PlaudFile(id="degraded", origin="local", audio_path=str(audio),
+                              filename="fixture"))
+        raw = Transcript(file_id="degraded", source="local", provider="fake", language="zh",
+                         segments=segments, text="\n".join(s["text"] for s in segments))
+        session.add(raw)
+        session.flush()
+        session.add(TranscriptRevision(file_id="degraded", base_transcript_id=raw.id, revision=1,
+                                       source="local", kind="speech_cleanup", segments=segments,
+                                       text=raw.text))
+    settings = get_settings().model_copy(deep=True)
+    for stage in ("transcribe", "align", "diarize", "summarize", "mind_map", "index"):
+        setattr(settings.pipeline, stage, False)
+    settings.pipeline.polish = True
+    calls = []
+
+    def correct(transcript, _settings, **kwargs):
+        calls.append(1)
+        return {
+            "transcript": AsrTranscript(
+                segments=[
+                    Segment(text="口琴社要辦迎新派對", start=1, end=2, speaker="SPEAKER_00"),
+                    Segment(text="很長很長的一段", start=3, end=9, speaker="SPEAKER_01"),
+                ],
+                language="zh",
+            ),
+            "provider": "fake",
+            "model": "test-model",
+            "prompt_version": polish.PROMPT_VERSION,
+            # Segment 1's correction never fit the output budget.
+            "detail": {"truncated_segment_ids": [1], "kept_truncated_segments": 1,
+                       "review": {"truncated_segment_ids": [1]}},
+        }
+
+    monkeypatch.setattr(pipeline.polish, "polish_transcript", correct)
+    monkeypatch.setattr(pipeline, "_ensure_generated_title", lambda *a: False)
+
+    def correct_run():
+        with session_scope() as session:
+            row = session.get(PlaudFile, "degraded")
+            run = next(r for r in row.stage_runs if r.stage == StageName.correct)
+            return str(run.status), dict(run.detail), row.pipeline_retry_count
+
+    pipeline.process_file("degraded", settings)
+    status, detail, retries = correct_run()
+    assert status == "completed" and retries == 0
+    assert detail["truncated_segment_ids"] == [1]
+    with session_scope() as session:
+        current = session.get(PlaudFile, "degraded").corrected_transcript_for_source("local")
+        assert current.resolved_profile_snapshot["correction_degraded"] == {
+            "polish": [1], "review": [1]
+        }
+
+    # A later run reuses the correction; its degradation stays visible.
+    pipeline.process_file("degraded", settings)
+    assert calls == [1]
+    status, detail, retries = correct_run()
+    assert status == "completed" and detail["reused"] is True and retries == 0
+    assert detail["truncated_segment_ids"] == [1]
+    assert detail["review"] == {"truncated_segment_ids": [1]}
+    with session_scope() as session:
+        from localplaud.api.app import _correction_degraded_segments
+
+        runs = session.get(PlaudFile, "degraded").stage_runs
+        assert _correction_degraded_segments(runs) == [1]
+        assert all(isinstance(run, StageRun) for run in runs)

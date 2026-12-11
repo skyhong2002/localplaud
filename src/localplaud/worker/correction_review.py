@@ -9,7 +9,6 @@ from difflib import SequenceMatcher
 
 from ..llm.base import (
     LLMContentFiltered,
-    LLMError,
     LLMOutputInvalid,
     LLMOutputTruncated,
     LLMTimeout,
@@ -187,19 +186,25 @@ def review_corrections(
     def review_with_split(batch):
         """Review one batch; a malformed or timed-out large batch is halved, never skipped.
 
-        Every edit still needs an explicit decision, so a single edit that cannot be
-        reviewed fails the stage exactly as before.
+        Every edit still needs an explicit decision. A single edit whose review is
+        refused (content filter) or still cut off by the output budget is recorded
+        as not applied, so its source wording stays; any other single-edit failure
+        fails the stage.
         """
         try:
             return [ask(batch)], 1
         except (LLMOutputInvalid, LLMOutputTruncated, LLMTimeout) as exc:
             if len(batch) <= 1:
                 if isinstance(exc, LLMOutputTruncated):
-                    raise LLMError(
-                        f"correction review: one edit still exceeds the output budget "
-                        f"({exc}); splitting cannot help, so the stage fails here "
-                        "(a later stage retry repeats the same request)"
-                    ) from exc
+                    # The review of this one edit does not fit the output budget.
+                    # Unreviewed edits are never applied; the source wording stays.
+                    decision = {
+                        "id": batch[0]["id"],
+                        "approve": False,
+                        "reason": "Review exceeded the output budget; edit not applied.",
+                        "truncated": True,
+                    }
+                    return [([decision], 0, 0)], 1
                 if isinstance(exc, LLMContentFiltered):
                     # The provider refuses to look at this one edit's text. An edit
                     # nobody could review is not applied; the source wording stays.
@@ -244,6 +249,7 @@ def review_corrections(
     request_count = sum(count for *_, count, _ in reviewed)
     split_count = sum(splits for *_, splits in reviewed)
     accepted = {d["id"] for d in decisions if d["approve"]}
+    truncated_ids = {d["id"] for d in decisions if d.get("truncated")}
     # Rebuild from source only after ALL batches validate. Rejected edits cannot
     # erase unrelated accepted corrections, and offsets always address raw text.
     for i, segment in enumerate(candidate.segments):
@@ -264,4 +270,7 @@ def review_corrections(
         "output_chars": output_chars,
         "rejected_segment_ids": sorted({e["segment_id"] for e in edits if e["id"] not in accepted}),
         "rejected_edit_ids": [e["id"] for e in edits if e["id"] not in accepted],
+        "truncated_segment_ids": sorted(
+            {e["segment_id"] for e in edits if e["id"] in truncated_ids}
+        ),
     }

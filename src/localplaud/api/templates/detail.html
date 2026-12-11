@@ -171,6 +171,15 @@
       {% endif %}
       {% if f.transcript or f.imported_transcript %}
       {% if f.transcript %}
+      {% if f.correction_degraded %}
+      <div class="recording-alert ws-degraded" role="status" data-correction-degraded>
+        {{ icon('alert') }}
+        <div class="recording-alert-body">
+          <strong>{{ t('Correction degraded: segment not corrected') }}</strong>
+          <div class="sub">{{ t('These segments kept their original wording because their correction did not fit the model output limit. The rest of the transcript and the notes are unaffected.') }} {% for index in f.correction_degraded[:12] %}#{{ index + 1 }}{% if not loop.last %}, {% endif %}{% endfor %}{% if f.correction_degraded|length > 12 %}, …{% endif %}</div>
+        </div>
+      </div>
+      {% endif %}
       {% if f.diarization.degraded %}
       <div class="recording-alert ws-degraded" role="status" data-diarization-degraded>
         {{ icon('alert') }}

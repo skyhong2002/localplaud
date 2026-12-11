@@ -307,10 +307,62 @@ def test_a_truncated_review_batch_is_halved(monkeypatch):
     assert [s.text for s in result["transcript"].segments][:2] == ["社團迎新派對", "好"]
 
 
-def test_one_edit_whose_review_still_does_not_fit_fails_clearly(monkeypatch):
-    from localplaud.llm.base import LLMError
-
+def test_one_edit_whose_review_still_does_not_fit_is_not_applied(monkeypatch):
     reviewer = TruncatingReviewer(fits=0)
     monkeypatch.setattr("localplaud.worker.polish.build_llm", lambda _cfg: reviewer)
-    with pytest.raises(LLMError, match="one edit still exceeds the output budget.*cannot help"):
-        polish_transcript(source(), Settings())
+    result = polish_transcript(source(), Settings())
+    # Unreviewed edits are never published: both segments keep their source text.
+    assert [s.text for s in result["transcript"].segments][:2] == ["社團銀心派對", "一下"]
+    review = result["detail"]["review"]
+    assert review["truncated_segment_ids"] == [0, 1]
+    assert all(d["approve"] is False and d["truncated"] for d in review["decisions"])
+
+
+def test_processing_details_mark_uncorrected_segments_as_degraded():
+    from localplaud.api.app import templates
+    from localplaud.i18n import translator
+
+    stage = {
+        "name": "correct",
+        "status": "completed",
+        "provider": "ai-gateway",
+        "model": "sky-quality",
+        "error": None,
+        "detail": {
+            "strategy": "contextual-propose-review",
+            "truncated_segment_ids": [4],
+            "review": {"truncated_segment_ids": [1, 4]},
+        },
+    }
+    f = {"id": "one", "stages": [stage], "usage": {"attempts": [], "latency_ms": 0}}
+    html = templates.env.get_template("_processing_details.html").render(
+        f=f, retry=None, t=translator("zh-Hant-TW")
+    )
+    assert "data-correction-degraded" in html
+    assert "校正降級：此段未校正" in html
+    assert "2 個段落 (#2, #5)" in html
+
+    stage["detail"] = {"strategy": "contextual-propose-review"}
+    html = templates.env.get_template("_processing_details.html").render(
+        f=f, retry=None, t=translator("zh-Hant-TW")
+    )
+    assert "data-correction-degraded" not in html
+
+
+def test_recording_level_degradation_reads_only_completed_correction():
+    from types import SimpleNamespace
+
+    from localplaud.api.app import _correction_degraded_segments
+
+    def run(status, detail):
+        return SimpleNamespace(stage="correct", status=status, detail=detail)
+
+    assert _correction_degraded_segments([
+        run("completed", {"truncated_segment_ids": [3, 1], "review": {"truncated_segment_ids": [1, 7]}})
+    ]) == [1, 3, 7]
+    # Malformed or unrelated values never break the page.
+    assert _correction_degraded_segments([
+        run("completed", {"truncated_segment_ids": ["x", -1, None], "review": "oops"})
+    ]) == []
+    assert _correction_degraded_segments([run("running", {"truncated_segment_ids": [1]})]) == []
+    assert _correction_degraded_segments([]) == []

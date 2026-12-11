@@ -131,6 +131,8 @@ def _propose_corrections(
     kept_missing = 0
     kept_emptied = 0
     kept_invalid = 0
+    # Segments whose correction did not fit the output budget even on their own.
+    truncated_segment_ids: list[int] = []
     remapped_chunks = 0
     last_split_reason: str | None = None
     output_chars = 0
@@ -183,6 +185,7 @@ def _propose_corrections(
     def process_range(_index: int, first: tuple[int, int]) -> None:
         nonlocal calls, attempts, split_retries, kept_source, kept_missing, kept_emptied
         nonlocal kept_invalid, remapped_chunks, last_split_reason, output_chars
+        nonlocal truncated_segment_ids
         nonlocal request_input_chars, response_output_chars, target_segments_completed
         nonlocal unfinished
         stack = [first]
@@ -297,14 +300,19 @@ def _propose_corrections(
                         by_id[index] = str(source[index].get("text") or "").strip()
             except LLMOutputTruncated as exc:
                 # The reply ran out of output tokens: a smaller request fits. One
-                # segment that still does not fit fails the stage clearly instead
-                # of being split without end.
+                # segment that still does not fit keeps its original timed text
+                # (already in ``polished``) and is reported as an uncorrected
+                # degradation, so correction completes and notes are not blocked;
+                # resending the same request would only be truncated again.
                 if end - start <= 1:
-                    raise LLMError(
-                        f"transcript polish: segment {start} still exceeds the output "
-                        f"budget on its own ({exc}); splitting cannot help, so the stage "
-                        "fails here (a later stage retry repeats the same request)"
-                    ) from exc
+                    with lock:
+                        kept_source += len(target_indexes)
+                        truncated_segment_ids.extend(target_indexes)
+                        last_split_reason = str(exc)
+                        target_segments_completed += len(target_indexes)
+                        unfinished -= 1
+                        report_progress()
+                    continue
                 midpoint = start + (end - start) // 2
                 stack[0:0] = [(start, midpoint), (midpoint, end)]
                 with lock:
@@ -408,6 +416,8 @@ def _propose_corrections(
             "kept_missing_segments": kept_missing,
             "kept_emptied_segments": kept_emptied,
             "kept_invalid_segments": kept_invalid,
+            "kept_truncated_segments": len(truncated_segment_ids),
+            "truncated_segment_ids": sorted(truncated_segment_ids),
             "remapped_renumbered_chunks": remapped_chunks,
             "last_split_reason": last_split_reason,
             "skipped_empty_segments": skipped_empty_segments,

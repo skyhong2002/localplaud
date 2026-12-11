@@ -2297,6 +2297,7 @@ def _run_correction_stage(
     polish_input = _load_transcript(file_id, settings)
     current_kind = None
     reusable = False
+    reused_degradation: dict = {}
     human_owned = False
     input_revision = None
     input_kind = None
@@ -2332,6 +2333,10 @@ def _run_correction_stage(
                 == raw_fingerprint
                 and _profile_stage_matches(current.resolved_profile_snapshot, snapshot, "correct")
             )
+            if reusable and current is not None:
+                # Read while the session is open: a reused revision keeps showing
+                # the segments its correction left uncorrected.
+                reused_degradation = _degradation_detail(current.resolved_profile_snapshot)
             if raw and machine and (not reusable or force):
                 # Never review an older model's wording as if it were raw speech.
                 # Keep a compatible acoustic/vocabulary base; otherwise use raw ASR.
@@ -2384,7 +2389,7 @@ def _run_correction_stage(
             provider=transcript.provider,
             model=transcript.model,
             artifact_source="local",
-            detail={"reused": True, "revision_kind": current_kind},
+            detail={"reused": True, "revision_kind": current_kind} | reused_degradation,
         )
     else:
         try:
@@ -4034,6 +4039,30 @@ def _persist_diarized_transcript(file_id: str, transcript: Transcript) -> dict[s
         return speaker_mapping
 
 
+def _correction_degradation(detail: dict) -> dict:
+    """Snapshot fields recording segments a correction left uncorrected."""
+    polish_ids = list(detail.get("truncated_segment_ids") or [])
+    review = detail.get("review") if isinstance(detail.get("review"), dict) else {}
+    review_ids = list(review.get("truncated_segment_ids") or [])
+    if not polish_ids and not review_ids:
+        return {}
+    return {"correction_degraded": {"polish": polish_ids, "review": review_ids}}
+
+
+def _degradation_detail(snapshot: dict | None) -> dict:
+    """Stage-detail fields for a reused revision's recorded degradation."""
+    degraded = (snapshot or {}).get("correction_degraded")
+    if not isinstance(degraded, dict):
+        return {}
+    detail: dict = {}
+    if degraded.get("polish"):
+        detail["truncated_segment_ids"] = list(degraded["polish"])
+        detail["kept_truncated_segments"] = len(degraded["polish"])
+    if degraded.get("review"):
+        detail["review"] = {"truncated_segment_ids": list(degraded["review"])}
+    return detail
+
+
 def _persist_polished_revision(file_id: str, result: dict, settings: Settings) -> int:
     from ..vocabulary import _mark_derived_stale
 
@@ -4077,7 +4106,8 @@ def _persist_polished_revision(file_id: str, result: dict, settings: Settings) -
                         "kind": result.get("input_kind"),
                         "raw_sha256": result.get("raw_fingerprint"),
                     },
-                },
+                }
+                | _correction_degradation(result.get("detail") or {}),
             )
         )
         _mark_derived_stale(session, file_id, reason="ai_polish")
