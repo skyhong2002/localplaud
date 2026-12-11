@@ -147,9 +147,18 @@ class AiGatewayLLM(OpenAILLM):
                             " stage retry",
                             self.cfg.retry_queue_seconds,
                         )
-                        raise failure.error
-                _GATE.wait()
+                        # The retry was never sent, so it is not counted as one.
+                        note_provider_failure(
+                            f"{failure.error}; retry not sent after waiting"
+                            f" {self.cfg.retry_queue_seconds:.0f}s for a retry slot"
+                        )
+                        raise failure.error from failure.cause
             try:
+                if slots is not None:
+                    # Inside the try, so an interrupt while paused still frees the slot.
+                    _GATE.wait()
+                    # Counted only now, as the retry actually goes out.
+                    note_provider_retry(str(failure.error))
                 return self._complete_once(
                     prompt, system, temperature, max_tokens, json_schema, stream
                 )
@@ -157,11 +166,11 @@ class AiGatewayLLM(OpenAILLM):
                 failure = _classify(exc, openai, self.cfg.timeout_seconds)
                 if failure is None:
                     raise
+                failure.cause = exc
                 note_provider_failure(str(failure.error))
                 delay = self._retry_delay(attempt, failure)
                 if delay is None:
                     raise failure.error from exc
-                note_provider_retry(str(failure.error))
                 # Before the gateway commits a 200, it can retry and rotate upstream
                 # credentials itself; a broken stream has already passed that point.
                 # The last attempt therefore asks for one buffered reply instead.
@@ -212,6 +221,8 @@ class _Failure:
         self.retryable = retryable
         self.midstream = midstream
         self.retry_after = retry_after
+        # The provider exception this failure was classified from, for chaining.
+        self.cause: BaseException | None = None
 
 
 # Upstream codes for a request that sending again cannot fix. Any other stream
@@ -294,7 +305,8 @@ def _classify(exc: Exception, openai, timeout_seconds: int) -> _Failure | None:
         )
     if isinstance(exc, LLMStreamInterrupted):
         return _Failure(
-            LLMStreamInterrupted("AI gateway stream ended before completion (retryable)"),
+            # Covers a broken stream and a buffered reply that was not a response.
+            LLMStreamInterrupted("AI gateway reply ended before completion (retryable)"),
             retryable=True,
             midstream=True,
         )

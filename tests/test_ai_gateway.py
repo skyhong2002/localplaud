@@ -681,12 +681,18 @@ def test_buffered_reply_carrying_an_error_is_classified_by_its_code(monkeypatch)
         error=SimpleNamespace(message="busy", code="server_is_overloaded", type=None),
         output_text="",
     )
-    _fake_openai(
+    calls, _ = _fake_openai(
         monkeypatch,
         outcomes=[_broken_stream(_overloaded()), _broken_stream(_overloaded()), overloaded],
     )
-    with pytest.raises(LLMTransientError, match="server_is_overloaded \\(retryable\\)"):
+    # The buffered reply's own error, not the earlier stream failures, is raised.
+    with pytest.raises(
+        LLMTransientError,
+        match="reported an upstream error: upstream server_is_overloaded \\(retryable\\)",
+    ):
         _provider().complete("text")
+    assert len(calls) == 3
+    assert calls[2]["stream"] is False
 
 
 def test_buffered_reply_without_a_response_is_transient(monkeypatch):
@@ -714,10 +720,39 @@ def test_a_retry_waits_only_so_long_for_its_slot(monkeypatch, clock):
             _provider(retry_queue_seconds=0).complete("text")
     finally:
         slots.release()
-    # The retry never ran; the stage scheduler owns it now.
+    # The retry never ran, so it is not counted; the stage scheduler owns it now.
     assert len(calls) == 1
     assert "(retryable)" in str(raised.value)
-    assert provider_retry_summary(record)["retries"] == 1
+    # The original provider error stays on the chain for diagnosis.
+    assert isinstance(raised.value.__cause__, openai.APIError)
+    summary = provider_retry_summary(record)
+    assert summary["retries"] == 0
+    assert "retry not sent after waiting 0s for a retry slot" in summary["last_error"]
+
+
+def test_an_interrupt_while_paused_before_a_retry_frees_its_slot(monkeypatch, clock):
+    calls, _ = _fake_openai(monkeypatch, outcomes=[_broken_stream(_overloaded()), _ok()])
+    gate = ai_gateway._GATE
+    original_wait = gate.wait
+    waits = {"count": 0}
+
+    def wait():
+        waits["count"] += 1
+        # First pause before attempt 1, second before attempt 2, third is the
+        # pause taken while holding the retry slot.
+        if waits["count"] == 3:
+            raise KeyboardInterrupt
+        original_wait()
+
+    monkeypatch.setattr(gate, "wait", wait)
+    with capture_provider_retries() as record, pytest.raises(KeyboardInterrupt):
+        _provider().complete("text")
+    assert len(calls) == 1
+    # The interrupted retry was never sent, so it is not counted.
+    assert record["retries"] == 0
+    slots = ai_gateway._retry_slots(1)
+    assert slots.acquire(blocking=False)
+    slots.release()
 
 
 def test_retry_slots_are_released_after_failed_retries(monkeypatch):
