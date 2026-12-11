@@ -409,3 +409,203 @@ def test_notes_recovery_requires_a_local_transcript(monkeypatch, tmp_path):
     )
     with pytest.raises(RecoveryRefused, match="local transcript"):
         repair.run_recovery("one", "generate-notes")
+
+
+def _runner_record(control, *, pid, birth, file_id="one", token=None):
+    import hashlib
+
+    from localplaud import maintenance as m
+
+    record = {"role": "runner", "pid": pid, "process_birth": birth, "file_id": file_id}
+    if token is not None:
+        record["claim_sha256"] = hashlib.sha256(token.encode()).hexdigest()
+    with m.directory(control, create=True) as fd:
+        m.write_json(fd, f"runner-{pid}.json", record)
+
+
+def _hold_claim(token, *, status=None):
+    from datetime import UTC, datetime, timedelta
+
+    from localplaud.db.models import FileStatus, PlaudFile, StageName, StageRun, StageStatus
+    from localplaud.db.session import session_scope
+
+    with session_scope() as session:
+        row = session.get(PlaudFile, "one")
+        row.processing_token = token
+        row.processing_lease_until = datetime.now(UTC) + timedelta(hours=24)
+        row.status = status or FileStatus.processing
+        session.add(StageRun(file_id="one", stage=StageName.correct,
+                             status=StageStatus.running, attempts=1, detail={}))
+
+
+def _row_and_stage():
+    from localplaud.db.models import PlaudFile
+    from localplaud.db.session import session_scope
+
+    with session_scope() as session:
+        row = session.get(PlaudFile, "one")
+        run = next(r for r in row.stage_runs if str(r.stage) == "correct")
+        return str(row.status), row.processing_token, str(run.status), run.error
+
+
+def test_a_killed_runners_claim_is_released_by_the_daemon(monkeypatch, tmp_path):
+    import os
+
+    from localplaud import maintenance as m
+    from localplaud.poller.poll import recover_dead_runner_claims
+
+    settings = _database(monkeypatch, tmp_path)
+    _seed(tmp_path)
+    control = settings.poller.download_dir.parent / ".maintenance"
+    token = "c" * 32
+    _hold_claim(token)
+    _runner_record(control, pid=os.getpid(), birth="a process that is gone", token=token)
+
+    def gone(pid):
+        raise m.ProcessGone("not alive")
+
+    monkeypatch.setattr(m, "process_birth", gone)
+    assert recover_dead_runner_claims() == 1
+    status, held, stage, error = _row_and_stage()
+    assert (status, held, stage) == ("downloaded", None, "failed")
+    assert error == "Repair runner stopped; queued for retry."
+    assert not [n for n in os.listdir(control) if n.startswith("runner-")]
+
+
+def test_dead_runner_recovery_never_touches_a_claim_it_does_not_own(monkeypatch, tmp_path):
+    import os
+
+    from localplaud import maintenance as m
+    from localplaud.poller.poll import recover_dead_runner_claims
+
+    settings = _database(monkeypatch, tmp_path)
+    _seed(tmp_path)
+    control = settings.poller.download_dir.parent / ".maintenance"
+    _hold_claim("d" * 32)
+    # Dead runner, but the recording has since been claimed by someone else.
+    _runner_record(control, pid=os.getpid(), birth="gone", token="c" * 32)
+
+    def gone(pid):
+        raise m.ProcessGone("not alive")
+
+    monkeypatch.setattr(m, "process_birth", gone)
+    assert recover_dead_runner_claims() == 0
+    assert _row_and_stage()[:3] == ("processing", "d" * 32, "running")
+    # The dead runner's record is cleared even though it owned nothing anymore.
+    assert not [n for n in os.listdir(control) if n.startswith("runner-")]
+
+
+def test_a_runner_of_unknown_liveness_keeps_its_claim(monkeypatch, tmp_path):
+    import os
+
+    from localplaud import maintenance as m
+    from localplaud.poller.poll import recover_dead_runner_claims
+
+    settings = _database(monkeypatch, tmp_path)
+    _seed(tmp_path)
+    control = settings.poller.download_dir.parent / ".maintenance"
+    token = "c" * 32
+    _hold_claim(token)
+    _runner_record(control, pid=os.getpid(), birth="whatever", token=token)
+
+    def timed_out(pid):
+        raise ValueError("maintenance process identity unavailable")
+
+    monkeypatch.setattr(m, "process_birth", timed_out)
+    assert recover_dead_runner_claims() == 0
+    assert _row_and_stage()[:3] == ("processing", token, "running")
+    assert [n for n in os.listdir(control) if n.startswith("runner-")]
+
+
+def test_a_stopped_runner_requeues_its_recording_before_exiting(monkeypatch, tmp_path):
+    import os
+
+    from localplaud import processing_repair as repair
+    from localplaud.db.models import PlaudFile, StageName, StageRun, StageStatus
+    from localplaud.db.session import session_scope
+    from localplaud.worker import pipeline
+
+    settings = _database(monkeypatch, tmp_path)
+    _seed(tmp_path)
+    control = settings.poller.download_dir.parent / ".maintenance"
+    records = []
+
+    def process_file(file_id, *, claim_token=None, **_):
+        with session_scope() as session:
+            session.add(StageRun(file_id=file_id, stage=StageName.correct,
+                                 status=StageStatus.running, attempts=1, detail={}))
+        name = f"runner-{os.getpid()}.json"
+        records.append(json.loads((control / name).read_text()))
+        # As the pipeline does on the way out of a SIGTERM-raised SystemExit.
+        pipeline._release_processing(file_id, claim_token)
+        raise SystemExit(143)
+
+    monkeypatch.setattr(pipeline, "process_file", process_file)
+    with pytest.raises(SystemExit):
+        repair.run_recovery("one", "reprocess")
+    # The registration recorded the claim the daemon would need to release.
+    assert len(records[0]["claim_sha256"]) == 64
+    status, held, stage, error = _row_and_stage()
+    assert (status, held, stage) == ("downloaded", None, "failed")
+    with session_scope() as session:
+        assert session.get(PlaudFile, "one").processing_lease_until is None
+    assert not [n for n in os.listdir(control) if n.startswith("runner-")]
+
+
+def test_an_unsafe_control_directory_pauses_instead_of_spending_attempts(monkeypatch, tmp_path):
+    from localplaud import processing_repair as repair
+    from localplaud.db.models import PlaudFile
+    from localplaud.db.session import session_scope
+    from localplaud.maintenance import MaintenancePaused
+
+    settings = _database(monkeypatch, tmp_path)
+    _seed(tmp_path)
+    control = settings.poller.download_dir.parent / ".maintenance"
+    control.mkdir(mode=0o700)
+    control.chmod(0o755)
+    with pytest.raises(MaintenancePaused, match="control directory"):
+        repair.run_recovery("one", "reprocess")
+    with session_scope() as session:
+        assert session.get(PlaudFile, "one").processing_token is None
+
+
+def test_service_user_check_refuses_a_missing_database_and_checks_other_stores(tmp_path):
+    from types import SimpleNamespace
+
+    missing = SimpleNamespace(
+        store=SimpleNamespace(database_url=f"sqlite:///{tmp_path / 'absent.db'}"),
+        poller=SimpleNamespace(download_dir=tmp_path),
+    )
+    with pytest.raises(SystemExit, match="not found"):
+        check_service_user(missing)
+    other = SimpleNamespace(
+        store=SimpleNamespace(database_url="postgresql://db.invalid/localplaud"),
+        poller=SimpleNamespace(download_dir=tmp_path),
+    )
+    check_service_user(other)  # the download directory is ours
+    other.poller.download_dir = tmp_path / "absent"
+    with pytest.raises(SystemExit, match="download directory"):
+        check_service_user(other)
+
+
+def test_generate_notes_keeps_its_error_order_with_a_profile(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+
+    from localplaud.api.app import app
+    from localplaud.db.models import PlaudFile, Transcript
+    from localplaud.db.session import session_scope
+
+    _database(monkeypatch, tmp_path)
+    _seed(tmp_path)
+    client = TestClient(app)
+    missing_profile = {"profile_id": "987654"}
+    assert client.post("/file/absent/generate-notes", data=missing_profile).status_code == 404
+    # No local transcript is reported before an unknown profile, as before.
+    assert client.post("/file/one/generate-notes", data=missing_profile).status_code == 409
+    with session_scope() as session:
+        row = session.get(PlaudFile, "one")
+        row.transcripts.append(
+            Transcript(provider="faster-whisper", language="en", source="local", text="hi",
+                       segments=[{"text": "hi", "start": 0.0, "end": 1.0}])
+        )
+    assert client.post("/file/one/generate-notes", data=missing_profile).status_code == 422

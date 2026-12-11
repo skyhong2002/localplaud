@@ -5311,9 +5311,13 @@ def generate_recording_notes(
     from ..worker.recovery import RecoveryRefused, claim_notes_regeneration
 
     if profile_id is not None:
+        # Same order as before: missing recording, missing transcript, then profile.
         with session_scope() as session:
-            if session.get(PlaudFile, file_id) is None:
+            recording = session.get(PlaudFile, file_id)
+            if recording is None:
                 return HTMLResponse("recording not found", status_code=404)
+            if recording.local_transcript is None:
+                return HTMLResponse("a local transcript is required first", status_code=409)
             if session.get(ExecutionProfile, profile_id) is None:
                 raise HTTPException(status_code=422, detail="unknown execution profile")
     try:

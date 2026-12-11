@@ -35,14 +35,26 @@ the library.
 
 Maintenance: each recovery registers the runner in the maintenance control
 directory (`runner-<pid>.json`) for exactly as long as it runs, under the same
-lock as `maintenance begin`. So none starts while maintenance is paused (the
-item waits as `waiting_for_maintenance`, without spending an attempt), and
-`maintenance status` is not quiescent while a registered runner process is
-alive: it lists it under `runners`. A recovery already running finishes, then
-the runner waits. Stop the service only after `status` reports quiescent, as
-usual. If the runner is killed mid-recovery, its record names a dead process,
-is reported with `"alive": false` and does not block; the recording's claim
-lease expires and the normal expired-lease recovery resumes it.
+lock as `maintenance begin`, and records the digest of the claim it holds. So
+none starts while maintenance is paused (the item waits as
+`waiting_for_maintenance`, without spending an attempt), and `maintenance
+status` is not quiescent while a registered runner process is alive: it lists
+it under `runners`. A recovery already running finishes, then the runner waits.
+Stop the service only after `status` reports quiescent, as usual. If `ps`
+cannot establish a runner's liveness (for example it times out), `status`
+fails closed rather than report quiescent. An unsafe or unreadable control
+directory also counts as paused, without spending attempts.
+
+Stopping the runner: SIGTERM, SIGHUP and Ctrl-C end it cleanly. The current
+recovery releases its claim, its running stage closes as interrupted, and the
+recording returns to the normal queue. If the runner is killed outright, its
+record names a dead process: `status` reports it with `"alive": false` and does
+not block, and the daemon (on its next work tick) or the next runner releases
+exactly the claim that record holds, closes the running stage as interrupted
+and requeues the recording. A recording claimed by anyone else is never
+touched. The runner refuses to start when its SQLite database file does not
+exist (a relative path from the wrong directory), or, for another database,
+when the download directory is owned by a different user.
 
 For an explicitly authorized model migration, set each item's `target_asr_model`.
 An existing local transcript from another model triggers `force=true`; subsequent

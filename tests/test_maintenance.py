@@ -243,6 +243,51 @@ def test_a_killed_runner_record_is_reported_stale_and_does_not_block(gate, monke
     assert result["runners"] == [{"pid": os.getpid(), "file_id": "recording-1", "alive": False}]
 
 
+def test_status_fails_closed_when_a_runners_liveness_is_unknown(gate, monkeypatch, capsys):
+    cli, _status = _status_cli(gate, monkeypatch, capsys)
+    cli("begin")
+    other = 4_000_000
+    with m.directory(gate.path) as fd:
+        m.write_json(fd, f"runner-{other}.json", {
+            "role": "runner", "pid": other, "process_birth": "x", "file_id": "recording-1",
+        })
+    real = m.process_birth
+
+    def birth(pid):
+        if pid == other:
+            raise ValueError("maintenance process identity unavailable")  # ps timed out
+        return real(pid)
+
+    monkeypatch.setattr(m, "process_birth", birth)
+    value = gate.snapshot() | {"process_birth": real(os.getpid())}
+    with m.directory(gate.path) as fd:
+        for role in ("main", "voice"):
+            m.write_json(fd, role + ".json", value | {"role": role})
+    monkeypatch.setattr(sys, "argv", ["maintenance", "--control-dir", str(gate.path), "status",
+                                      "--main-pid", str(os.getpid()),
+                                      "--voice-pid", str(os.getpid())])
+    with pytest.raises(ValueError, match="liveness unavailable"):
+        m.main()
+
+
+def test_cli_waits_briefly_for_a_runner_holding_the_control_lock(gate, monkeypatch, capsys):
+    cli, _status = _status_cli(gate, monkeypatch, capsys)
+    cli("begin")
+    held = threading.Event()
+
+    def runner_holds_lock():
+        with m.directory(gate.path) as fd, m.control_lock(fd, blocking=True):
+            held.set()
+            time.sleep(0.3)
+
+    worker = threading.Thread(target=runner_holds_lock)
+    worker.start()
+    held.wait(2)
+    rc, result = cli("resume", "--request-id", gate.request()["request_id"])
+    worker.join()
+    assert rc == 0 and result["resumed"] is True
+
+
 @pytest.mark.skipif(
     not getattr(sys, "_localplaud_runtime_guard", False),
     reason="requires interpreter-startup isolation: use tests/run_runtime_offline.sh",

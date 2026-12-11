@@ -463,6 +463,71 @@ def recover_standalone_retries(after_id: str | None = None) -> str | None:
     return ids[-1] if len(ids) == _STANDALONE_RETRY_RECOVERY_BATCH else None
 
 
+def close_runner_claim(file_id: str, *, claim_sha256: str | None = None) -> int:
+    """Close a repair runner's interrupted recovery as a restart would.
+
+    With ``claim_sha256``: release the claim only if the recording still holds
+    exactly that token (a dead runner's claim). Without it: only if the claim is
+    already released but the recording is still marked processing (a runner that
+    released its claim while being stopped). Running stages close as interrupted
+    and the recording returns to the queue. Returns 1 if it closed anything.
+    """
+    now = datetime.now(UTC)
+    with session_scope() as session:
+        if session.get_bind().dialect.name == "sqlite":
+            session.execute(sql_text("BEGIN IMMEDIATE"))
+        row = session.scalar(select(PlaudFile).where(PlaudFile.id == file_id).with_for_update())
+        if row is None:
+            return 0
+        token = row.processing_token
+        if claim_sha256 is not None:
+            if not token or hashlib.sha256(token.encode()).hexdigest() != claim_sha256:
+                return 0
+        elif token is not None or row.status != FileStatus.processing:
+            return 0
+        processing_ids: list[str] = []
+        non_processing_ids: list[str] = []
+        if row.status == FileStatus.processing:
+            row.status = FileStatus.downloaded
+            processing_ids.append(file_id)
+        else:
+            non_processing_ids.append(file_id)
+        row.processing_token = None
+        row.processing_lease_until = None
+        return _interrupt_processing(
+            session, processing_ids, non_processing_ids, now,
+            "Repair runner stopped; queued for retry.",
+        )
+
+
+def recover_dead_runner_claims() -> int:
+    """Release recording claims held by operator repair runners that are gone.
+
+    The repair runner registers in the maintenance control directory with the
+    digest of the claim it holds. When ``ps`` proves its process no longer
+    exists, the claim is released only if the recording still carries exactly
+    that token, and its running stages close as interrupted, as for a restart.
+    A runner whose liveness is unknown is left alone. Returns recordings reset.
+    """
+    from ..maintenance import dead_runner_records, get_gate, remove_runner_record
+
+    path = get_gate().path
+    try:
+        records = dead_runner_records(path)
+    except (OSError, ValueError):
+        log.warning("Repair runner records are unreadable; leaving their claims to expire")
+        return 0
+    recovered = 0
+    for name, record in records:
+        file_id, digest = record.get("file_id"), record.get("claim_sha256")
+        if isinstance(file_id, str) and isinstance(digest, str):
+            recovered += close_runner_claim(file_id, claim_sha256=digest)
+        remove_runner_record(path, name)
+    if recovered:
+        log.info("Recovered %d recording(s) from stopped repair runners", recovered)
+    return recovered
+
+
 def reset_inflight(*, force: bool = False, previous_owner: str | None = None) -> int:
     """Recover files stranded mid-flight by a crash/kill: ``downloading`` →
     ``discovered`` and reclaimable ``processing`` → ``downloaded``. Besides expired

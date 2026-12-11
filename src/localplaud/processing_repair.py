@@ -11,8 +11,10 @@ The private manifest limits recovery to the explicitly selected recordings.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import signal
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -95,7 +97,7 @@ def run_recovery(file_id: str, kind: str) -> None:
     Raises ``MaintenancePaused`` before claiming while maintenance is paused,
     and ``RecoveryRefused`` when the recording cannot be claimed right now.
     """
-    from .maintenance import get_gate, registered_runner
+    from .maintenance import MaintenancePaused, get_gate, registered_runner
     from .worker.pipeline import process_derived_artifacts, process_file
     from .worker.recovery import claim_notes_regeneration, claim_reprocess
 
@@ -103,13 +105,31 @@ def run_recovery(file_id: str, kind: str) -> None:
     # already admitted finishes if maintenance begins meanwhile. Registration
     # makes `maintenance status` wait for this process until the recovery ends.
     gate = get_gate()
-    with registered_runner(gate.path, file_id), gate.activity():
+    with registered_runner(gate.path, file_id) as registration, gate.activity():
         if kind == "generate-notes":
             claim = claim_notes_regeneration(file_id)
-            process_derived_artifacts(file_id, claim_token=claim.token)
         else:
             claim = claim_reprocess(file_id)
-            process_file(file_id, force=kind == "reprocess-force", claim_token=claim.token)
+        # If this process dies, the daemon releases exactly this claim.
+        try:
+            registration.record_claim(claim.token)
+        except (OSError, ValueError) as exc:
+            claim.release()
+            raise MaintenancePaused(f"could not record the recovery claim: {exc}") from exc
+        try:
+            if kind == "generate-notes":
+                process_derived_artifacts(file_id, claim_token=claim.token)
+            else:
+                process_file(file_id, force=kind == "reprocess-force", claim_token=claim.token)
+        except (SystemExit, KeyboardInterrupt):
+            # Stopped mid-recovery: the pipeline released its claim on the way
+            # out; close the interrupted stages and requeue it before exiting.
+            from .db.tenancy import system_scope
+            from .poller.poll import close_runner_claim
+
+            with system_scope():
+                close_runner_claim(file_id)
+            raise
 
 
 def check_service_user(settings) -> None:
@@ -121,12 +141,21 @@ def check_service_user(settings) -> None:
     from sqlalchemy.engine import make_url
 
     url = make_url(settings.store.database_url)
-    if url.get_backend_name() != "sqlite" or not url.database:
-        return
-    database = Path(url.database)
-    if database.exists() and database.stat().st_uid != os.geteuid():
+    if url.get_backend_name() == "sqlite" and url.database:
+        owned = Path(url.database)
+        if not owned.exists():
+            # A relative path from the wrong directory would create an empty database.
+            raise SystemExit(
+                f"database {owned} not found; run from the deployment working directory"
+            )
+    else:
+        # Pipeline output lands in the download directory; its owner is the service.
+        owned = Path(settings.poller.download_dir)
+        if not owned.exists():
+            raise SystemExit(f"download directory {owned} not found")
+    if owned.stat().st_uid != os.geteuid():
         raise SystemExit(
-            f"run this as the user that owns {database} (the localplaud service user)"
+            f"run this as the user that owns {owned} (the localplaud service user)"
         )
 
 
@@ -208,6 +237,23 @@ def priority_work_pending(settings) -> bool:
         )
 
 
+@contextlib.contextmanager
+def _exit_on_termination():
+    """Turn SIGTERM/SIGHUP into a normal exit so the claim is released on the way out."""
+
+    def stop(signum, _frame):
+        raise SystemExit(128 + signum)
+
+    previous = {
+        signum: signal.signal(signum, stop) for signum in (signal.SIGTERM, signal.SIGHUP)
+    }
+    try:
+        yield
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+
+
 def run_repair_queue(path: Path, *, dry_run: bool = False, max_attempts: int = 3) -> None:
     import fcntl
 
@@ -241,8 +287,14 @@ def run_repair_queue(path: Path, *, dry_run: bool = False, max_attempts: int = 3
             }, ensure_ascii=False))
         return
     lock_path = path.with_suffix(".lock")
-    with lock_path.open("w") as lock:
+    with lock_path.open("w") as lock, _exit_on_termination():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        from .db.tenancy import system_scope
+        from .poller.poll import recover_dead_runner_claims
+
+        # A previous runner killed mid-recovery leaves its claim behind.
+        with system_scope():
+            recover_dead_runner_claims()
         while True:
             running = False
             pending = False
@@ -286,8 +338,8 @@ def run_repair_queue(path: Path, *, dry_run: bool = False, max_attempts: int = 3
                     item["outcome"] = "needs_attention"
                     item["provider_status"] = "Selected profile changed; recovery not submitted"
                     continue
-                # Persist intent before running: if this process dies, the durable
-                # processing claim is what a restarted runner sees and adopts.
+                # Persist intent before running. If this process dies, the daemon
+                # (or the next runner) releases its recorded claim for retry.
                 item["attempts"] = item.get("attempts", 0) + 1
                 item["speech_attempted"] = True
                 item["outcome"] = "running"
