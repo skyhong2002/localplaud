@@ -29,6 +29,7 @@ class MaintenancePaused(RuntimeError):
     pass
 
 
+
 @contextlib.contextmanager
 def directory(path, *, create=False):
     """Private control leaf, opened through canonical parent descriptors."""
@@ -332,6 +333,218 @@ def tracked_submit(pool, target, *args, **kwargs):
         raise
 
 
+_RUNNER_RECORD = re.compile(r"runner-([0-9a-f]{32})\.json")
+
+
+@contextlib.contextmanager
+def control_lock(fd, *, blocking=False):
+    """The control directory's private lock; begin/status/resume and runners share it."""
+    lock = os.open(".control.lock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
+                   0o600, dir_fd=fd)
+    try:
+        info = os.fstat(lock)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600):
+            raise ValueError("unsafe maintenance control lock")
+        if blocking:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        else:
+            # A runner holds the lock only to write or remove its record; wait
+            # briefly for that rather than failing, but never indefinitely.
+            for attempt in range(50):
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if attempt == 49:
+                        raise
+                    time.sleep(0.1)
+        yield
+    finally:
+        os.close(lock)
+
+
+def _runner_lock_name(nonce):
+    return f"runner-{nonce}.lock"
+
+
+class RunnerRegistration:
+    """A registered runner's record; ``record_claim`` adds the claim it holds.
+
+    ``claim_open`` is true from recording a claim until the runner has released
+    or closed it. A registration whose claim is still open keeps its record on
+    exit, so the daemon can release that claim once the runner is gone.
+    """
+
+    def __init__(self, path, name, record):
+        self.path, self.name, self.record = path, name, record
+        self.claim_open = False
+
+    def record_claim(self, token):
+        """Store the claim token's digest so a dead runner's claim can be released."""
+        import hashlib
+
+        record = self.record | {"claim_sha256": hashlib.sha256(token.encode()).hexdigest()}
+        with directory(self.path) as fd, control_lock(fd, blocking=True):
+            write_json(fd, self.name, record)
+        self.record = record
+        self.claim_open = True
+
+    def claim_closed(self):
+        self.claim_open = False
+
+
+@contextlib.contextmanager
+def registered_runner(path, file_id):
+    """Admit one out-of-service recovery and make maintenance wait for it.
+
+    The operator repair runner is a separate process, so the service's receipts
+    cannot count its work. While registered it holds an exclusive lock on its
+    own lock file and leaves a private record in the control directory. The
+    kernel drops that lock when the process ends for any reason, so a lock that
+    can be taken proves the runner gone; no process listing, clock or locale is
+    involved. ``status`` is not quiescent while a runner holds its lock.
+    Registration and ``begin`` take the control lock, so a runner either
+    registers before a request (and is waited for) or sees it and is refused.
+    An unsafe or unreadable control directory refuses registration the same way.
+    """
+    nonce = uuid.uuid4().hex
+    name, lock_name = f"runner-{nonce}.json", _runner_lock_name(nonce)
+    held = None
+    try:
+        with directory(path, create=True) as fd, control_lock(fd, blocking=True):
+            try:
+                request = read_json(fd, "request.json")
+            except FileNotFoundError:
+                request = None
+            except (OSError, ValueError, TypeError):
+                request = {"request_id": None}  # unsafe or corrupt: paused, never resumed
+            if request is not None:
+                raise MaintenancePaused(
+                    "Service is draining for maintenance; try again after resume."
+                )
+            held = os.open(lock_name, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                           0o600, dir_fd=fd)
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            record = {
+                "role": "runner",
+                "pid": os.getpid(),
+                "file_id": str(file_id)[:128],
+                "started_at_utc": datetime.now(UTC).isoformat(),
+            }
+            write_json(fd, name, record)
+    except MaintenancePaused:
+        if held is not None:
+            os.close(held)
+        raise
+    except (OSError, ValueError) as exc:
+        if held is not None:
+            os.close(held)
+        # Without a safe registration maintenance could not see this work.
+        raise MaintenancePaused(f"maintenance control directory unavailable: {exc}") from exc
+    registration = RunnerRegistration(path, name, record)
+    try:
+        yield registration
+    finally:
+        try:
+            if not registration.claim_open:
+                with directory(path) as fd, control_lock(fd, blocking=True):
+                    with contextlib.suppress(FileNotFoundError):
+                        os.unlink(name, dir_fd=fd)
+                    with contextlib.suppress(FileNotFoundError):
+                        os.unlink(lock_name, dir_fd=fd)
+                    os.fsync(fd)
+        finally:
+            # Closing drops the lock; a record kept for an open claim is then
+            # provably abandoned and the daemon releases exactly that claim.
+            os.close(held)
+
+
+def _runner_alive(fd, nonce):
+    """True while the runner holds its lock, False once provably gone, None if unknown."""
+    try:
+        handle = os.open(_runner_lock_name(nonce), os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
+    except FileNotFoundError:
+        return False  # the lock is created before the record and removed after it
+    except OSError:
+        return None
+    try:
+        info = os.fstat(handle)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            return None
+        try:
+            fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        except OSError:
+            return None
+        return False
+    finally:
+        os.close(handle)
+
+
+def _runner_records(fd):
+    """All runner records with liveness: True, False (provably gone) or None (unknown)."""
+    runners = []
+    for name in sorted(os.listdir(fd)):
+        match = _RUNNER_RECORD.fullmatch(name)
+        if not match:
+            continue
+        try:
+            record = read_json(fd, name)
+        except (OSError, ValueError):
+            # Unreadable or unsafe: liveness and claim unknown. ``status`` fails
+            # closed on it; claim recovery skips it and still serves the rest.
+            runners.append({"name": name, "nonce": match.group(1), "record": {},
+                            "alive": None})
+            continue
+        runners.append({"name": name, "nonce": match.group(1), "record": record,
+                        "alive": _runner_alive(fd, match.group(1))})
+    return runners
+
+
+def _runners(fd):
+    """Registered repair runners: live ones block quiescence, dead ones are stale.
+
+    Liveness that cannot be established fails closed.
+    """
+    runners = []
+    for runner in _runner_records(fd):
+        if runner["alive"] is None:
+            raise ValueError("repair runner liveness unavailable")
+        runners.append({"pid": runner["record"].get("pid"),
+                        "file_id": runner["record"].get("file_id"),
+                        "alive": runner["alive"]})
+    return runners
+
+
+def dead_runner_records(path):
+    """``(name, record)`` of runners that are provably gone; never an unknown one."""
+    try:
+        with directory(path) as fd, control_lock(fd, blocking=True):
+            return [(r["name"], r["record"]) for r in _runner_records(fd) if r["alive"] is False]
+    except FileNotFoundError:
+        return []
+
+
+def remove_dead_runner_record(path, name, record):
+    """Remove a dead runner's record, only if it is still that same dead runner's."""
+    match = _RUNNER_RECORD.fullmatch(name)
+    if not match:
+        raise ValueError("not a runner record")
+    with directory(path) as fd, control_lock(fd, blocking=True):
+        try:
+            current = read_json(fd, name)
+        except FileNotFoundError:
+            return
+        if current != record or _runner_alive(fd, match.group(1)) is not False:
+            return
+        os.unlink(name, dir_fd=fd)
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(_runner_lock_name(match.group(1)), dir_fd=fd)
+        os.fsync(fd)
+
+
 class MaintenanceMiddleware:
     """Track full ASGI lifetime, including streaming and response background work."""
     def __init__(self, app):
@@ -369,49 +582,43 @@ def main():
     resume = sub.add_parser("resume")
     resume.add_argument("--request-id", required=True)
     args = parser.parse_args()
-    with directory(args.control_dir, create=args.action == "begin") as fd:
-        lock = os.open(".control.lock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
-                       0o600, dir_fd=fd)
-        try:
-            info = os.fstat(lock)
-            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600:
-                raise ValueError("unsafe maintenance control lock")
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            if args.action == "begin":
-                result = {"request_id": uuid.uuid4().hex,
-                          "started_at_utc": datetime.now(UTC).isoformat()}
-                write_json(fd, "request.json", result, exclusive=True)
+    with directory(args.control_dir, create=args.action == "begin") as fd, control_lock(fd):
+        if args.action == "begin":
+            result = {"request_id": uuid.uuid4().hex,
+                      "started_at_utc": datetime.now(UTC).isoformat()}
+            write_json(fd, "request.json", result, exclusive=True)
+        else:
+            request = read_json(fd, "request.json")
+            if not re.fullmatch("[0-9a-f]{32}", request.get("request_id", "")):
+                raise ValueError("invalid maintenance request")
+            if args.action == "resume":
+                if request.get("request_id") != args.request_id:
+                    raise ValueError("maintenance request mismatch; preserved")
+                write_json(fd, "resume.json", {"request_id": args.request_id,
+                           "resumed_at_utc": datetime.now(UTC).isoformat()})
+                os.unlink("request.json", dir_fd=fd)
+                os.fsync(fd)
+                result = {"resumed": True, "request_id": args.request_id}
             else:
-                request = read_json(fd, "request.json")
-                if not re.fullmatch("[0-9a-f]{32}", request.get("request_id", "")):
-                    raise ValueError("invalid maintenance request")
-                if args.action == "resume":
-                    if request.get("request_id") != args.request_id:
-                        raise ValueError("maintenance request mismatch; preserved")
-                    write_json(fd, "resume.json", {"request_id": args.request_id,
-                               "resumed_at_utc": datetime.now(UTC).isoformat()})
-                    os.unlink("request.json", dir_fd=fd)
-                    os.fsync(fd)
-                    result = {"resumed": True, "request_id": args.request_id}
-                else:
-                    result = {"request_id": request["request_id"], "quiescent": True, "services": {}}
-                    for role, pid in (("main", args.main_pid), ("voice", args.voice_pid)):
-                        receipt = read_json(fd, role + ".json")
-                        observed = datetime.fromisoformat(receipt["observed_at_utc"])
-                        age = (datetime.now(UTC) - observed).total_seconds()
-                        valid = (pid > 0 and receipt.get("pid") == pid and receipt.get("role") == role
-                                 and receipt.get("request_id") == request["request_id"]
-                                 and receipt.get("process_birth") == process_birth(pid)
-                                 and 0 <= age <= 2 and receipt.get("quiescent") is True
-                                 and type(receipt.get("active")) is int and receipt["active"] == 0
-                                 and receipt.get("serving") is True)
-                        result["services"][role] = {"pid": pid, "active": receipt.get("active"),
-                                                   "current_and_quiescent": valid}
-                        result["quiescent"] &= valid
-            print(json.dumps(result, sort_keys=True))
-            return 0 if result.get("quiescent", True) else 2
-        finally:
-            os.close(lock)
+                result = {"request_id": request["request_id"], "quiescent": True, "services": {}}
+                for role, pid in (("main", args.main_pid), ("voice", args.voice_pid)):
+                    receipt = read_json(fd, role + ".json")
+                    observed = datetime.fromisoformat(receipt["observed_at_utc"])
+                    age = (datetime.now(UTC) - observed).total_seconds()
+                    valid = (pid > 0 and receipt.get("pid") == pid and receipt.get("role") == role
+                             and receipt.get("request_id") == request["request_id"]
+                             and receipt.get("process_birth") == process_birth(pid)
+                             and 0 <= age <= 2 and receipt.get("quiescent") is True
+                             and type(receipt.get("active")) is int and receipt["active"] == 0
+                             and receipt.get("serving") is True)
+                    result["services"][role] = {"pid": pid, "active": receipt.get("active"),
+                                               "current_and_quiescent": valid}
+                    result["quiescent"] &= valid
+                # A live operator repair runner is admitted work outside the services.
+                result["runners"] = _runners(fd)
+                result["quiescent"] &= not any(r["alive"] for r in result["runners"])
+        print(json.dumps(result, sort_keys=True))
+        return 0 if result.get("quiescent", True) else 2
 
 
 if __name__ == "__main__":

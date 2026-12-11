@@ -134,7 +134,7 @@ class DaemonJobs:
     def work(self):
         from ..cli import process_automatic_pending
         from ..db.tenancy import system_scope
-        from ..poller.poll import recover_standalone_retries
+        from ..poller.poll import recover_dead_runner_claims, recover_standalone_retries
 
         def process():
             # Recover before counting capacity, once per tick for all slots.
@@ -143,6 +143,11 @@ class DaemonJobs:
                     self.recovery_cursor = recover_standalone_retries(self.recovery_cursor)
             except Exception:
                 log.exception("Standalone retry recovery failed; the next tick will retry")
+            try:
+                with system_scope():
+                    recover_dead_runner_claims()
+            except Exception:
+                log.exception("Repair runner claim recovery failed; the next tick will retry")
             if self.stopped.is_set():
                 return None
             if self.pool is None:

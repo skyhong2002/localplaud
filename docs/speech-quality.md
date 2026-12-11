@@ -112,7 +112,7 @@ through a character diff, and the correction input fingerprint is updated so
 accepted corrections are reused rather than recomputed. Recordings with human
 transcript edits are skipped. Notes, mind maps, and indexes are marked out of
 date; the manifest drives `scripts/maintenance/repair_processing.py`, which
-regenerates them newest first through `/generate-notes`.
+regenerates them newest first in-process, as the Web App's Generate notes does.
 
 ## Headerless raw Opus
 

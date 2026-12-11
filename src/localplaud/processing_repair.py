@@ -1,4 +1,9 @@
-"""Serial, resumable operator-requested recovery through the normal Web API.
+"""Serial, resumable operator-requested recovery, run inside this process.
+
+Each recovery takes the same durable claim and runs the same pipeline entry
+point as the Web App's Resume or Generate notes (``worker.recovery``), so no
+web credential is involved. It never takes a recording another process holds,
+never starts while maintenance is paused, and yields to new downloads.
 
 This never changes providers, quota floors, artifact contents, or completion flags.
 The private manifest limits recovery to the explicitly selected recordings.
@@ -6,18 +11,20 @@ The private manifest limits recovery to the explicitly selected recordings.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import signal
 import time
 from datetime import UTC, datetime
 from pathlib import Path
 
-import httpx
 from sqlalchemy import select
 
 from .config import get_settings
 from .db.models import FileStatus, PlaudFile
 from .db.session import session_scope
+from .db.tenancy import scoped_to_file
 from .llm.ai_gateway import AiGatewayLLM
 from .providers.service import resolve_recording_profile
 from .worker.pipeline import _settings_for_stage, new_recordings_waiting, processing_claim_active
@@ -34,7 +41,9 @@ def needs_model_upgrade(item: dict, state: dict) -> bool:
     )
 
 
-def recovery_action(item: dict, state: dict, text_available: bool) -> str:
+def recovery_action(
+    item: dict, state: dict, text_available: bool, *, max_attempts: int = 3
+) -> str:
     if state.get("missing") or state.get("trash"):
         return "skipped"
     if state["active"]:
@@ -45,7 +54,7 @@ def recovery_action(item: dict, state: dict, text_available: bool) -> str:
         and not needs_model_upgrade(item, state)
     ):
         return "completed"
-    if item.get("attempts", 0) >= 3:
+    if item.get("attempts", 0) >= max_attempts:
         return "needs_attention"
     # One acoustic recovery is useful even while the text provider is paused.
     # Do not repeatedly run the same speech failure while waiting for quota.
@@ -69,20 +78,115 @@ def save_manifest(path: Path, manifest: dict) -> None:
     temp.replace(path)
 
 
-def recovery_endpoint(item: dict, state: dict) -> str:
-    base = f"/file/{item['id']}"
+def recovery_kind(item: dict, state: dict) -> str:
+    """Which Web App action this recovery is: forced reprocess, notes, or Resume."""
     if needs_model_upgrade(item, state):
-        return base + "/reprocess?force=true"
+        return "reprocess-force"
     stages = state["stages"]
     if (
         state.get("has_local_transcript")
         and stages.get("transcribe") == "completed"
         and all(stages.get(stage, "skipped") in {"completed", "skipped"} for stage in SPEECH_STAGES)
     ):
-        return base + "/generate-notes"
-    return base + "/reprocess"
+        return "generate-notes"
+    return "reprocess"
 
 
+@scoped_to_file
+def run_recovery(file_id: str, kind: str) -> None:
+    """Claim and run one recovery to completion in this process.
+
+    Raises ``MaintenancePaused`` before claiming while maintenance is paused,
+    and ``RecoveryRefused`` when the recording cannot be claimed right now.
+    """
+    from .maintenance import MaintenancePaused, get_gate, registered_runner
+    from .worker.claims import new_processing_token
+    from .worker.pipeline import process_derived_artifacts, process_file
+    from .worker.recovery import claim_notes_regeneration, claim_reprocess
+
+    # Admission follows the service's rules: refused while paused, and work
+    # already admitted finishes if maintenance begins meanwhile. Registration
+    # makes `maintenance status` wait for this process until the recovery ends.
+    gate = get_gate()
+    with registered_runner(gate.path, file_id) as registration, gate.activity():
+        # Record the claim before taking it, with a token chosen here: there is
+        # never a moment where this process holds a claim nobody could find.
+        token = new_processing_token()
+        try:
+            registration.record_claim(token)
+        except (OSError, ValueError) as exc:
+            raise MaintenancePaused(f"could not record the recovery claim: {exc}") from exc
+        try:
+            if kind == "generate-notes":
+                claim_notes_regeneration(file_id, token=token)
+                process_derived_artifacts(file_id, claim_token=token)
+            else:
+                claim_reprocess(file_id, token=token)
+                process_file(file_id, force=kind == "reprocess-force", claim_token=token)
+            registration.claim_closed()  # the pipeline released its claim
+        except (SystemExit, KeyboardInterrupt):
+            # Stopped at any point: release the claim if this process still
+            # holds it, close interrupted stages and requeue the recording.
+            _close_interrupted(file_id, token)
+            registration.claim_closed()
+            raise
+        except BaseException:
+            # Refusals and start failures never kept the claim; a pipeline that
+            # failed before or while releasing it may have. Close it if held.
+            _close_held(file_id, token)
+            registration.claim_closed()
+            raise
+
+
+def _close_held(file_id: str, token: str) -> None:
+    import hashlib
+
+    from .db.tenancy import system_scope
+    from .poller.poll import close_runner_claim
+
+    with system_scope():
+        close_runner_claim(file_id, claim_sha256=hashlib.sha256(token.encode()).hexdigest())
+
+
+def _close_interrupted(file_id: str, token: str) -> None:
+    from .db.tenancy import system_scope
+    from .poller.poll import close_runner_claim
+
+    # Still holding it (stopped before the pipeline ran or released it).
+    _close_held(file_id, token)
+    with system_scope():
+        # Already released by the pipeline on its way out, still marked processing.
+        close_runner_claim(file_id)
+
+
+def check_service_user(settings) -> None:
+    """Refuse to run as another user than the one owning the database.
+
+    Files the pipeline writes (audio, exports, the SQLite WAL) must stay owned
+    by the service account; running this as root would break the service.
+    """
+    from sqlalchemy.engine import make_url
+
+    url = make_url(settings.store.database_url)
+    if url.get_backend_name() == "sqlite" and url.database:
+        owned = Path(url.database)
+        if not owned.exists():
+            # A relative path from the wrong directory would create an empty database.
+            raise SystemExit(
+                f"database {owned} not found; run from the deployment working directory"
+            )
+    else:
+        # Pipeline output lands in the download directory; its owner is the service.
+        owned = Path(settings.poller.download_dir)
+        if not owned.exists():
+            raise SystemExit(f"download directory {owned} not found")
+    if owned.stat().st_uid != os.geteuid():
+        raise SystemExit(
+            f"run this as the user that owns {owned} (the localplaud service user)"
+        )
+
+
+@scoped_to_file
 def recording_state(file_id: str) -> dict:
     with session_scope() as session:
         row = session.get(PlaudFile, file_id)
@@ -112,6 +216,7 @@ def recording_state(file_id: str) -> dict:
         }
 
 
+@scoped_to_file
 def text_provider_health(file_id: str, cache: dict) -> tuple[bool, str]:
     settings = get_settings()
     with session_scope() as session:
@@ -138,6 +243,7 @@ def text_provider_health(file_id: str, cache: dict) -> tuple[bool, str]:
     return True, "Configured text providers may run"
 
 
+@scoped_to_file
 def profile_matches(file_id: str, required: dict) -> bool:
     with session_scope() as session:
         selected = resolve_recording_profile(session, file_id).to_dict()["stages"]
@@ -148,8 +254,13 @@ def profile_matches(file_id: str, required: dict) -> bool:
 
 
 def priority_work_pending(settings) -> bool:
-    """Maintenance yields to new downloads and work already using the pipeline."""
-    with session_scope() as session:
+    """Maintenance yields to new downloads and work already using the pipeline.
+
+    Every workspace counts: the runner serves recordings from any account.
+    """
+    from .db.tenancy import system_scope
+
+    with system_scope(), session_scope() as session:
         now = datetime.now(UTC)
         if new_recordings_waiting(session, settings, now):
             return True
@@ -161,91 +272,147 @@ def priority_work_pending(settings) -> bool:
         )
 
 
-def run_repair_queue(path: Path, *, base_url: str = "http://127.0.0.1:8080") -> None:
+@contextlib.contextmanager
+def _exit_on_termination():
+    """Turn SIGTERM/SIGHUP into a normal exit so the claim is released on the way out."""
+
+    def stop(signum, _frame):
+        raise SystemExit(128 + signum)
+
+    previous = {
+        signum: signal.signal(signum, stop) for signum in (signal.SIGTERM, signal.SIGHUP)
+    }
+    try:
+        yield
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+
+
+def run_repair_queue(path: Path, *, dry_run: bool = False, max_attempts: int = 3) -> None:
     import fcntl
 
+    from .maintenance import MaintenancePaused
+    from .worker.recovery import RecoveryRefused
+
+    settings = get_settings()
+    check_service_user(settings)
+    manifest = json.loads(path.read_text())
+    cache: dict = {}
+    if dry_run:
+        # Report what would run, without claiming, running, or saving anything.
+        for item in manifest["recordings"]:
+            if item.get("outcome") in {"completed", "skipped", "needs_attention"}:
+                print(json.dumps({"id": item["id"], "outcome": item["outcome"]}))
+                continue
+            state = recording_state(item["id"])
+            try:
+                healthy, reason = text_provider_health(item["id"], cache)
+            except Exception as exc:  # noqa: BLE001 - report, do not act
+                healthy, reason = False, type(exc).__name__
+            if state.get("missing"):
+                healthy = True
+            action = recovery_action(item, state, healthy, max_attempts=max_attempts)
+            print(json.dumps({
+                "id": item["id"],
+                "action": action,
+                "would_run": recovery_kind(item, state) if action == "resume" else None,
+                "provider_status": reason,
+                "stages": state.get("stages"),
+            }, ensure_ascii=False))
+        return
     lock_path = path.with_suffix(".lock")
-    with lock_path.open("w") as lock:
+    with lock_path.open("w") as lock, _exit_on_termination():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        manifest = json.loads(path.read_text())
-        cache: dict = {}
-        settings = get_settings()
-        with httpx.Client(
-            base_url=base_url,
-            headers={"X-Auth-Token": settings.api.auth_token or ""},
-            timeout=30,
-        ) as client:
-            while True:
-                running = False
-                pending = False
-                for item in manifest["recordings"]:
-                    if item.get("outcome") in {"completed", "skipped", "needs_attention"}:
-                        continue
-                    state = recording_state(item["id"])
-                    item["observed"] = state
-                    if (
-                        state.get("missing")
-                        or state.get("trash")
-                        or state.get("active")
-                        or (state.get("status") == "done" and not state.get("derived_stale"))
-                    ):
-                        healthy, reason = True, ""
-                    else:
-                        try:
-                            healthy, reason = text_provider_health(item["id"], cache)
-                        except Exception as exc:
-                            healthy, reason = False, type(exc).__name__
-                    action = recovery_action(item, state, healthy)
-                    item["outcome"] = action
-                    item["provider_status"] = reason
-                    if action == "running":
-                        # Adopt an already requested recovery without starting another.
-                        item["speech_attempted"] = True
-                        running = True
-                        break
-                    if action == "waiting_for_provider":
-                        pending = True
-                        continue
-                    if action != "resume":
-                        continue
-                    if priority_work_pending(settings):
-                        item["outcome"] = "waiting_for_priority_work"
-                        pending = True
-                        break
-                    required = manifest.get("required_stages")
-                    if required and not profile_matches(item["id"], required):
-                        item["outcome"] = "needs_attention"
-                        item["provider_status"] = "Selected profile changed; recovery not submitted"
-                        continue
-                    # Persist intent before POST: a connection loss must not cause a
-                    # second recovery before the durable processing claim is checked.
-                    item["attempts"] = item.get("attempts", 0) + 1
-                    item["speech_attempted"] = True
-                    item["outcome"] = "submitting"
-                    save_manifest(path, manifest)
+        from .db.tenancy import system_scope
+        from .poller.poll import recover_dead_runner_claims
+
+        # A previous runner killed mid-recovery leaves its claim behind.
+        with system_scope():
+            recover_dead_runner_claims()
+        while True:
+            running = False
+            pending = False
+            ran = False
+            for item in manifest["recordings"]:
+                if item.get("outcome") in {"completed", "skipped", "needs_attention"}:
+                    continue
+                state = recording_state(item["id"])
+                item["observed"] = state
+                if (
+                    state.get("missing")
+                    or state.get("trash")
+                    or state.get("active")
+                    or (state.get("status") == "done" and not state.get("derived_stale"))
+                ):
+                    healthy, reason = True, ""
+                else:
                     try:
-                        endpoint = recovery_endpoint(item, state)
-                        response = client.post(endpoint)
-                        if response.status_code == 409:
-                            item["attempts"] -= 1
-                        elif response.status_code >= 400:
-                            item["last_http_status"] = response.status_code
-                        item["outcome"] = (
-                            "running"
-                            if response.status_code in {200, 202, 409}
-                            else "retry_pending"
-                        )
-                    except httpx.HTTPError as exc:
-                        item["outcome"] = "submission_uncertain"
-                        item["transport_error"] = type(exc).__name__
+                        healthy, reason = text_provider_health(item["id"], cache)
+                    except Exception as exc:
+                        healthy, reason = False, type(exc).__name__
+                action = recovery_action(item, state, healthy, max_attempts=max_attempts)
+                item["outcome"] = action
+                item["provider_status"] = reason
+                if action == "running":
+                    # Another process holds this recording; wait for it to finish.
+                    item["speech_attempted"] = True
                     running = True
                     break
-                manifest["updated_at"] = time.time()
-                manifest["counts"] = {
-                    name: sum(item.get("outcome") == name for item in manifest["recordings"])
-                    for name in {item.get("outcome", "pending") for item in manifest["recordings"]}
-                }
+                if action == "waiting_for_provider":
+                    pending = True
+                    continue
+                if action != "resume":
+                    continue
+                if priority_work_pending(settings):
+                    item["outcome"] = "waiting_for_priority_work"
+                    pending = True
+                    break
+                required = manifest.get("required_stages")
+                if required and not profile_matches(item["id"], required):
+                    item["outcome"] = "needs_attention"
+                    item["provider_status"] = "Selected profile changed; recovery not submitted"
+                    continue
+                # Persist intent before running. If this process dies, the daemon
+                # (or the next runner) releases its recorded claim for retry.
+                item["attempts"] = item.get("attempts", 0) + 1
+                item["speech_attempted"] = True
+                item["outcome"] = "running"
+                kind = recovery_kind(item, state)
+                item["last_action"] = kind
                 save_manifest(path, manifest)
-                if not running and not pending:
-                    return
-                time.sleep(10 if running else 60)
+                try:
+                    run_recovery(item["id"], kind)
+                    item.pop("last_error", None)
+                    ran = True
+                except MaintenancePaused:
+                    item["attempts"] -= 1
+                    item["outcome"] = "waiting_for_maintenance"
+                    pending = True
+                except RecoveryRefused as exc:
+                    item["last_error"] = str(exc)[:300]
+                    if exc.status_code == 409 and not exc.hard:
+                        # Busy capacity or a concurrent claim: not a spent attempt.
+                        item["attempts"] -= 1
+                        item["outcome"] = "waiting_for_capacity"
+                        pending = True
+                    else:
+                        item["outcome"] = "retry_pending"
+                        running = True
+                except Exception as exc:  # noqa: BLE001 - the stage rows hold the details
+                    item["last_error"] = f"{type(exc).__name__}: {str(exc)[:300]}"
+                    item["outcome"] = "retry_pending"
+                    # Pause before looking again rather than rerunning at once.
+                    running = True
+                break
+            manifest["updated_at"] = time.time()
+            manifest["counts"] = {
+                name: sum(item.get("outcome") == name for item in manifest["recordings"])
+                for name in {item.get("outcome", "pending") for item in manifest["recordings"]}
+            }
+            save_manifest(path, manifest)
+            if ran:
+                continue
+            if not running and not pending:
+                return
+            time.sleep(10 if running else 60)

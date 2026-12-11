@@ -188,6 +188,120 @@ def test_cli_status_binds_fresh_process_request_and_abort_resume(gate, monkeypat
         pass
 
 
+def _status_cli(gate, monkeypatch, capsys):
+    def cli(*args):
+        monkeypatch.setattr(sys, "argv", ["maintenance", "--control-dir", str(gate.path), *args])
+        rc = m.main()
+        return rc, json.loads(capsys.readouterr().out)
+
+    def quiet_services():
+        value = gate.snapshot() | {"process_birth": m.process_birth(os.getpid())}
+        with m.directory(gate.path) as fd:
+            for role in ("main", "voice"):
+                m.write_json(fd, role + ".json", value | {"role": role})
+
+    def status():
+        quiet_services()
+        return cli("status", "--main-pid", str(os.getpid()), "--voice-pid", str(os.getpid()))
+
+    return cli, status
+
+
+def test_a_live_repair_runner_keeps_maintenance_from_quiescing(gate, monkeypatch, capsys):
+    cli, status = _status_cli(gate, monkeypatch, capsys)
+    with m.registered_runner(gate.path, "recording-1"):
+        cli("begin")
+        rc, result = status()
+        assert rc == 2 and result["quiescent"] is False
+        assert result["runners"] == [
+            {"pid": os.getpid(), "file_id": "recording-1", "alive": True}
+        ]
+        assert all(s["current_and_quiescent"] for s in result["services"].values())
+    rc, result = status()
+    assert rc == 0 and result["quiescent"] is True and result["runners"] == []
+
+
+def test_a_repair_runner_is_refused_once_maintenance_began(gate, monkeypatch, capsys):
+    cli, _status = _status_cli(gate, monkeypatch, capsys)
+    cli("begin")
+    with pytest.raises(m.MaintenancePaused):
+        with m.registered_runner(gate.path, "recording-1"):
+            pytest.fail("admitted during maintenance")
+    assert not [name for name in os.listdir(gate.path) if name.startswith("runner-")]
+
+
+def _stale_runner(gate, *, lock):
+    import uuid
+
+    nonce = uuid.uuid4().hex
+    with m.directory(gate.path) as fd:
+        if lock == "unknown":
+            os.symlink("/dev/null", gate.path / f"runner-{nonce}.lock")
+        m.write_json(fd, f"runner-{nonce}.json", {
+            "role": "runner", "pid": 4_000_000, "file_id": "recording-1",
+        })
+
+
+def test_a_killed_runner_record_is_reported_stale_and_does_not_block(gate, monkeypatch, capsys):
+    cli, status = _status_cli(gate, monkeypatch, capsys)
+    cli("begin")
+    _stale_runner(gate, lock="missing")
+    rc, result = status()
+    assert rc == 0 and result["quiescent"] is True
+    assert result["runners"] == [{"pid": 4_000_000, "file_id": "recording-1", "alive": False}]
+
+
+def test_status_fails_closed_when_a_runners_liveness_is_unknown(gate, monkeypatch, capsys):
+    cli, status = _status_cli(gate, monkeypatch, capsys)
+    cli("begin")
+    _stale_runner(gate, lock="unknown")
+    with pytest.raises(ValueError, match="liveness unavailable"):
+        status()
+
+
+def test_a_corrupt_runner_record_fails_status_but_not_other_recovery(gate, monkeypatch, capsys):
+    cli, status = _status_cli(gate, monkeypatch, capsys)
+    cli("begin")
+    _stale_runner(gate, lock="missing")
+    (gate.path / ("runner-" + "f" * 32 + ".json")).write_text("{not json")
+    (gate.path / ("runner-" + "f" * 32 + ".json")).chmod(0o600)
+    with pytest.raises(ValueError, match="liveness unavailable"):
+        status()
+    # Claim recovery still sees the dead runner next to the unreadable record.
+    dead = m.dead_runner_records(gate.path)
+    assert [record["file_id"] for _name, record in dead] == ["recording-1"]
+
+
+def test_runner_liveness_does_not_depend_on_locale_or_timezone(gate, monkeypatch, capsys):
+    # The kernel lock, not a formatted process start time, decides liveness.
+    cli, status = _status_cli(gate, monkeypatch, capsys)
+    with m.registered_runner(gate.path, "recording-1"):
+        cli("begin")
+        for env in ({"LC_ALL": "zh_TW.UTF-8", "TZ": "Asia/Taipei"}, {"LC_ALL": "C", "TZ": "UTC"}):
+            for key, value in env.items():
+                monkeypatch.setenv(key, value)
+            rc, result = status()
+            assert rc == 2 and [r["alive"] for r in result["runners"]] == [True]
+
+
+def test_cli_waits_briefly_for_a_runner_holding_the_control_lock(gate, monkeypatch, capsys):
+    cli, _status = _status_cli(gate, monkeypatch, capsys)
+    cli("begin")
+    held = threading.Event()
+
+    def runner_holds_lock():
+        with m.directory(gate.path) as fd, m.control_lock(fd, blocking=True):
+            held.set()
+            time.sleep(0.3)
+
+    worker = threading.Thread(target=runner_holds_lock)
+    worker.start()
+    held.wait(2)
+    rc, result = cli("resume", "--request-id", gate.request()["request_id"])
+    worker.join()
+    assert rc == 0 and result["resumed"] is True
+
+
 @pytest.mark.skipif(
     not getattr(sys, "_localplaud_runtime_guard", False),
     reason="requires interpreter-startup isolation: use tests/run_runtime_offline.sh",

@@ -85,6 +85,8 @@ from ..remote.server import resume_pending_jobs
 from ..remote.server import router as worker_router
 from ..store.files import _safe_id
 from ..store.speakers import display_names, speaker_keys_from_segments, speaker_labels
+from ..worker.recovery import DERIVED_REGENERATION_STAGES as _DERIVED_REGENERATION_STAGES
+from ..worker.recovery import mark_derived_stale as _mark_derived_stale
 from .accounts import router as accounts_router
 from .automations import router as automations_router
 from .backups import router as backups_router
@@ -2886,37 +2888,6 @@ def _serialize_transcript_mutation(session, file_id: str) -> None:
     _guard_ask_evidence_mutation(session, file_id)
 
 
-_DERIVED_REGENERATION_STAGES = (
-    StageName.summarize,
-    StageName.mind_map,
-    StageName.outline,
-    StageName.index,
-)
-
-
-def _mark_derived_stale(session, file_id: str, stages: tuple[StageName, ...]) -> None:
-    """Preserve derived rows but make stale artifacts ineligible for reuse/UI."""
-    if StageName.summarize in stages:
-        from ..worker.knowledge_index import invalidate_generated_documents
-
-        invalidate_generated_documents(session, file_id)
-    stale_generation = secrets.token_hex(16)
-    for stage in stages:
-        run = session.scalar(
-            select(StageRun).where(StageRun.file_id == file_id, StageRun.stage == stage)
-        )
-        if run is None:
-            run = StageRun(file_id=file_id, stage=stage, attempts=0, detail={})
-            session.add(run)
-        run.status = StageStatus.pending
-        run.error = None
-        run.completed_at = None
-        run.detail = dict(run.detail or {}) | {
-            "stale": True,
-            "stale_generation": stale_generation,
-        }
-
-
 def _queue_transcript_reindex(session, file_id: str, *, names_only: bool = False) -> None:
     """Invalidate stale derivatives and leave a daemon-resumable index marker."""
     _mark_derived_stale(
@@ -5153,84 +5124,34 @@ def export_original_audio(file_id: str):
 @app.post("/file/{file_id}/reprocess", response_class=HTMLResponse)
 def reprocess(file_id: str, force: bool = False, retry_id: str | None = None):
     """Kick off a pipeline re-run for one recording in the background."""
-    from ..imports import ensure_plaud_audio
-    from ..poller.poll import current_daemon_owner
-    from ..worker.claims import processing_claim, processing_owner
-    from ..worker.pipeline import (
-        PipelineAlreadyRunning,
-        PipelineCapacityBusy,
-        _assert_processing_claim_in_session,
-        claim_processing_work,
-        process_file,
-        release_processing_claim,
-        reset_pipeline_retry,
-    )
+    from ..worker.pipeline import process_file
+    from ..worker.recovery import RecoveryRefused, RecoveryStartFailed, claim_reprocess
 
-    with session_scope() as session:
-        r = session.get(PlaudFile, file_id)
-        if r is None:
-            return HTMLResponse(
-                '<span style="color:var(--err)">recording not found</span>', status_code=404
-            )
-        if retry_id is not None:
-            if r.is_trash:
-                raise HTTPException(404, "Recording not found.")
-            if (r.transcription_retry or {}).get("id") != retry_id:
-                raise HTTPException(409, "The accepted retry changed. Review its latest status.")
-        if r.transcription_retry and r.processing_token:
-            # A dead owner changes what the Web App reports. Only managed
-            # recovery can clear a previous owner's lease for this retry.
-            raise HTTPException(
-                409, "This recording still has a processing lease. Check its latest status."
-            )
-        previous_status, previous_error = r.status, r.error
-        has_audio = bool(r.audio_path and Path(r.audio_path).exists())
-    if not has_audio:
-        try:
-            ensure_plaud_audio(file_id)
-        except Exception as exc:  # noqa: BLE001 - provider errors are user-actionable here
-            return HTMLResponse(
-                f'<span style="color:var(--err)">could not restore Plaud audio: {escape(str(exc))}</span>',
-                status_code=502,
-            )
     try:
-        with processing_owner(current_daemon_owner()):
-            claim_token = claim_processing_work(
-                file_id, require_audio=True, mark_processing=retry_id is None,
-            )
-    except PipelineCapacityBusy as exc:
+        claim = claim_reprocess(file_id, retry_id=retry_id)
+    except RecoveryRefused as exc:
+        if exc.hard:
+            raise HTTPException(exc.status_code, str(exc)) from exc
+        tone = "err" if exc.status_code in {404, 502} else "warn"
         return HTMLResponse(
-            f'<span style="color:var(--warn)">{escape(str(exc))}</span>', status_code=409
+            f'<span style="color:var(--{tone})">{escape(str(exc))}</span>',
+            status_code=exc.status_code,
         )
-    except (PipelineAlreadyRunning, FileNotFoundError):
+    except RecoveryStartFailed:  # the claim was already released
         return HTMLResponse(
-            '<span style="color:var(--warn)">already processing</span>', status_code=409
+            '<span style="color:var(--err)">could not start reprocessing</span>',
+            status_code=503,
         )
     try:
-        with processing_claim(file_id, claim_token), session_scope() as session:
-            r = _assert_processing_claim_in_session(session, file_id)
-            changed = retry_id is not None and (r.transcription_retry or {}).get("id") != retry_id
-            if not changed:
-                reset_pipeline_retry(r)
-        if changed:
-            release_processing_claim(file_id, claim_token)
-            raise HTTPException(409, "The accepted retry changed. Review its latest status.")
         worker = tracked_thread(
             target=process_file,
             args=(file_id,),
-            kwargs={"force": force, "claim_token": claim_token},
+            kwargs={"force": force, "claim_token": claim.token},
             daemon=True,
         )
         worker.start()
-    except HTTPException:
-        raise
     except Exception:
-        release_processing_claim(
-            file_id,
-            claim_token,
-            status=previous_status if retry_id is None else None,
-            error=previous_error,
-        )
+        claim.release()
         return HTMLResponse(
             '<span style="color:var(--err)">could not start reprocessing</span>',
             status_code=503,
@@ -5386,78 +5307,39 @@ def generate_recording_notes(
     profile_id: int | None = Form(None),
 ):
     """Regenerate notes, mind map, and index without rerunning completed speech stages."""
-    from ..poller.poll import current_daemon_owner
-    from ..worker.claims import processing_claim, processing_owner
-    from ..worker.pipeline import (
-        PipelineAlreadyRunning,
-        PipelineCapacityBusy,
-        _assert_processing_claim_in_session,
-        claim_processing_work,
-        process_derived_artifacts,
-        release_processing_claim,
-        reset_pipeline_retry,
+    from ..worker.pipeline import process_derived_artifacts
+    from ..worker.recovery import (
+        RecoveryRefused,
+        RecoveryStartFailed,
+        claim_notes_regeneration,
     )
 
-    with session_scope() as session:
-        recording = session.get(PlaudFile, file_id)
-        if recording is None:
-            return HTMLResponse("recording not found", status_code=404)
-        if recording.local_transcript is None:
-            return HTMLResponse("a local transcript is required first", status_code=409)
-        if profile_id is not None and session.get(ExecutionProfile, profile_id) is None:
-            raise HTTPException(status_code=422, detail="unknown execution profile")
-        previous_status, previous_error = recording.status, recording.error
-    try:
-        with processing_owner(current_daemon_owner()):
-            claim_token = claim_processing_work(file_id, require_audio=False)
-    except PipelineCapacityBusy as exc:
-        return HTMLResponse(str(exc), status_code=409)
-    except PipelineAlreadyRunning:
-        return HTMLResponse("already processing", status_code=409)
-    try:
-        transcript_missing = False
-        with processing_claim(file_id, claim_token), session_scope() as session:
-            recording = _assert_processing_claim_in_session(session, file_id)
+    if profile_id is not None:
+        # Same order as before: missing recording, missing transcript, then profile.
+        with session_scope() as session:
+            recording = session.get(PlaudFile, file_id)
+            if recording is None:
+                return HTMLResponse("recording not found", status_code=404)
             if recording.local_transcript is None:
-                transcript_missing = True
-            else:
-                _mark_derived_stale(
-                    session,
-                    file_id,
-                    _DERIVED_REGENERATION_STAGES,
-                )
-                for run in recording.stage_runs:
-                    if run.stage in _DERIVED_REGENERATION_STAGES:
-                        detail = dict(run.detail or {}) | {
-                            "reason": "user requested regeneration",
-                            "derived_only": True,
-                        }
-                        # A full regeneration supersedes any narrower pending rebuild.
-                        detail.pop("mind_map_only", None)
-                        run.detail = detail
-                reset_pipeline_retry(recording)
-        if transcript_missing:
-            release_processing_claim(
-                file_id,
-                claim_token,
-                status=previous_status,
-                error=previous_error,
-            )
-            return HTMLResponse("a local transcript is required first", status_code=409)
+                return HTMLResponse("a local transcript is required first", status_code=409)
+            if session.get(ExecutionProfile, profile_id) is None:
+                raise HTTPException(status_code=422, detail="unknown execution profile")
+    try:
+        claim = claim_notes_regeneration(file_id)
+    except RecoveryRefused as exc:
+        return HTMLResponse(str(exc), status_code=exc.status_code)
+    except RecoveryStartFailed:  # the claim was already released
+        return HTMLResponse("could not start regeneration", status_code=503)
+    try:
         worker = tracked_thread(
             target=process_derived_artifacts,
             args=(file_id,),
-            kwargs={"claim_token": claim_token, "profile_id": profile_id},
+            kwargs={"claim_token": claim.token, "profile_id": profile_id},
             daemon=True,
         )
         worker.start()
     except Exception:
-        release_processing_claim(
-            file_id,
-            claim_token,
-            status=previous_status,
-            error=previous_error,
-        )
+        claim.release()
         return HTMLResponse("could not start regeneration", status_code=503)
     return HTMLResponse("notes and mind map queued")
 
