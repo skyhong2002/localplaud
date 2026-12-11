@@ -146,26 +146,30 @@ The script exits 0 when no localplaud unit is listed by `needrestart -b`.
 Otherwise:
 
 1. `/healthz` must answer first, so a wrong URL never leads to a restart.
-2. It begins maintenance as the service user, with the deployed release's
-   `PYTHONPATH` read from systemd. It never touches a request someone else
-   began.
-3. It records its request id in a root-owned state file
-   (`/var/lib/localplaud-maintenance-restart/request`).
+2. It chooses its own maintenance request id and records it in a root-owned
+   state file (`/var/lib/localplaud-maintenance-restart/request`).
+3. A helper, running as the service user, writes the request with that id
+   under the maintenance control lock, and only if no request exists. A request
+   someone else began is therefore never adopted or touched, and a request with
+   this id is provably the script's own whatever fails later.
 4. It waits up to 30 minutes for `status` to be strictly quiescent for that
    request: both services current and drained, and no live repair runner.
-5. It takes the maintenance control lock as the service user, through a helper
-   that confirms the request is still its own and holds the lock while the
-   listed units restart. A concurrent `resume` or repair-runner registration
-   therefore cannot slip in between.
+5. A second helper holds the control lock while the listed units restart, after
+   confirming the request is still its own. A concurrent `resume` or
+   repair-runner registration cannot slip in.
 6. It checks health and resumes, retrying with backoff.
 
 It never aborts work. A timeout (exit 3), failed health check (4), failed
 resume (5) or other failure (2) resumes and the unit shows as failed.
-SIGTERM/SIGHUP go through the same cleanup. If a run dies before resuming, the
-next run finds its own request in the state file and resumes it first. The
-timer runs at 05:15 (plus up to 5 minutes), inside the 05:00-09:00 block that
-had no processing over the last 30 days and clear of UniCourse's 04:22-04:45
-refresh and apt-daily-upgrade. `TimeoutStartSec=60min` covers the worst case.
+SIGTERM/SIGHUP go through the same cleanup. `ExecStopPost=` runs
+`--recover-only`, which resumes a request the script left behind (even after a
+SIGKILL), and the next run does the same first. Only one run proceeds at a time.
+`--dry-run` only decides and reports; it never resumes or begins anything.
+`request.json` is read without following links and only as a small regular
+file. An unreadable one counts as a failed resume, never as success. The timer
+runs at 05:15 (plus up to 5 minutes), inside the 05:00-09:00 block that had no
+processing over the last 30 days and clear of UniCourse's 04:22-04:45 refresh
+and apt-daily-upgrade. `TimeoutStartSec=60min` covers the worst case.
 
 Rollback: `sudo rm /etc/needrestart/conf.d/91-localplaud.conf` and
 `sudo systemctl disable --now localplaud-maintenance-restart.timer`. If the

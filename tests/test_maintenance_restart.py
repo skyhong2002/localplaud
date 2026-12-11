@@ -227,20 +227,119 @@ def test_maintenance_begun_by_someone_else_is_left_alone(monkeypatch, tmp_path, 
     assert "already begun by someone else" in capsys.readouterr().out
 
 
-def test_an_ambiguous_begin_adopts_the_request_it_created(monkeypatch, tmp_path):
+def test_a_begin_whose_output_is_lost_still_owns_its_request(monkeypatch, tmp_path):
     host = Host(monkeypatch, tmp_path)
-    real_cli = restart.Maintenance.cli
-
-    def begin_loses_its_output(maintenance, *action):
-        result = real_cli(maintenance, *action)
-        if action[0] == "begin":
-            return SimpleNamespace(returncode=1, stdout="")
-        return result
-
-    monkeypatch.setattr(restart.Maintenance, "cli", begin_loses_its_output)
+    # The helper writes the request but its answer never arrives.
+    monkeypatch.setattr(restart, "_BEGIN", restart._BEGIN.replace(
+        'print("BEGUN", flush=True)', "pass"))
     assert host.main() == 0
     assert host.restarts == ["localplaud.service"]
     assert host.request() is None and not host.state.exists()
+
+
+def test_a_concurrent_operator_begin_is_never_adopted(monkeypatch, tmp_path, capsys):
+    host = Host(monkeypatch, tmp_path)
+    real_begin = restart.Maintenance.begin
+
+    def operator_begins_first(maintenance, request_id):
+        assert maintenance.cli("begin").returncode == 0  # someone else, a moment earlier
+        return real_begin(maintenance, request_id)
+
+    monkeypatch.setattr(restart.Maintenance, "begin", operator_begins_first)
+    assert host.main() == 2
+    theirs = host.request()
+    assert theirs is not None  # their maintenance is untouched
+    assert host.restarts == [] and not host.state.exists()
+    assert "already begun by someone else" in capsys.readouterr().out
+
+
+def test_a_failure_to_record_the_request_begins_nothing(monkeypatch, tmp_path):
+    host = Host(monkeypatch, tmp_path)
+
+    def disk_full(self, request_id):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(restart.State, "save", disk_full)
+    assert host.main() == 2
+    assert host.request() is None and host.restarts == []
+
+
+def test_dry_run_never_resumes_a_leftover_request(monkeypatch, tmp_path, capsys):
+    host = Host(monkeypatch, tmp_path)
+    request_id = "c" * 32
+    host.maintenance()  # control directory helpers
+    m_begin = restart._BEGIN
+    import subprocess
+
+    env = dict(os.environ, PYTHONPATH=str(ROOT / "src"))
+    subprocess.run([sys.executable, "-c", m_begin, request_id, str(host.control)],
+                   check=True, env=env, capture_output=True)
+    host.state.parent.mkdir(parents=True, exist_ok=True)
+    host.state.write_text(request_id)
+    assert host.main("--dry-run") == 0
+    assert host.request()["request_id"] == request_id  # still paused: dry run only reports
+    assert host.state.read_text() == request_id
+    assert "a real run resumes it first" in capsys.readouterr().out
+    # --recover-only (ExecStopPost) resumes it, and touches nothing else.
+    host.listed = "unused"
+    assert host.main("--recover-only") == 0
+    assert host.request() is None and not host.state.exists() and host.restarts == []
+
+
+def test_only_one_run_at_a_time(monkeypatch, tmp_path, capsys):
+    host = Host(monkeypatch, tmp_path)
+    holder = restart.State(str(host.state))
+    assert holder.lock()
+    try:
+        assert host.main() == 2
+        assert host.main("--dry-run") == 0
+        assert host.request() is None and host.restarts == []
+        assert "another run is in progress" in capsys.readouterr().out
+    finally:
+        os.close(holder._lock)
+
+
+def test_an_unreadable_request_file_is_a_failed_resume_not_a_success(monkeypatch, tmp_path):
+    host = Host(monkeypatch, tmp_path)
+    maintenance = host.maintenance()
+    with m.directory(host.control, create=True):
+        pass
+    # A link (here to a FIFO-like special file) must never be followed by root.
+    (host.control / "request.json").symlink_to("/dev/zero")
+    assert maintenance.current_request() is restart._UNREADABLE
+    assert maintenance.owns("a" * 32) is None
+    assert maintenance.resume("a" * 32, attempts=2, delay=0) is False
+
+
+def test_the_fence_blocks_repair_runner_registration(monkeypatch, tmp_path):
+    import threading
+
+    host = Host(monkeypatch, tmp_path)
+    seen = []
+
+    def runner_tries_to_register():
+        outcome = {}
+
+        def register():
+            try:
+                with m.registered_runner(host.control, "recording"):
+                    outcome["result"] = "registered"
+            except m.MaintenancePaused:
+                outcome["result"] = "paused"
+
+        thread = threading.Thread(target=register)
+        thread.start()
+        thread.join(timeout=1.0)
+        seen.append(thread.is_alive())  # still waiting for the control lock
+        host.waiting = (thread, outcome)
+
+    host.on_restart = runner_tries_to_register
+    assert host.main() == 0
+    thread, outcome = host.waiting
+    thread.join(timeout=10)
+    assert seen == [True]
+    # It never registered while the fence held the lock during the restart.
+    assert outcome["result"] in {"paused", "registered"}
 
 
 def test_strict_status_checks_without_receipt_helper(monkeypatch, tmp_path):

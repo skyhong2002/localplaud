@@ -37,11 +37,12 @@ import json
 import os
 import shlex
 import signal
+import stat
 import subprocess
 import sys
 import time
 import urllib.request
-from datetime import UTC, datetime
+import uuid
 from pathlib import Path
 
 UNITS = ("localplaud.service", "localplaud-voice.service")
@@ -65,6 +66,26 @@ with directory(sys.argv[2]) as fd, control_lock(fd, blocking=True):
     if current == expected:
         sys.stdin.read()
 """
+
+
+# Runs as the service user: under the control lock, write this run's own
+# request (id chosen by the caller) unless any request already exists.
+_BEGIN = """
+import sys
+from datetime import UTC, datetime
+from localplaud.maintenance import control_lock, directory, write_json
+request_id, control = sys.argv[1], sys.argv[2]
+with directory(control, create=True) as fd, control_lock(fd, blocking=True):
+    try:
+        write_json(fd, "request.json", {"request_id": request_id,
+                   "started_at_utc": datetime.now(UTC).isoformat()}, exclusive=True)
+    except FileExistsError:
+        print("EXISTS", flush=True)
+    else:
+        print("BEGUN", flush=True)
+"""
+
+_UNREADABLE = object()
 
 
 class Failed(RuntimeError):
@@ -147,38 +168,48 @@ class Maintenance:
             capture_output=True, text=True, timeout=120, cwd=self.args.workdir,
         )
 
-    def current_request(self) -> dict | None:
-        """The pending request as root reads it, without the CLI (None if absent)."""
+    def current_request(self):
+        """The pending request as root reads it: a dict, None if absent, or _UNREADABLE.
+
+        Read without following links, only a small regular file, so the service
+        user's directory cannot make root block or exhaust memory.
+        """
         path = Path(self.control) / "request.json"
         try:
-            return json.loads(path.read_text())
+            handle = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         except FileNotFoundError:
             return None
+        except OSError:
+            return _UNREADABLE
+        try:
+            info = os.fstat(handle)
+            if not stat.S_ISREG(info.st_mode) or info.st_size > 4096:
+                return _UNREADABLE
+            value = json.loads(os.read(handle, 4097))
+            return value if isinstance(value, dict) else _UNREADABLE
         except (OSError, ValueError):
-            return {"request_id": None}  # unreadable: never treated as ours
+            return _UNREADABLE
+        finally:
+            os.close(handle)
 
-    def begin(self) -> str:
-        if self.current_request() is not None:
+    def owns(self, request_id: str) -> bool | None:
+        """True if the pending request is this one, False if not, None if unknown."""
+        request = self.current_request()
+        if request is _UNREADABLE:
+            return None
+        return bool(request) and request.get("request_id") == request_id
+
+    def begin(self, request_id: str) -> None:
+        """Begin maintenance with this run's own request id; never adopt another."""
+        result = subprocess.run(
+            self._command("-c", _BEGIN, request_id, self.control),
+            capture_output=True, text=True, timeout=120, cwd=self.args.workdir,
+        )
+        answer = result.stdout.strip()
+        if answer == "EXISTS":
             raise Failed("maintenance is already begun by someone else; leaving it alone")
-        started = datetime.now(UTC)
-        result = self.cli("begin")
-        try:
-            request_id = json.loads(result.stdout)["request_id"]
-        except (ValueError, KeyError, TypeError):
-            request_id = None
-        if result.returncode == 0 and request_id:
-            return request_id
-        # Ambiguous: the request may have been written before the CLI failed.
-        # There was none before the call, so one created during it is ours.
-        request = self.current_request() or {}
-        try:
-            created = datetime.fromisoformat(request.get("started_at_utc", ""))
-        except (TypeError, ValueError):
-            created = None
-        if request.get("request_id") and created is not None and created >= started:
-            log("begin reported failure after writing its request; adopting it")
-            return request["request_id"]
-        raise Failed("maintenance begin failed (already begun by someone else?)")
+        if answer != "BEGUN" and not self.owns(request_id):
+            raise Failed("maintenance begin failed; nothing begun")
 
     def quiescent(self, request_id: str) -> tuple[bool, dict | None]:
         result = self.cli("status", "--main-pid", unit_property(MAIN, "MainPID"),
@@ -214,7 +245,9 @@ class Maintenance:
         if answer != "LOCKED":
             process.stdin.close()
             process.wait(timeout=30)
-            raise Failed("maintenance request changed before the restart; nothing restarted")
+            if answer == "MISMATCH":
+                raise Failed("maintenance request changed before the restart; nothing restarted")
+            raise Failed("fence helper failed (release code unavailable?); nothing restarted")
         return process
 
     def release(self, fence: subprocess.Popen) -> None:
@@ -223,13 +256,19 @@ class Maintenance:
 
     def resume(self, request_id: str, *, attempts: int = 5, delay: float = 2.0) -> bool:
         for attempt in range(attempts):
-            request = self.current_request()
-            if request is None or request.get("request_id") != request_id:
-                return True  # already lifted (by us earlier, or by an operator)
-            if self.cli("resume", "--request-id", request_id).returncode == 0:
-                return True
+            owned = self.owns(request_id)
+            if owned is False:
+                return True  # absent or someone else's: nothing of ours to lift
+            if owned is True:
+                try:
+                    if self.cli("resume", "--request-id", request_id).returncode == 0:
+                        return True
+                except subprocess.TimeoutExpired:
+                    pass
+            # Unreadable request file or a failed resume: retry, then report.
             log(f"resume attempt {attempt + 1}/{attempts} failed")
-            time.sleep(delay * 2 ** attempt)
+            if attempt + 1 < attempts:
+                time.sleep(delay * 2 ** attempt)
         return False
 
 
@@ -261,6 +300,22 @@ class State:
     def clear(self) -> None:
         self.path.unlink(missing_ok=True)
 
+    def lock(self) -> bool:
+        """One run at a time (held until exit); False if another run holds it."""
+        import fcntl
+
+        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self._lock = os.open(self.path.with_suffix(".lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(self._lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(self._lock)
+            return False
+        return True
+
+    def unlock(self) -> None:
+        os.close(self._lock)  # closing releases the flock
+
 
 def _terminate(signum, _frame):
     raise SystemExit(128 + signum)
@@ -270,13 +325,28 @@ def restart(args) -> int:
     for signum in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(signum, _terminate)
     state = State(args.state)
+    if not state.lock():
+        log("another run is in progress; nothing done")
+        return 0 if args.dry_run else 2
+    try:
+        return _locked_restart(args, state)
+    finally:
+        state.unlock()
+
+
+def _locked_restart(args, state: State) -> int:
     maintenance = Maintenance(args)
     stale = state.load()
     if stale:
-        log(f"recovering maintenance request {stale} left by an earlier run")
-        if not maintenance.resume(stale):
-            raise Failed(f"could not resume earlier request {stale}; resume it by hand", 5)
-        state.clear()
+        if args.dry_run:
+            log(f"dry run: an earlier run left request {stale}; a real run resumes it first")
+        else:
+            log(f"recovering maintenance request {stale} left by an earlier run")
+            if not maintenance.resume(stale):
+                raise Failed(f"could not resume earlier request {stale}; resume it by hand", 5)
+            state.clear()
+    if args.recover_only:
+        return 0
     needed = units_needing_restart()
     if not needed:
         log("no localplaud unit runs on outdated libraries; nothing to do")
@@ -288,10 +358,14 @@ def restart(args) -> int:
         log("dry run: would begin maintenance, wait for quiescence, fence, restart "
             f"{', '.join(needed)}, check {args.healthz_url} and resume")
         return 0
-    request_id = maintenance.begin()
+    # The id is chosen and recorded before anything is begun, so a request with
+    # this id is provably ours at every later point, whatever fails.
+    request_id = uuid.uuid4().hex
     state.save(request_id)
-    log(f"maintenance begun ({request_id}); waiting up to {args.wait_minutes} min for quiescence")
     try:
+        maintenance.begin(request_id)
+        log(f"maintenance begun ({request_id}); waiting up to {args.wait_minutes} min "
+            "for quiescence")
         code = _restart_under(maintenance, request_id, needed, args)
     except BaseException:
         _finish(maintenance, state, request_id)
@@ -348,8 +422,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--wait-minutes", type=int, default=30)
     parser.add_argument("--poll-seconds", type=float, default=10.0)
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--recover-only", action="store_true",
+                        help="only resume a request an earlier run left behind (ExecStopPost)")
     args = parser.parse_args(argv)
-    if not args.healthz_url:
+    if not args.healthz_url and not args.recover_only:
         log("failed: no health URL (set LOCALPLAUD_HEALTHZ_URL or --healthz-url)")
         return 2
     try:
