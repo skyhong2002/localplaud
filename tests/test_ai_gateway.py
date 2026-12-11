@@ -745,9 +745,11 @@ def test_an_interrupt_while_paused_before_a_retry_frees_its_slot(monkeypatch, cl
         original_wait()
 
     monkeypatch.setattr(gate, "wait", wait)
-    with pytest.raises(KeyboardInterrupt):
+    with capture_provider_retries() as record, pytest.raises(KeyboardInterrupt):
         _provider().complete("text")
     assert len(calls) == 1
+    # The interrupted retry was never sent, so it is not counted.
+    assert record["retries"] == 0
     slots = ai_gateway._retry_slots(1)
     assert slots.acquire(blocking=False)
     slots.release()

@@ -153,12 +153,12 @@ class AiGatewayLLM(OpenAILLM):
                             f" {self.cfg.retry_queue_seconds:.0f}s for a retry slot"
                         )
                         raise failure.error from failure.cause
-                # Counted only once the retry actually goes out.
-                note_provider_retry(str(failure.error))
             try:
                 if slots is not None:
                     # Inside the try, so an interrupt while paused still frees the slot.
                     _GATE.wait()
+                    # Counted only now, as the retry actually goes out.
+                    note_provider_retry(str(failure.error))
                 return self._complete_once(
                     prompt, system, temperature, max_tokens, json_schema, stream
                 )
