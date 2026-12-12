@@ -125,7 +125,12 @@ class OpenAILLM:
             **request,
         )
         note_resolved_model(self.cfg.model, getattr(resp, "model", None))
-        content = resp.choices[0].message.content
+        choice = resp.choices[0]
+        if getattr(choice, "finish_reason", None) == "length":
+            # Cut off at the token limit: report it as such, so callers that can
+            # split the request do, instead of seeing malformed or partial output.
+            raise LLMOutputTruncated("OpenAI LLM: response incomplete (finish_reason=length)")
+        content = choice.message.content
         if content is None:
             raise LLMError("OpenAI LLM: empty completion")
         return content
