@@ -5025,6 +5025,16 @@ def file_ask_skill(request: Request, file_id: str, skill_key: str = Form(...)):
     )
 
 
+def _caused_by(error: BaseException | None, kind: type) -> bool:
+    """True if ``error`` or anything it was raised from is a ``kind``."""
+    seen = 0
+    while error is not None and seen < 10:
+        if isinstance(error, kind):
+            return True
+        error, seen = error.__cause__ or error.__context__, seen + 1
+    return False
+
+
 def _unavailable_ask_thread(
     query: str,
     thread_id: str | None,
@@ -5034,13 +5044,29 @@ def _unavailable_ask_thread(
     error: Exception | None = None,
 ) -> dict:
     from ..llm.base import LLMOutputTruncated
+    from ..openai_budget import OpenAIBudgetBlocked
+    from ..providers.usage import CostPolicyError
 
+    # Say which limit stopped Ask, not "unreachable", when the provider is fine.
+    settings_anchor, settings_label = "connections", "Open provider settings"
     if isinstance(error, LLMOutputTruncated):
-        # The provider answered; the answer did not fit. Say so, not "unreachable".
         title = "The answer did not fit"
         content = (
             "The answer was longer than the model's output limit. Ask a narrower "
             "question, or choose a model with a larger output limit in Settings."
+        )
+    elif _caused_by(error, CostPolicyError):
+        title = "Ask stopped by a cost limit"
+        content = (
+            "This question would go over the cost ceiling of the processing profile, "
+            "or its model has no pricing. Raise the ceiling or add pricing in Settings."
+        )
+        settings_anchor, settings_label = "execution-profiles", "Open processing profiles"
+    elif _caused_by(error, OpenAIBudgetBlocked):
+        title = "OpenAI free daily limit reached"
+        content = (
+            "Ask paused to avoid charges: today's OpenAI free token pool is used up. "
+            "Try again after the daily reset, or choose another model in Settings."
         )
     else:
         title = "Ask is unavailable right now"
@@ -5060,6 +5086,8 @@ def _unavailable_ask_thread(
                 "role": "assistant",
                 "content": content,
                 "title": title,
+                "settings_anchor": settings_anchor,
+                "settings_label": settings_label,
                 "sources": [],
                 "unavailable": True,
             },

@@ -17,8 +17,12 @@
     {% if message.role == 'user' %}
     <div class="ask-user-message">{{ message.content }}{% if message.skill_key %}<span style="display:block;font-size:10px;opacity:.8;margin-top:3px">{{ t('quick action') }} · v{{ message.skill_snapshot.version }}</span>{% endif %}</div>
     {% else %}
-    <div class="panel" style="border-color:var(--border2);padding:13px 14px">
+    <div class="panel" style="border-color:var(--border2);padding:13px 14px"{% if message.unavailable %} role="alert" data-ask-unavailable{% endif %}>
+      {% if message.unavailable %}
+      <div class="md"><p><strong>{{ t(message.title or 'Ask is unavailable right now') }}</strong></p><p>{{ t(message.content) }}</p><p><a href="/settings#{{ message.settings_anchor or 'connections' }}">{{ t(message.settings_label or 'Open provider settings') }}</a></p></div>
+      {% else %}
       <div class="md">{{ message.content | markdown }}</div>
+      {% endif %}
       {% if message.sources %}
       <div style="margin-top:12px;border-top:1px solid var(--border);padding-top:9px">
         <div class="sub" style="font-size:11px;font-weight:700;margin-bottom:5px">{{ t('Sources') }}</div>
