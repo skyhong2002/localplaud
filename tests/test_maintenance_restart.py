@@ -523,6 +523,8 @@ def test_environment_parsing_keeps_quoted_values():
 def test_unit_timeout_covers_the_worst_case():
     unit = (ROOT / "scripts/deploy/localplaud-maintenance-restart.service").read_text()
     minutes = int(re.search(r"TimeoutStartSec=(\d+)min", unit).group(1))
+    # Counts the maintenance calls; needrestart, systemctl show and the fence's
+    # wait for a lock others hold only briefly are left out, inside the margin.
     cli = 120  # every maintenance CLI call or helper may run to its timeout
     resume = 5 * cli + sum(2.0 * 2 ** i for i in range(5))  # retries with backoff
     worst = (

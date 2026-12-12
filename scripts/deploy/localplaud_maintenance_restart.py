@@ -251,8 +251,10 @@ class Maintenance:
         try:
             answer = process.stdout.readline().strip()
         except BaseException:
-            # Stopped while the helper waits for or holds the lock: release it now,
-            # or the resume that follows could not take the lock.
+            # Stopped while the helper waits for or holds the lock. Closing stdin
+            # makes it exit as soon as it holds the lock, so the resume that
+            # follows can take it; the kill only ends a direct child (under
+            # runuser, the helper itself outlives it and exits on that EOF).
             process.stdin.close()
             process.kill()
             process.wait(timeout=30)

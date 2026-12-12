@@ -131,9 +131,9 @@ Instead, needrestart keeps reporting the localplaud units but never restarts
 them (`scripts/deploy/needrestart-91-localplaud.conf` as
 `/etc/needrestart/conf.d/91-localplaud.conf`), and a daily system timer restarts
 them through maintenance. The release the units run must include the repair
-runner registration (#60): without it `status` reports no `runners` and the
-script never sees the services as quiescent, so it times out (exit 3) without
-restarting anything.
+runner registration (#60): its helpers import `control_lock` from that release,
+so on an older one begin fails at once (exit 2, "maintenance begin failed;
+nothing begun") and nothing is restarted.
 
 ```sh
 sudo install -m 755 scripts/deploy/localplaud_maintenance_restart.py /usr/local/sbin/localplaud-maintenance-restart
@@ -175,7 +175,8 @@ processing over the last 30 days and clear of UniCourse's 04:22-04:45 refresh
 and apt-daily-upgrade. `TimeoutStartSec=90min` covers the worst case, with
 every maintenance call running to its 2-minute timeout. The state file is
 fsynced before begin, and SIGTERM/SIGHUP are held back while begin writes the
-request, so a stop never leaves a request half-written or unrecorded.
+request, so a SIGTERM or SIGHUP never leaves a request half-written or
+unrecorded. (A SIGKILL can; `ExecStopPost=` and the next run still resume it.)
 
 Rollback: `sudo rm /etc/needrestart/conf.d/91-localplaud.conf` and
 `sudo systemctl disable --now localplaud-maintenance-restart.timer`. If the
