@@ -361,13 +361,30 @@ def test_correction_degraded_alert_follows_the_canonical_revision(monkeypatch, t
             kind="ai_polish", provider="ai-gateway", model="sky-quality",
             resolved_profile_snapshot={"correction_degraded": {"polish": [], "review": [2]}},
         ))
-    page = c.get("/file/r1?tab=transcript").text
-    alert = page.split("data-correction-degraded>", 1)[1].split("</div>\n      </div>", 1)[0]
-    assert "Some corrections in these segments were not applied" in alert
-    assert "#3" in alert
-    # Fixing it by hand makes a user edit canonical: the alert no longer applies.
+    def alert():
+        page = c.get("/file/r1?tab=transcript").text
+        if "data-correction-degraded>" not in page:
+            return None
+        return page.split("data-correction-degraded>", 1)[1].split("</div>\n      </div>", 1)[0]
+
+    shown = alert()
+    assert "Some corrections in these segments were not applied" in shown
+    # The number plays (and scrolls to) that segment, loading its page if needed.
+    assert 'data-seek="3.0"' in shown and ">#3</button>" in shown
+    # Merging speakers changes no text: the alert stays.
+    merged = c.post("/file/r1/speakers/merge",
+                    data={"source": "SPEAKER_02", "target": "SPEAKER_00", "base_revision": "1"})
+    assert merged.status_code == 200 and merged.json()["changed"] is True
+    assert ">#3</button>" in alert()
+    # Editing another segment keeps it too.
+    other = c.post("/file/r1/transcript/segments/0",
+                   data={"text": "hello, team", "base_revision": "2"},
+                   headers={"accept": "application/json"})
+    assert other.status_code == 200, other.text
+    assert ">#3</button>" in alert()
+    # Fixing that segment by hand clears it.
     edited = c.post("/file/r1/transcript/segments/2",
-                    data={"text": "sounds good!", "base_revision": "1"},
+                    data={"text": "sounds good!", "base_revision": "3"},
                     headers={"accept": "application/json"})
     assert edited.status_code == 200, edited.text
-    assert "data-correction-degraded" not in c.get("/file/r1?tab=transcript").text
+    assert alert() is None

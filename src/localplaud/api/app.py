@@ -622,24 +622,54 @@ def _stalled_stage(
     return None
 
 
-def _correction_degraded_segments(revision) -> list[int]:
-    """0-based segments of the shown correction that some edits did not reach.
+# Revisions a person makes on top of a correction: speaker merges/renames, text
+# edits, find-and-replace and restores (the last two carry no kind), and a
+# vocabulary applied by hand.
+_HAND_EDIT_KINDS = frozenset({"user_edit", "speaker_edit", "restore", None})
 
-    Read from the canonical revision itself, so a later user edit (or any other
-    non-correction revision) on top clears the alert, and indexes always refer
-    to the segments on screen.
+
+def _hand_edit(revision) -> bool:
+    return revision.kind in _HAND_EDIT_KINDS or (
+        revision.kind == "vocabulary" and (revision.note or "").startswith("vocabulary:manual")
+    )
+
+
+def _correction_degraded_segments(revisions, canonical) -> list[dict]:
+    """Shown segments that some edits of the underlying correction did not reach.
+
+    The marker lives on the machine correction (``ai_polish*``). Hand edits on
+    top of it keep it, except for a segment whose text the user has since
+    changed. Returns ``{"index", "start"}`` for the segments on screen.
     """
-    if revision is None or revision.kind not in {"ai_polish", "ai_polish_after_speech"}:
+    if canonical is None:
         return []
-    snapshot = revision.resolved_profile_snapshot
+    lane = sorted(
+        (
+            rev for rev in revisions
+            if rev.source == canonical.source and rev.revision <= canonical.revision
+        ),
+        key=lambda rev: rev.revision,
+        reverse=True,
+    )
+    correction = next((rev for rev in lane if not _hand_edit(rev)), None)
+    if correction is None or correction.kind not in {"ai_polish", "ai_polish_after_speech"}:
+        return []
+    snapshot = correction.resolved_profile_snapshot
     degraded = snapshot.get("correction_degraded") if isinstance(snapshot, dict) else None
     if not isinstance(degraded, dict):
         return []
+    shown, corrected = canonical.segments or [], correction.segments or []
+    if len(shown) != len(corrected):
+        return []  # not the same segments any more: the indexes would mislead
     ids = set()
     for value in (degraded.get("polish"), degraded.get("review")):
         if isinstance(value, list):
-            ids.update(item for item in value if isinstance(item, int) and item >= 0)
-    return sorted(ids)
+            ids.update(item for item in value if isinstance(item, int) and 0 <= item < len(shown))
+    return [
+        {"index": index, "start": shown[index].get("start") or 0}
+        for index in sorted(ids)
+        if shown[index].get("text") == corrected[index].get("text")
+    ]
 
 
 def _status_view(f, retry=None) -> dict:
@@ -4063,7 +4093,7 @@ def file_detail(
             },
         }
         f["diarization"] = _diarization_state(r.stage_runs, transcript, f["speakers"])
-        f["correction_degraded"] = _correction_degraded_segments(corrected)
+        f["correction_degraded"] = _correction_degraded_segments(r.transcript_revisions, corrected)
         f["notes_state"] = _notes_stage_state(r.stage_runs)
         # A worker holds this recording now (not merely "processing" in the DB).
         f["processing_active"] = _recording_edit_blocked(r)

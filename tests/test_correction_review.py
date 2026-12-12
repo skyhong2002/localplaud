@@ -354,18 +354,42 @@ def test_recording_level_degradation_reads_the_canonical_correction():
 
     from localplaud.api.app import _correction_degraded_segments
 
-    def revision(kind, degraded):
-        return SimpleNamespace(kind=kind, resolved_profile_snapshot={"correction_degraded": degraded})
+    texts = [f"segment {i}" for i in range(8)]
+
+    def revision(number, kind, degraded=None, changed=None, note=None):
+        segments = [{"text": text, "start": float(i)} for i, text in enumerate(texts)]
+        for index in changed or ():
+            segments[index] = segments[index] | {"text": "fixed by hand"}
+        snapshot = {"correction_degraded": degraded} if degraded is not None else None
+        return SimpleNamespace(revision=number, kind=kind, source="local", segments=segments,
+                               resolved_profile_snapshot=snapshot, note=note)
+
+    def shown(revisions):
+        return [item["index"] for item in _correction_degraded_segments(revisions, revisions[-1])]
 
     marked = {"polish": [3, 1], "review": [1, 7]}
-    assert _correction_degraded_segments(revision("ai_polish", marked)) == [1, 3, 7]
-    assert _correction_degraded_segments(revision("ai_polish_after_speech", marked)) == [1, 3, 7]
-    # A user edit (or any other revision) on top of the correction clears it.
-    assert _correction_degraded_segments(revision("user_edit", marked)) == []
-    assert _correction_degraded_segments(None) == []
+    assert shown([revision(1, "ai_polish", marked)]) == [1, 3, 7]
+    assert _correction_degraded_segments([revision(1, "ai_polish", marked)],
+                                         revision(1, "ai_polish", marked))[0] == {
+        "index": 1, "start": 1.0}
+    assert shown([revision(1, "ai_polish_after_speech", marked)]) == [1, 3, 7]
+    # Hand edits on top keep it, except for a segment the user has rewritten.
+    assert shown([revision(1, "ai_polish", marked), revision(2, "speaker_edit")]) == [1, 3, 7]
+    assert shown([revision(1, "ai_polish", marked), revision(2, "user_edit", changed=[3]),
+                  revision(3, None, changed=[3])]) == [1, 7]
+    # A vocabulary applied by hand is an edit too; an automatic one is not.
+    assert shown([revision(1, "ai_polish", marked),
+                  revision(2, "vocabulary", changed=[1], note="vocabulary:manual 3 terms")]) == [3, 7]
+    assert shown([revision(1, "ai_polish", marked), revision(2, "vocabulary", note="auto")]) == []
+    # A newer machine revision (re-transcription, vocabulary) is not that correction.
+    assert shown([revision(1, "ai_polish", marked), revision(2, "speech_retranscribe")]) == []
+    assert _correction_degraded_segments([], None) == []
+    # Different segments than the correction: its indexes would mislead.
+    regrouped = revision(2, "speaker_edit")
+    regrouped.segments = regrouped.segments[:5]
+    assert shown([revision(1, "ai_polish", marked), regrouped]) == []
     # Malformed or unrelated values never break the page.
-    assert _correction_degraded_segments(revision("ai_polish", {"polish": ["x", -1, None],
-                                                                "review": "oops"})) == []
-    assert _correction_degraded_segments(revision("ai_polish", "oops")) == []
-    assert _correction_degraded_segments(
-        SimpleNamespace(kind="ai_polish", resolved_profile_snapshot=None)) == []
+    assert shown([revision(1, "ai_polish", {"polish": ["x", -1, None, 99],
+                                             "review": "oops"})]) == []
+    assert shown([revision(1, "ai_polish", "oops")]) == []
+    assert shown([revision(1, "ai_polish")]) == []

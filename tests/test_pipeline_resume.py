@@ -1821,5 +1821,7 @@ def test_correction_degradation_survives_reuse_and_does_not_retry(monkeypatch, t
     with session_scope() as session:
         from localplaud.api.app import _correction_degraded_segments
 
-        current = session.get(PlaudFile, "degraded").corrected_transcript_for_source("local")
-        assert _correction_degraded_segments(current) == [1]
+        row = session.get(PlaudFile, "degraded")
+        current = row.corrected_transcript_for_source("local")
+        assert [item["index"] for item in _correction_degraded_segments(
+            row.transcript_revisions, current)] == [1]

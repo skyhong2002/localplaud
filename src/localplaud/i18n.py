@@ -668,6 +668,7 @@ _ZH_HANT_TW = {
     "timed words": "個具時間戳記的詞",
     "AI-polished transcript": "AI 潤飾逐字稿",
     "Correction degraded: some corrections not applied": "校正降級：部分校正未套用",
+    "Play segment {n}": "播放第 {n} 段",
     "Some corrections in these segments were not applied because they did not fit the model output limit; that wording stays as transcribed. The rest of the transcript and the notes are unaffected.": "這些段落中有部分校正因超出模型輸出上限而未套用，該處維持原本的辨識文字；其餘逐字稿與筆記不受影響。",
     "revision": "修訂",
     "segments": "個段落",
