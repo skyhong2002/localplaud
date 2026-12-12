@@ -217,6 +217,146 @@ def test_a_stop_signal_while_waiting_still_resumes(monkeypatch, tmp_path):
     assert host.request() is None and not host.state.exists()
 
 
+def test_not_quiescent_in_time_exits_3_after_resuming(monkeypatch, tmp_path, capsys):
+    host = Host(monkeypatch, tmp_path)
+    monkeypatch.setattr(restart.Maintenance, "quiescent", lambda *a: (False, None))
+    assert host.main("--wait-minutes", "0") == 3
+    assert host.restarts == []
+    assert host.request() is None and not host.state.exists()
+    assert "not quiescent in time" in capsys.readouterr().out
+
+
+def test_unhealthy_after_restart_exits_4_after_resuming(monkeypatch, tmp_path, capsys):
+    host = Host(monkeypatch, tmp_path)
+
+    def goes_down():
+        host.healthy = False
+
+    host.on_restart = goes_down
+    assert host.main() == 4
+    assert host.restarts == ["localplaud.service"]
+    assert host.request() is None and not host.state.exists()
+    assert "did not answer 200 after restart" in capsys.readouterr().out
+
+
+def test_a_live_repair_runner_is_waited_for(monkeypatch, tmp_path):
+    import contextlib
+
+    host = Host(monkeypatch, tmp_path)
+    runner = contextlib.ExitStack()
+    runner.enter_context(m.registered_runner(host.control, "recording"))
+    seen = []
+    real_quiescent = restart.Maintenance.quiescent
+
+    def quiescent(maintenance, request_id):
+        quiet, report = real_quiescent(maintenance, request_id)
+        seen.append((quiet, [r["alive"] for r in report["runners"]]))
+        if len(seen) == 2:
+            runner.close()  # the runner finishes its recording
+        return quiet, report
+
+    monkeypatch.setattr(restart.Maintenance, "quiescent", quiescent)
+    assert host.main() == 0
+    assert seen == [(False, [True]), (False, [True]), (True, [])]
+    assert host.restarts == ["localplaud.service"]
+    assert host.request() is None and not host.state.exists()
+
+
+def test_a_stop_signal_while_the_fence_waits_releases_it(monkeypatch, tmp_path):
+    import signal
+    import threading
+
+    host = Host(monkeypatch, tmp_path)
+    spawned = []
+    real_popen = restart.subprocess.Popen
+
+    def popen(*args, **kwargs):
+        process = real_popen(*args, **kwargs)
+        spawned.append((args[0], process))
+        return process
+
+    monkeypatch.setattr(restart.subprocess, "Popen", popen)
+    held = {}
+    real_quiescent = restart.Maintenance.quiescent
+
+    def quiescent(maintenance, request_id):
+        quiet, report = real_quiescent(maintenance, request_id)
+        if quiet:
+            # Someone holds the control lock, so the fence helper waits for it.
+            held["fd"] = os.open(host.control, os.O_RDONLY)
+            held["lock"] = m.control_lock(held["fd"], blocking=True)
+            held["lock"].__enter__()
+            threading.Timer(1.0, os.kill, (os.getpid(), signal.SIGTERM)).start()
+        return quiet, report
+
+    def stopped(signum, _frame):
+        held["lock"].__exit__(None, None, None)  # the other holder lets go
+        os.close(held["fd"])
+        raise SystemExit(128 + signum)
+
+    monkeypatch.setattr(restart.Maintenance, "quiescent", quiescent)
+    monkeypatch.setattr(restart, "_terminate", stopped)
+    previous = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGHUP)}
+    try:
+        with pytest.raises(SystemExit):
+            host.main()
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+    fences = [p for args, p in spawned if restart._FENCE in args]
+    assert len(fences) == 1 and fences[0].poll() is not None  # not left holding the lock
+    assert host.restarts == []
+    assert host.request() is None and not host.state.exists()
+
+
+def test_a_stop_signal_during_begin_waits_until_the_request_is_written(monkeypatch, tmp_path):
+    import signal
+    import threading
+
+    host = Host(monkeypatch, tmp_path)
+    # A slow begin helper: the signal arrives while it is still writing.
+    monkeypatch.setattr(restart, "_BEGIN", "import time; time.sleep(1.5)\n" + restart._BEGIN)
+    real_begin = restart.Maintenance.begin
+
+    def begin(maintenance, request_id):
+        threading.Timer(0.5, os.kill, (os.getpid(), signal.SIGTERM)).start()
+        return real_begin(maintenance, request_id)
+
+    seen = []
+    real_resume = restart.Maintenance.resume
+
+    def resume(maintenance, request_id, **kwargs):
+        seen.append((host.request() or {}).get("request_id") == request_id)
+        return real_resume(maintenance, request_id, **kwargs)
+
+    monkeypatch.setattr(restart.Maintenance, "begin", begin)
+    monkeypatch.setattr(restart.Maintenance, "resume", resume)
+    previous = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGHUP)}
+    try:
+        with pytest.raises(SystemExit):
+            host.main()
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+    assert seen == [True]  # begun whole, then resumed on the way out
+    assert host.restarts == []
+    assert host.request() is None and not host.state.exists()
+
+
+def test_state_is_written_whole_and_private(tmp_path):
+    state = restart.State(str(tmp_path / "state" / "request"))
+    state.save("a" * 32)
+    assert state.load() == "a" * 32
+    assert stat_mode(state.path) == 0o600
+    assert not state.path.with_suffix(".tmp").exists()
+
+
+def stat_mode(path):
+    import stat
+
+    return stat.S_IMODE(os.stat(path).st_mode)
+
+
 def test_maintenance_begun_by_someone_else_is_left_alone(monkeypatch, tmp_path, capsys):
     host = Host(monkeypatch, tmp_path)
     assert host.maintenance().cli("begin").returncode == 0
@@ -383,11 +523,19 @@ def test_environment_parsing_keeps_quoted_values():
 def test_unit_timeout_covers_the_worst_case():
     unit = (ROOT / "scripts/deploy/localplaud-maintenance-restart.service").read_text()
     minutes = int(re.search(r"TimeoutStartSec=(\d+)min", unit).group(1))
+    # Counts the maintenance calls; needrestart, systemctl show and the fence's
+    # wait for a lock others hold only briefly are left out, inside the margin.
+    cli = 120  # every maintenance CLI call or helper may run to its timeout
+    resume = 5 * cli + sum(2.0 * 2 ** i for i in range(5))  # retries with backoff
     worst = (
-        30 * 60  # quiescence wait
+        resume  # recovering an earlier run's request
+        + 5  # health precheck
+        + cli  # begin
+        + 30 * 60 + cli  # quiescence wait, plus the status call in flight
         + 2 * restart.RESTART_TIMEOUT
         + restart.HEALTH_ATTEMPTS * (restart.HEALTH_DELAY + 5)
-        + sum(2.0 * 2 ** i for i in range(5))  # resume retries
+        + 60  # fence release
+        + resume
     )
     assert minutes * 60 > worst
     assert "EnvironmentFile=" in unit and "--healthz-url" not in unit
