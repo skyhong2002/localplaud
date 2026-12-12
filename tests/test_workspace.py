@@ -344,3 +344,30 @@ def test_phone_sources_notes_layout_and_outline_contract(monkeypatch, tmp_path):
     assert "/outline`" in workspace_js
     assert "Number(item.start_ms) / 1000" in workspace_js
     assert "data.stale" in workspace_js
+
+
+def test_correction_degraded_alert_follows_the_canonical_revision(monkeypatch, tmp_path):
+    from localplaud.db.models import Transcript, TranscriptRevision
+    from localplaud.db.session import session_scope
+
+    c = _client(monkeypatch, tmp_path)
+    _mute_reindex(monkeypatch)
+    _seed()
+    with session_scope() as s:
+        raw = s.scalar(select(Transcript))
+        s.add(TranscriptRevision(
+            file_id="r1", base_transcript_id=raw.id, revision=1, source="local",
+            text="\n".join(x["text"] for x in SEGMENTS), segments=SEGMENTS, has_speakers=True,
+            kind="ai_polish", provider="ai-gateway", model="sky-quality",
+            resolved_profile_snapshot={"correction_degraded": {"polish": [], "review": [2]}},
+        ))
+    page = c.get("/file/r1?tab=transcript").text
+    alert = page.split("data-correction-degraded>", 1)[1].split("</div>\n      </div>", 1)[0]
+    assert "Some corrections in these segments were not applied" in alert
+    assert "#3" in alert
+    # Fixing it by hand makes a user edit canonical: the alert no longer applies.
+    edited = c.post("/file/r1/transcript/segments/2",
+                    data={"text": "sounds good!", "base_revision": "1"},
+                    headers={"accept": "application/json"})
+    assert edited.status_code == 200, edited.text
+    assert "data-correction-degraded" not in c.get("/file/r1?tab=transcript").text
