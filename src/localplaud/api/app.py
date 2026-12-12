@@ -623,8 +623,15 @@ def _stalled_stage(
 
 
 # Revisions a person makes on top of a correction: speaker merges/renames, text
-# edits, find-and-replace and restores (the last two carry no kind).
+# edits, find-and-replace and restores (the last two carry no kind), and a
+# vocabulary applied by hand.
 _HAND_EDIT_KINDS = frozenset({"user_edit", "speaker_edit", "restore", None})
+
+
+def _hand_edit(revision) -> bool:
+    return revision.kind in _HAND_EDIT_KINDS or (
+        revision.kind == "vocabulary" and (revision.note or "").startswith("vocabulary:manual")
+    )
 
 
 def _correction_degraded_segments(revisions, canonical) -> list[dict]:
@@ -644,7 +651,7 @@ def _correction_degraded_segments(revisions, canonical) -> list[dict]:
         key=lambda rev: rev.revision,
         reverse=True,
     )
-    correction = next((rev for rev in lane if rev.kind not in _HAND_EDIT_KINDS), None)
+    correction = next((rev for rev in lane if not _hand_edit(rev)), None)
     if correction is None or correction.kind not in {"ai_polish", "ai_polish_after_speech"}:
         return []
     snapshot = correction.resolved_profile_snapshot
