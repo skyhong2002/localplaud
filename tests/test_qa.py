@@ -1671,3 +1671,63 @@ def test_a_truncated_answer_says_so_instead_of_provider_unreachable(monkeypatch,
     assert r.status_code == 200
     assert "longer than the model" in r.text
     assert "could not be reached" not in r.text
+
+
+def _limit_errors():
+    from localplaud.llm.base import LLMError
+    from localplaud.openai_budget import OpenAIBudgetBlocked
+    from localplaud.providers.usage import CostPolicyError
+
+    def cost(*a, **k):
+        raise CostPolicyError("ask would exceed the $0.01 Ask ceiling")
+
+    def unpriced(*a, **k):
+        raise CostPolicyError("ask cost is unknown for openai:gpt-x")
+
+    def blocked(message):
+        def raise_it(*a, **k):
+            # As OpenAILLM.complete reports it: a plain LLMError raised from the block.
+            try:
+                raise OpenAIBudgetBlocked(message)
+            except OpenAIBudgetBlocked as exc:
+                raise LLMError(str(exc)) from exc
+        return raise_it
+
+    return {
+        "cost": cost,
+        "unpriced": unpriced,
+        "free_pool": blocked("OpenAI free daily pool exhausted: high pool 1/2 tokens used"),
+        "unverified": blocked("OpenAI budget gate is enabled but OPENAI_ADMIN_KEY is not set."),
+    }
+
+
+@pytest.mark.parametrize(("limit", "title", "anchor"), [
+    ("cost", "Ask stopped by a cost limit", "/settings#execution-profiles"),
+    ("unpriced", "Model price unknown", "/settings#connections"),
+    ("free_pool", "OpenAI free daily limit reached", "/settings#connections"),
+    ("unverified", "OpenAI free limit could not be checked", "/settings#connections"),
+])
+@pytest.mark.parametrize("path", ["/file/r1/ask", "/ask"])
+def test_a_limit_that_stops_ask_is_named(monkeypatch, tmp_path, path, limit, title, anchor):
+    c = _client(monkeypatch, tmp_path)
+    _seed_file()
+    monkeypatch.setattr("localplaud.worker.qa.answer", _limit_errors()[limit])
+    r = c.post(path, data={"q": "anything?"})
+    assert r.status_code == 200
+    assert title in r.text and anchor in r.text
+    assert "could not be reached" not in r.text
+    if limit == "unverified":
+        assert "daily reset" not in r.text  # waiting would not help
+
+
+def test_recording_ask_failure_shows_its_title_in_the_workspace_language(monkeypatch, tmp_path):
+    c = _client(monkeypatch, tmp_path)
+    _seed_file()
+    preferences = c.get("/api/preferences/workspace").json()
+    assert c.put("/api/preferences/workspace",
+                 json=preferences | {"locale": "zh-Hant-TW"}).status_code == 200
+    monkeypatch.setattr("localplaud.worker.qa.answer", _limit_errors()["cost"])
+    r = c.post("/file/r1/ask", data={"q": "anything?"})
+    assert "data-ask-unavailable" in r.text
+    assert "詢問因費用上限而停止" in r.text and "開啟執行設定檔" in r.text
+    assert "Ask stopped by a cost limit" not in r.text

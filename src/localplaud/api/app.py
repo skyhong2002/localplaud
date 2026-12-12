@@ -5025,6 +5025,16 @@ def file_ask_skill(request: Request, file_id: str, skill_key: str = Form(...)):
     )
 
 
+def _caused_by(error: BaseException | None, kind: type) -> BaseException | None:
+    """``error`` or the first error it was raised from that is a ``kind``."""
+    seen = 0
+    while error is not None and seen < 10:
+        if isinstance(error, kind):
+            return error
+        error, seen = error.__cause__ or error.__context__, seen + 1
+    return None
+
+
 def _unavailable_ask_thread(
     query: str,
     thread_id: str | None,
@@ -5034,13 +5044,46 @@ def _unavailable_ask_thread(
     error: Exception | None = None,
 ) -> dict:
     from ..llm.base import LLMOutputTruncated
+    from ..openai_budget import OpenAIBudgetBlocked
+    from ..providers.usage import CostPolicyError
 
+    # Say which limit stopped Ask, not "unreachable", when the provider is fine.
+    settings_anchor, settings_label = "connections", "Open provider settings"
     if isinstance(error, LLMOutputTruncated):
-        # The provider answered; the answer did not fit. Say so, not "unreachable".
         title = "The answer did not fit"
         content = (
             "The answer was longer than the model's output limit. Ask a narrower "
             "question, or choose a model with a larger output limit in Settings."
+        )
+    elif (cost := _caused_by(error, CostPolicyError)) and "cost is unknown" in str(cost):
+        title = "Model price unknown"
+        content = (
+            "Ask did not send this question because the model's price is unknown. "
+            "Add its pricing, or mark it free, in Settings."
+        )
+    elif cost:
+        title = "Ask stopped by a cost limit"
+        content = (
+            "This question would go over the cost ceiling of the execution profile. "
+            "Raise the ceiling in Settings, or choose a cheaper model."
+        )
+        settings_anchor, settings_label = "execution-profiles", "Open execution profiles"
+    elif (blocked := _caused_by(error, OpenAIBudgetBlocked)) and str(blocked).startswith(
+        "OpenAI free daily pool exhausted"
+    ):
+        title = "OpenAI free daily limit reached"
+        content = (
+            "Ask paused to avoid charges: today's OpenAI free token pool is used up. "
+            "Try again after the daily reset, or choose another model in Settings."
+        )
+    elif blocked:
+        # The gate could not verify the pool (no admin key, usage API, timezone):
+        # waiting for the reset will not help.
+        title = "OpenAI free limit could not be checked"
+        content = (
+            "Ask did not call OpenAI because today's free token pool could not be "
+            "verified. Check openai_budget in the configuration file, or choose another "
+            "model in Settings."
         )
     else:
         title = "Ask is unavailable right now"
@@ -5060,6 +5103,8 @@ def _unavailable_ask_thread(
                 "role": "assistant",
                 "content": content,
                 "title": title,
+                "settings_anchor": settings_anchor,
+                "settings_label": settings_label,
                 "sources": [],
                 "unavailable": True,
             },
