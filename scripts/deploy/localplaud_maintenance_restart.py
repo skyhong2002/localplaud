@@ -201,10 +201,17 @@ class Maintenance:
 
     def begin(self, request_id: str) -> None:
         """Begin maintenance with this run's own request id; never adopt another."""
-        result = subprocess.run(
-            self._command("-c", _BEGIN, request_id, self.control),
-            capture_output=True, text=True, timeout=120, cwd=self.args.workdir,
-        )
+        # A stop signal arriving now would kill the helper mid-write and leave a
+        # partial request.json nobody can resume; deliver it once the write is done.
+        stop_signals = {signal.SIGTERM, signal.SIGHUP}
+        previous = signal.pthread_sigmask(signal.SIG_BLOCK, stop_signals)
+        try:
+            result = subprocess.run(
+                self._command("-c", _BEGIN, request_id, self.control),
+                capture_output=True, text=True, timeout=120, cwd=self.args.workdir,
+            )
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, previous)
         answer = result.stdout.strip()
         if answer == "EXISTS":
             raise Failed("maintenance is already begun by someone else; leaving it alone")
@@ -241,7 +248,15 @@ class Maintenance:
             self._command("-c", _FENCE, request_id, self.control),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, cwd=self.args.workdir,
         )
-        answer = process.stdout.readline().strip()
+        try:
+            answer = process.stdout.readline().strip()
+        except BaseException:
+            # Stopped while the helper waits for or holds the lock: release it now,
+            # or the resume that follows could not take the lock.
+            process.stdin.close()
+            process.kill()
+            process.wait(timeout=30)
+            raise
         if answer != "LOCKED":
             process.stdin.close()
             process.wait(timeout=30)
@@ -291,11 +306,21 @@ class State:
             return None
 
     def save(self, request_id: str) -> None:
+        """Durably record the id before begin, so a power loss cannot orphan it."""
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         temporary = self.path.with_suffix(".tmp")
-        temporary.write_text(request_id)
-        os.chmod(temporary, 0o600)
+        handle = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.write(handle, request_id.encode())
+            os.fsync(handle)
+        finally:
+            os.close(handle)
         temporary.replace(self.path)
+        directory = os.open(self.path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
 
     def clear(self) -> None:
         self.path.unlink(missing_ok=True)

@@ -130,7 +130,10 @@ unit's `KillMode=mixed` only allows `TimeoutStopSec` (5 minutes) to drain. On
 Instead, needrestart keeps reporting the localplaud units but never restarts
 them (`scripts/deploy/needrestart-91-localplaud.conf` as
 `/etc/needrestart/conf.d/91-localplaud.conf`), and a daily system timer restarts
-them through maintenance:
+them through maintenance. The release the units run must include the repair
+runner registration (#60): without it `status` reports no `runners` and the
+script never sees the services as quiescent, so it times out (exit 3) without
+restarting anything.
 
 ```sh
 sudo install -m 755 scripts/deploy/localplaud_maintenance_restart.py /usr/local/sbin/localplaud-maintenance-restart
@@ -169,7 +172,10 @@ SIGKILL), and the next run does the same first. Only one run proceeds at a time.
 file. An unreadable one counts as a failed resume, never as success. The timer
 runs at 05:15 (plus up to 5 minutes), inside the 05:00-09:00 block that had no
 processing over the last 30 days and clear of UniCourse's 04:22-04:45 refresh
-and apt-daily-upgrade. `TimeoutStartSec=60min` covers the worst case.
+and apt-daily-upgrade. `TimeoutStartSec=90min` covers the worst case, with
+every maintenance call running to its 2-minute timeout. The state file is
+fsynced before begin, and SIGTERM/SIGHUP are held back while begin writes the
+request, so a stop never leaves a request half-written or unrecorded.
 
 Rollback: `sudo rm /etc/needrestart/conf.d/91-localplaud.conf` and
 `sudo systemctl disable --now localplaud-maintenance-restart.timer`. If the
