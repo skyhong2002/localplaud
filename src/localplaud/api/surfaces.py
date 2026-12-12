@@ -743,8 +743,8 @@ def _ask_event_stream(request: Request, run, render, unavailable):
             events.put(("error", {"status": 404, "message": str(exc)}))
         except ValueError as exc:
             events.put(("error", {"status": 409, "message": str(exc)}))
-        except Exception:  # noqa: BLE001 - provider may be unavailable
-            events.put(("unavailable", {}))
+        except Exception as exc:  # noqa: BLE001 - provider may be unavailable
+            events.put(("unavailable", {"error": exc}))
         finally:
             events.put(None)
 
@@ -773,7 +773,12 @@ def _ask_event_stream(request: Request, run, render, unavailable):
                     )
                 elif kind == "unavailable":
                     yield _sse(
-                        "done", {"thread_id": None, "html": render(unavailable()), "unavailable": True}
+                        "done",
+                        {
+                            "thread_id": None,
+                            "html": render(unavailable(payload.get("error"))),
+                            "unavailable": True,
+                        },
                     )
                 else:
                     yield _sse(kind, payload)
@@ -852,13 +857,16 @@ def library_ask_stream(
             )
         return ask_in_thread(q, thread_id=thread_id, retrieval_scope=scope)
 
-    def unavailable() -> dict:
+    def unavailable(error: Exception | None = None) -> dict:
         try:
             fallback = normalize_library_scope(scope)
         except ValueError:
             fallback = {}
         return main._unavailable_ask_thread(
-            skill["name"] if skill else q, None if skill else thread_id, retrieval_scope=fallback
+            skill["name"] if skill else q,
+            None if skill else thread_id,
+            retrieval_scope=fallback,
+            error=error,
         )
 
     return _ask_event_stream(
@@ -911,9 +919,10 @@ def file_ask_stream(
             )
         return ask_in_thread(q, file_id=file_id, thread_id=thread_id)
 
-    def unavailable() -> dict:
+    def unavailable(error: Exception | None = None) -> dict:
         return main._unavailable_ask_thread(
-            skill["name"] if skill else q, None if skill else thread_id, file_id=file_id
+            skill["name"] if skill else q, None if skill else thread_id, file_id=file_id,
+            error=error,
         )
 
     return _ask_event_stream(

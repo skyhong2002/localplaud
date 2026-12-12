@@ -1623,3 +1623,51 @@ def test_gateway_ask_keeps_scope_provenance_and_quota_guard(
         assert any(s['file_id'] == 'r1' and s['start'] == 12.0 for s in result['sources'])
         if file_id:
             assert {s['file_id'] for s in result['sources']} == {'r1'}
+
+
+@pytest.mark.parametrize(("provider", "effort", "expected"), [
+    ("ollama", None, 800),
+    ("openai", "high", 800 + 24_000),
+    ("ai-gateway", "medium", 800 + 8_000),
+])
+def test_answer_budget_reserves_reasoning_tokens(monkeypatch, tmp_path, provider, effort, expected):
+    """Hidden reasoning shares the output budget, so it must not eat the answer."""
+    _fresh_db(monkeypatch, tmp_path)
+    _seed_two_files()
+    import localplaud.worker.qa as qa_module
+    from localplaud.config import get_settings
+
+    settings = get_settings()
+    settings.llm.provider = provider
+    if effort:
+        getattr(settings.llm, provider.replace("-", "_")).reasoning_effort = effort
+    seen = []
+
+    class Recording(_FakeLlm):
+        def complete(self, prompt, system=None, temperature=0.3, max_tokens=2048):
+            seen.append(max_tokens)
+            return "Grounded answer."
+
+    monkeypatch.setattr(qa_module, "build_embedder", lambda cfg: _FakeEmbedder())
+    monkeypatch.setattr(qa_module, "build_llm", lambda cfg: Recording())
+    monkeypatch.setattr(qa_module, "_settings_for_stage", lambda current, *_args: settings)
+
+    assert qa_module.answer("q", file_id="r1", settings=settings)["answer"] == "Grounded answer."
+    assert seen == [expected]
+
+
+@pytest.mark.parametrize("path", ["/file/r1/ask", "/ask"])
+def test_a_truncated_answer_says_so_instead_of_provider_unreachable(monkeypatch, tmp_path, path):
+    from localplaud.llm.base import LLMOutputTruncated
+
+    c = _client(monkeypatch, tmp_path)
+    _seed_file()
+
+    def cut_off(*a, **k):
+        raise LLMOutputTruncated("OpenAI LLM: response incomplete (max_output_tokens)")
+
+    monkeypatch.setattr("localplaud.worker.qa.answer", cut_off)
+    r = c.post(path, data={"q": "anything?"})
+    assert r.status_code == 200
+    assert "longer than the model" in r.text
+    assert "could not be reached" not in r.text

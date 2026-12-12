@@ -18,6 +18,8 @@ ZH_HANT_TW: dict[str, str] = {
     "Ask about your recordings, notes, or any topic in your library. Every answer cites the moments it used.": "詢問錄音、筆記或錄音庫裡的任何主題。每個回答都會標示所引用的片段。",
     "Ask across every indexed recording and note. Trash is never included.": "在所有已建立索引的錄音與筆記中提問。垃圾桶內容一律不納入。",
     "Ask is unavailable right now": "目前無法使用詢問",
+    "The answer did not fit": "回答超出長度上限",
+    "The answer was longer than the model's output limit. Ask a narrower question, or choose a model with a larger output limit in Settings.": "回答超過模型的輸出上限。請縮小問題範圍，或在設定中選擇輸出上限較大的模型。",
     "Ask is unavailable right now — the embeddings or language model provider could not be reached. Check Settings and try again.": "目前無法使用詢問：無法連線至向量嵌入或語言模型服務。請檢查設定後再試一次。",
     "Check conversation history": "查看對話紀錄",
     "Conversation actions": "對話動作",

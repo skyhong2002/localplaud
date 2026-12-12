@@ -53,6 +53,11 @@ from ..providers.usage import (
     reserve_provider_cost,
 )
 from .pipeline import _settings_for_stage
+from .summarize import note_reasoning_tokens
+
+# Visible answer text; a reasoning model's hidden reasoning is added on top,
+# because it is spent from the same output budget.
+_ANSWER_TOKENS = 800
 
 log = logging.getLogger(__name__)
 
@@ -1360,8 +1365,10 @@ def answer(
     failures: list[dict] = []
     for index, candidate in enumerate(candidate_snapshots(snapshot, "ask")):
         candidate_settings = _settings_for_stage(settings, candidate, "ask")
+        answer_tokens = _ANSWER_TOKENS + note_reasoning_tokens(candidate_settings)
         projected_usage = normalize_usage(
-            {"input_chars": len(prompt) + len(system), "output_tokens": 800, "requests": 1}
+            {"input_chars": len(prompt) + len(system), "output_tokens": answer_tokens,
+             "requests": 1}
         )
         try:
             _projected, pricing = _candidate_cost(
@@ -1375,9 +1382,9 @@ def answer(
             if index and stream_hooks and stream_hooks.get("on_reset"):
                 stream_hooks["on_reset"]()
 
-            def dispatch(candidate_settings=candidate_settings) -> str:
+            def dispatch(candidate_settings=candidate_settings, answer_tokens=answer_tokens) -> str:
                 llm = build_llm(candidate_settings.llm)
-                return _complete_answer(llm, prompt, system, 0.2, 800)
+                return _complete_answer(llm, prompt, system, 0.2, answer_tokens)
 
             with capture_resolved_models() as resolved_models:
                 text = _dispatch_with_current_evidence(hits, dispatch)

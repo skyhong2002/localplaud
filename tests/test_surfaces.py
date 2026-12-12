@@ -521,6 +521,27 @@ def test_library_ask_stream_emits_sources_deltas_and_persisted_thread(monkeypatc
     assert client.post("/ask", data={"q": "Again?", "thread_id": done["thread_id"]}).status_code == 200
 
 
+def test_library_ask_stream_reports_a_truncated_answer(monkeypatch, tmp_path):
+    from localplaud.llm.base import LLMOutputTruncated
+
+    client = _client(monkeypatch, tmp_path)
+    _seed()
+
+    class CutOff:
+        name = "cut-off"
+
+        def complete(self, prompt, system=None, temperature=0.3, max_tokens=2048, json_schema=None):
+            raise LLMOutputTruncated("OpenAI LLM: response incomplete (max_output_tokens)")
+
+    _fake_retrieval(monkeypatch, CutOff())
+    events = _sse_events(client.post("/ask/stream", data={"q": "Long one?", "ui": "chat"}).text)
+    done = events[-1][1]
+    assert events[-1][0] == "done" and done["unavailable"] is True
+    assert "The answer did not fit" in done["html"]
+    assert "longer than the model" in done["html"]
+    assert "could not be reached" not in done["html"]
+
+
 def test_file_ask_stream_falls_back_to_whole_answer_and_renders_workspace_fragment(
     monkeypatch, tmp_path
 ):

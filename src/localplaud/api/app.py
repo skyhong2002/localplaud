@@ -4842,7 +4842,7 @@ def ask(
         return HTMLResponse(str(exc), status_code=404)
     except ValueError as exc:
         return HTMLResponse(str(exc), status_code=409)
-    except Exception:  # noqa: BLE001 - provider may be unavailable
+    except Exception as exc:  # noqa: BLE001 - provider may be unavailable
         from ..worker.qa import normalize_library_scope
 
         fallback_scope = normalize_library_scope(retrieval_scope)
@@ -4855,6 +4855,7 @@ def ask(
             q,
             thread_id,
             retrieval_scope=fallback_scope,
+            error=exc,
         )
     return _library_ask_response(request, thread, ui)
 
@@ -4897,8 +4898,8 @@ def file_ask(
         return HTMLResponse(str(exc), status_code=404)
     except ValueError as exc:
         return HTMLResponse(str(exc), status_code=409)
-    except Exception:  # noqa: BLE001 - embeddings/LLM provider may be unavailable
-        thread = _unavailable_ask_thread(q, thread_id, file_id=file_id)
+    except Exception as exc:  # noqa: BLE001 - embeddings/LLM provider may be unavailable
+        thread = _unavailable_ask_thread(q, thread_id, file_id=file_id, error=exc)
     return templates.TemplateResponse(
         request=request,
         name="_ask_thread.html",
@@ -4953,13 +4954,14 @@ def library_ask_skill(
         )
     except ValueError as exc:
         return HTMLResponse(str(exc), status_code=409)
-    except Exception:  # noqa: BLE001 - embeddings/LLM provider may be unavailable
+    except Exception as exc:  # noqa: BLE001 - embeddings/LLM provider may be unavailable
         from ..worker.qa import normalize_library_scope
 
         thread = _unavailable_ask_thread(
             skill["name"],
             None,
             retrieval_scope=normalize_library_scope(retrieval_scope),
+            error=exc,
         )
     return _library_ask_response(request, thread, ui)
 
@@ -4984,8 +4986,8 @@ def file_ask_skill(request: Request, file_id: str, skill_key: str = Form(...)):
             instruction=skill["instruction"],
             skill_snapshot=skill,
         )
-    except Exception:  # noqa: BLE001 - embeddings/LLM provider may be unavailable
-        thread = _unavailable_ask_thread(skill["name"], None, file_id=file_id)
+    except Exception as exc:  # noqa: BLE001 - embeddings/LLM provider may be unavailable
+        thread = _unavailable_ask_thread(skill["name"], None, file_id=file_id, error=exc)
     return templates.TemplateResponse(
         request=request,
         name="_ask_thread.html",
@@ -4999,7 +5001,23 @@ def _unavailable_ask_thread(
     *,
     file_id: str | None = None,
     retrieval_scope: dict | None = None,
+    error: Exception | None = None,
 ) -> dict:
+    from ..llm.base import LLMOutputTruncated
+
+    if isinstance(error, LLMOutputTruncated):
+        # The provider answered; the answer did not fit. Say so, not "unreachable".
+        title = "The answer did not fit"
+        content = (
+            "The answer was longer than the model's output limit. Ask a narrower "
+            "question, or choose a model with a larger output limit in Settings."
+        )
+    else:
+        title = "Ask is unavailable right now"
+        content = (
+            "Ask is unavailable right now — the embeddings or language "
+            "model provider could not be reached. Check Settings and try again."
+        )
     return {
         "thread_id": thread_id,
         "file_id": file_id,
@@ -5010,8 +5028,8 @@ def _unavailable_ask_thread(
             {
                 "id": None,
                 "role": "assistant",
-                "content": "Ask is unavailable right now — the embeddings or language "
-                "model provider could not be reached. Check Settings and try again.",
+                "content": content,
+                "title": title,
                 "sources": [],
                 "unavailable": True,
             },
