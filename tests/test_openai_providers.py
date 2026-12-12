@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from localplaud.config import OpenAILlmConfig, Settings
-from localplaud.llm.base import LLMError
+from localplaud.llm.base import LLMError, LLMOutputTruncated
 from localplaud.llm.openai_llm import OpenAILLM
 from localplaud.worker.pipeline import _settings_for_stage
 
@@ -197,6 +197,71 @@ def test_chat_mode_remains_the_default_and_untouched(monkeypatch):
 
     assert "messages" in calls[0]
     assert "input" not in calls[0]
+
+
+def _fake_chat(monkeypatch, reply):
+    """A chat endpoint whose reply ``(content, finish_reason)`` depends on the request."""
+    calls: list[dict] = []
+
+    class Completions:
+        def create(self, **kwargs):
+            calls.append(kwargs)
+            content, finish_reason = reply(kwargs)
+            message = SimpleNamespace(content=content)
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=message, finish_reason=finish_reason)]
+            )
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=Completions()))
+    monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(OpenAI=lambda **_kw: client))
+    return calls
+
+
+def test_chat_mode_reports_a_reply_cut_off_at_the_token_limit(monkeypatch):
+    replies = iter([('{"segments": [{"id": 0, "te', "length"), (None, "length"), ("ok", "stop")])
+    _fake_chat(monkeypatch, lambda _request: next(replies))
+    provider = OpenAILLM(OpenAILlmConfig(api_key="k", model="gpt-5.4", reasoning_effort="high"))
+
+    # Partial JSON and an empty reply alike are truncation, not malformed output.
+    for _ in range(2):
+        with pytest.raises(LLMOutputTruncated, match="finish_reason=length"):
+            provider.complete("polish", max_tokens=100)
+    assert provider.complete("polish") == "ok"
+
+
+def test_chat_mode_truncation_splits_the_correction(monkeypatch):
+    import json
+
+    from localplaud.asr.base import Segment, Transcript
+    from localplaud.worker.polish import polish_transcript
+
+    def reply(request):
+        targets = json.loads(request["messages"][-1]["content"])["target_segments"]
+        if len(targets) > 1 or targets[0]["id"] == 2:
+            return '{"segments": [', "length"  # too much for the output budget
+        return json.dumps({"segments": [{"id": t["id"], "text": t["text"]} for t in targets]}), "stop"
+
+    calls = _fake_chat(monkeypatch, reply)
+    provider = OpenAILLM(OpenAILlmConfig(api_key="k", model="gpt-5.4", reasoning_effort="high"))
+    monkeypatch.setattr(provider, "available", lambda: True)
+    monkeypatch.setattr("localplaud.worker.polish.build_llm", lambda _cfg: provider)
+    transcript = Transcript(
+        segments=[Segment(text=f"segment {i}", start=i, end=i + 1) for i in range(4)]
+    )
+
+    result = polish_transcript(transcript, Settings())
+
+    assert [s.text for s in result["transcript"].segments] == [f"segment {i}" for i in range(4)]
+    detail = result["detail"]
+    assert detail["split_retries"] >= 1
+    # Segment 2 never fits even alone: it keeps its text as a reported truncation,
+    # without the extra resend a malformed reply would get.
+    assert detail["truncated_segment_ids"] == [2]
+    targets = [
+        [t["id"] for t in json.loads(c["messages"][-1]["content"])["target_segments"]]
+        for c in calls
+    ]
+    assert targets.count([2]) == 1
 
 
 def test_openai_endpoints_carry_their_own_polish_chunk_budget(monkeypatch):
