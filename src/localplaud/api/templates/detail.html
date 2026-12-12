@@ -176,7 +176,7 @@
         {{ icon('alert') }}
         <div class="recording-alert-body">
           <strong>{{ t('Correction degraded: some corrections not applied') }}</strong>
-          <div class="sub">{{ t('Some corrections in these segments were not applied because they did not fit the model output limit; that wording stays as transcribed. The rest of the transcript and the notes are unaffected.') }} {% for index in f.correction_degraded[:12] %}#{{ index + 1 }}{% if not loop.last %}, {% endif %}{% endfor %}{% if f.correction_degraded|length > 12 %}, …{% endif %}</div>
+          <div class="sub">{{ t('Some corrections in these segments were not applied because they did not fit the model output limit; that wording stays as transcribed. The rest of the transcript and the notes are unaffected.') }} {% for item in f.correction_degraded[:12] %}<button type="button" class="ws-degraded-seg" data-seek="{{ item.start }}" aria-label="{{ t('Play segment {n}').replace('{n}', (item.index + 1)|string) }}">#{{ item.index + 1 }}</button>{% if not loop.last %}, {% endif %}{% endfor %}{% if f.correction_degraded|length > 12 %}, …{% endif %}</div>
         </div>
       </div>
       {% endif %}
