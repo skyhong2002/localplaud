@@ -25,7 +25,7 @@ ZH_HANT_TW: dict[str, str] = {
     "Model price unknown": "模型價格未知",
     "Ask did not send this question because the model's price is unknown. Add its pricing, or mark it free, in Settings.": "因為模型價格未知，詢問沒有送出這個問題。請在設定中加入價格，或將它標示為免費。",
     "OpenAI free limit could not be checked": "無法確認 OpenAI 免費額度",
-    "Ask did not call OpenAI because today's free token pool could not be verified. Check the OpenAI budget settings, or choose another model.": "因為無法確認今日的 OpenAI 免費 token 額度，詢問沒有呼叫 OpenAI。請檢查 OpenAI 額度設定，或選擇其他模型。",
+    "Ask did not call OpenAI because today's free token pool could not be verified. Check openai_budget in the configuration file, or choose another model in Settings.": "因為無法確認今日的 OpenAI 免費 token 額度，詢問沒有呼叫 OpenAI。請檢查設定檔中的 openai_budget，或在設定中選擇其他模型。",
     "OpenAI free daily limit reached": "已達 OpenAI 每日免費額度",
     "Ask paused to avoid charges: today's OpenAI free token pool is used up. Try again after the daily reset, or choose another model in Settings.": "為避免產生費用，詢問已暫停：今日的 OpenAI 免費 token 額度已用完。請在每日重置後再試，或在設定中選擇其他模型。",
     "The answer was longer than the model's output limit. Ask a narrower question, or choose a model with a larger output limit in Settings.": "回答超過模型的輸出上限。請縮小問題範圍，或在設定中選擇輸出上限較大的模型。",

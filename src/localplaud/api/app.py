@@ -5082,7 +5082,8 @@ def _unavailable_ask_thread(
         title = "OpenAI free limit could not be checked"
         content = (
             "Ask did not call OpenAI because today's free token pool could not be "
-            "verified. Check the OpenAI budget settings, or choose another model."
+            "verified. Check openai_budget in the configuration file, or choose another "
+            "model in Settings."
         )
     else:
         title = "Ask is unavailable right now"
