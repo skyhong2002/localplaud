@@ -1681,19 +1681,31 @@ def _limit_errors():
     def cost(*a, **k):
         raise CostPolicyError("ask would exceed the $0.01 Ask ceiling")
 
-    def free_pool(*a, **k):
-        # As OpenAILLM.complete reports it: a plain LLMError raised from the block.
-        try:
-            raise OpenAIBudgetBlocked("OpenAI free daily pool exhausted")
-        except OpenAIBudgetBlocked as exc:
-            raise LLMError(str(exc)) from exc
+    def unpriced(*a, **k):
+        raise CostPolicyError("ask cost is unknown for openai:gpt-x")
 
-    return {"cost": cost, "free_pool": free_pool}
+    def blocked(message):
+        def raise_it(*a, **k):
+            # As OpenAILLM.complete reports it: a plain LLMError raised from the block.
+            try:
+                raise OpenAIBudgetBlocked(message)
+            except OpenAIBudgetBlocked as exc:
+                raise LLMError(str(exc)) from exc
+        return raise_it
+
+    return {
+        "cost": cost,
+        "unpriced": unpriced,
+        "free_pool": blocked("OpenAI free daily pool exhausted: high pool 1/2 tokens used"),
+        "unverified": blocked("OpenAI budget gate is enabled but OPENAI_ADMIN_KEY is not set."),
+    }
 
 
 @pytest.mark.parametrize(("limit", "title", "anchor"), [
     ("cost", "Ask stopped by a cost limit", "/settings#execution-profiles"),
+    ("unpriced", "Model price unknown", "/settings#connections"),
     ("free_pool", "OpenAI free daily limit reached", "/settings#connections"),
+    ("unverified", "OpenAI free limit could not be checked", "/settings#connections"),
 ])
 @pytest.mark.parametrize("path", ["/file/r1/ask", "/ask"])
 def test_a_limit_that_stops_ask_is_named(monkeypatch, tmp_path, path, limit, title, anchor):
@@ -1704,6 +1716,8 @@ def test_a_limit_that_stops_ask_is_named(monkeypatch, tmp_path, path, limit, tit
     assert r.status_code == 200
     assert title in r.text and anchor in r.text
     assert "could not be reached" not in r.text
+    if limit == "unverified":
+        assert "daily reset" not in r.text  # waiting would not help
 
 
 def test_recording_ask_failure_shows_its_title_in_the_workspace_language(monkeypatch, tmp_path):
@@ -1715,5 +1729,5 @@ def test_recording_ask_failure_shows_its_title_in_the_workspace_language(monkeyp
     monkeypatch.setattr("localplaud.worker.qa.answer", _limit_errors()["cost"])
     r = c.post("/file/r1/ask", data={"q": "anything?"})
     assert "data-ask-unavailable" in r.text
-    assert "詢問因費用上限而停止" in r.text and "開啟處理設定檔" in r.text
+    assert "詢問因費用上限而停止" in r.text and "開啟執行設定檔" in r.text
     assert "Ask stopped by a cost limit" not in r.text
