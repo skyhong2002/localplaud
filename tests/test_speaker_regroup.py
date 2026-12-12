@@ -162,6 +162,43 @@ def test_apply_regroups_raw_and_carries_polished_wording(regroup_db):
         assert runs[StageName.diarize].detail["speaker_grouping"]["output_segments"] == 2
 
 
+def test_regroup_points_degraded_segments_at_the_split_segments(regroup_db):
+    from localplaud.db.models import TranscriptRevision
+    from localplaud.db.session import session_scope
+    from localplaud.speaker_regroup import apply_regroup
+
+    _seed(revisions=[("ai_polish", _polished(RAW))])
+    with session_scope() as session:
+        revision = session.scalar(select(TranscriptRevision))
+        revision.resolved_profile_snapshot = dict(revision.resolved_profile_snapshot) | {
+            "correction_degraded": {"polish": [], "review": [0]}
+        }
+
+    assert apply_regroup("recording")["status"] == "applied"
+    with session_scope() as session:
+        latest = session.scalars(
+            select(TranscriptRevision).order_by(TranscriptRevision.revision)
+        ).all()[-1]
+        # Segment 0 was split at the new turn: both halves carry its degradation.
+        assert latest.resolved_profile_snapshot["correction_degraded"] == {
+            "polish": [], "review": [0, 1]
+        }
+
+
+def test_remap_degraded_follows_times_not_positions():
+    from localplaud.speaker_regroup import _remap_degraded
+
+    before = [{"start": 0, "end": 4}, {"start": 4, "end": 9}]
+    after = [{"start": 0, "end": 2}, {"start": 2, "end": 4}, {"start": 4, "end": 9}]
+    assert _remap_degraded({"polish": [1], "review": [0, 1]}, before, after) == {
+        "polish": [2], "review": [0, 1, 2]
+    }
+    # Malformed ids never break a regroup.
+    assert _remap_degraded({"polish": ["x", 7, -1], "review": None}, before, after) == {
+        "polish": [], "review": []
+    }
+
+
 def test_apply_is_idempotent(regroup_db):
     from localplaud.speaker_regroup import apply_regroup
 

@@ -622,15 +622,21 @@ def _stalled_stage(
     return None
 
 
-def _correction_degraded_segments(stage_runs) -> list[int]:
-    """0-based segments the completed correction left uncorrected (output limit)."""
-    run = next((item for item in stage_runs if str(item.stage) == "correct"), None)
-    if run is None or str(run.status) != "completed":
+def _correction_degraded_segments(revision) -> list[int]:
+    """0-based segments of the shown correction that some edits did not reach.
+
+    Read from the canonical revision itself, so a later user edit (or any other
+    non-correction revision) on top clears the alert, and indexes always refer
+    to the segments on screen.
+    """
+    if revision is None or revision.kind not in {"ai_polish", "ai_polish_after_speech"}:
         return []
-    detail = run.detail if isinstance(run.detail, dict) else {}
-    review = detail.get("review") if isinstance(detail.get("review"), dict) else {}
+    snapshot = revision.resolved_profile_snapshot
+    degraded = snapshot.get("correction_degraded") if isinstance(snapshot, dict) else None
+    if not isinstance(degraded, dict):
+        return []
     ids = set()
-    for value in (detail.get("truncated_segment_ids"), review.get("truncated_segment_ids")):
+    for value in (degraded.get("polish"), degraded.get("review")):
         if isinstance(value, list):
             ids.update(item for item in value if isinstance(item, int) and item >= 0)
     return sorted(ids)
@@ -4057,7 +4063,7 @@ def file_detail(
             },
         }
         f["diarization"] = _diarization_state(r.stage_runs, transcript, f["speakers"])
-        f["correction_degraded"] = _correction_degraded_segments(r.stage_runs)
+        f["correction_degraded"] = _correction_degraded_segments(corrected)
         f["notes_state"] = _notes_stage_state(r.stage_runs)
         # A worker holds this recording now (not merely "processing" in the DB).
         f["processing_active"] = _recording_edit_blocked(r)

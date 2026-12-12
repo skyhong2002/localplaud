@@ -107,6 +107,27 @@ def _regroup(segments: list[dict], *references: list[dict]) -> tuple[list[dict],
     return [asdict(segment) for segment in grouped.segments], detail
 
 
+def _remap_degraded(degraded, before: list[dict], after: list[dict]):
+    """Point degraded segment indexes at the regrouped segments covering them."""
+    if not isinstance(degraded, dict):
+        return degraded
+
+    def remap(ids):
+        found = set()
+        for index in ids if isinstance(ids, list) else []:
+            if not isinstance(index, int) or not 0 <= index < len(before):
+                continue
+            start, end = before[index].get("start") or 0, before[index].get("end") or 0
+            found.update(
+                position
+                for position, segment in enumerate(after)
+                if (segment.get("start") or 0) < end and (segment.get("end") or 0) > start
+            )
+        return sorted(found)
+
+    return degraded | {key: remap(degraded.get(key)) for key in ("polish", "review")}
+
+
 def _plan(row: PlaudFile, settings: Settings) -> dict:
     """Describe the regrouping of one recording without writing anything."""
     from .worker.pipeline import _select_raw_transcript
@@ -247,6 +268,10 @@ def apply_regroup(file_id: str, settings: Settings | None = None) -> dict:
                 # The wording is the accepted correction of this same raw ASR,
                 # now split at new turns: keep it reusable, not re-billed.
                 snapshot["correction_input"] = correction | {"raw_sha256": fingerprint}
+            if "correction_degraded" in snapshot:
+                snapshot["correction_degraded"] = _remap_degraded(
+                    snapshot["correction_degraded"], revision.segments or [], segments
+                )
             snapshot["speaker_regroup"] = {
                 "from_revision": revision.revision,
                 "turn_strategy": SPEAKER_TURN_STRATEGY,

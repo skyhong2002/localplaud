@@ -339,7 +339,7 @@ def test_processing_details_mark_uncorrected_segments_as_degraded():
         f=f, retry=None, t=translator("zh-Hant-TW")
     )
     assert "data-correction-degraded" in html
-    assert "校正降級：此段未校正" in html
+    assert "校正降級：部分校正未套用" in html
     assert "2 個段落 (#2, #5)" in html
 
     stage["detail"] = {"strategy": "contextual-propose-review"}
@@ -349,20 +349,23 @@ def test_processing_details_mark_uncorrected_segments_as_degraded():
     assert "data-correction-degraded" not in html
 
 
-def test_recording_level_degradation_reads_only_completed_correction():
+def test_recording_level_degradation_reads_the_canonical_correction():
     from types import SimpleNamespace
 
     from localplaud.api.app import _correction_degraded_segments
 
-    def run(status, detail):
-        return SimpleNamespace(stage="correct", status=status, detail=detail)
+    def revision(kind, degraded):
+        return SimpleNamespace(kind=kind, resolved_profile_snapshot={"correction_degraded": degraded})
 
-    assert _correction_degraded_segments([
-        run("completed", {"truncated_segment_ids": [3, 1], "review": {"truncated_segment_ids": [1, 7]}})
-    ]) == [1, 3, 7]
+    marked = {"polish": [3, 1], "review": [1, 7]}
+    assert _correction_degraded_segments(revision("ai_polish", marked)) == [1, 3, 7]
+    assert _correction_degraded_segments(revision("ai_polish_after_speech", marked)) == [1, 3, 7]
+    # A user edit (or any other revision) on top of the correction clears it.
+    assert _correction_degraded_segments(revision("user_edit", marked)) == []
+    assert _correction_degraded_segments(None) == []
     # Malformed or unrelated values never break the page.
-    assert _correction_degraded_segments([
-        run("completed", {"truncated_segment_ids": ["x", -1, None], "review": "oops"})
-    ]) == []
-    assert _correction_degraded_segments([run("running", {"truncated_segment_ids": [1]})]) == []
-    assert _correction_degraded_segments([]) == []
+    assert _correction_degraded_segments(revision("ai_polish", {"polish": ["x", -1, None],
+                                                                "review": "oops"})) == []
+    assert _correction_degraded_segments(revision("ai_polish", "oops")) == []
+    assert _correction_degraded_segments(
+        SimpleNamespace(kind="ai_polish", resolved_profile_snapshot=None)) == []

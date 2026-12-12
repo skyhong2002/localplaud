@@ -1747,7 +1747,7 @@ def test_correction_degradation_survives_reuse_and_does_not_retry(monkeypatch, t
     from localplaud.asr.base import Segment
     from localplaud.asr.base import Transcript as AsrTranscript
     from localplaud.config import get_settings
-    from localplaud.db.models import PlaudFile, StageName, StageRun, Transcript, TranscriptRevision
+    from localplaud.db.models import PlaudFile, StageName, Transcript, TranscriptRevision
     from localplaud.db.session import init_db, session_scope
     from localplaud.worker import pipeline, polish
 
@@ -1821,6 +1821,5 @@ def test_correction_degradation_survives_reuse_and_does_not_retry(monkeypatch, t
     with session_scope() as session:
         from localplaud.api.app import _correction_degraded_segments
 
-        runs = session.get(PlaudFile, "degraded").stage_runs
-        assert _correction_degraded_segments(runs) == [1]
-        assert all(isinstance(run, StageRun) for run in runs)
+        current = session.get(PlaudFile, "degraded").corrected_transcript_for_source("local")
+        assert _correction_degraded_segments(current) == [1]
