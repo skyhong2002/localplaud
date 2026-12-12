@@ -1,0 +1,12 @@
+[Unit]
+Description=Daily maintenance-aware localplaud restart check
+
+[Timer]
+# 05:00-09:00 had no processing activity over the last 30 days; 05:15 also
+# stays clear of UniCourse's 04:22-04:45 refresh and apt-daily-upgrade (~06:40).
+OnCalendar=*-*-* 05:15:00
+RandomizedDelaySec=5min
+Persistent=false
+
+[Install]
+WantedBy=timers.target

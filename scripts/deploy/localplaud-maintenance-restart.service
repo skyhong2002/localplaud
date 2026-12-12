@@ -1,0 +1,16 @@
+[Unit]
+Description=Restart localplaud for updated libraries, only through maintenance
+After=localplaud.service
+
+[Service]
+Type=oneshot
+# LOCALPLAUD_HEALTHZ_URL=http://<listen address>:<port>/healthz
+EnvironmentFile=/etc/default/localplaud-maintenance-restart
+ExecStart=/usr/bin/python3 -I /usr/local/sbin/localplaud-maintenance-restart
+# Even after a SIGKILL, resume a request this script left behind at once.
+ExecStopPost=/usr/bin/python3 -I /usr/local/sbin/localplaud-maintenance-restart --recover-only
+# Worst case: 30 min for quiescence, 2 x 7 min restarts, ~1 min health check
+# and ~1 min of resume retries. SIGTERM still runs the resume on the way out.
+TimeoutStartSec=60min
+KillMode=mixed
+UMask=0077
