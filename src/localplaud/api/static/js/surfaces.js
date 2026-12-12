@@ -421,7 +421,10 @@
         if (keep && !reducedMotion()) keep.classList.add('sf-reveal');
         if (!partial && last && !reducedMotion()) last.classList.add('sf-reveal');
         if (fresh.dataset.threadId) { rememberThread(fresh.dataset.threadId, fresh.dataset.threadTitle || label || text); lockScope(); }
-        status.textContent = last?.matches('[data-sf-unavailable]') ? tr('Ask is unavailable right now') : tr('Answer ready');
+        // The error card's own heading says which failure it was (unreachable, or too long).
+        status.textContent = last?.matches('[data-sf-unavailable]')
+          ? (last.querySelector('.sf-error-card strong')?.textContent.trim() || tr('Ask is unavailable right now'))
+          : tr('Answer ready');
         scrollToEnd();
       } catch (error) {
         pending.stopTimers();

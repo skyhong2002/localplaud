@@ -20,7 +20,7 @@
     <article class="sf-msg-ai sf-msg-error" data-sf-unavailable>
       <div class="sf-error-card" role="alert">
         {{ icon('alert-circle') }}
-        <div><strong>{{ t('Ask is unavailable right now') }}</strong><p>{{ t(message.content) }}</p>
+        <div><strong>{{ t(message.title or 'Ask is unavailable right now') }}</strong><p>{{ t(message.content) }}</p>
         <div class="sf-error-actions"><button type="button" class="btn sec" data-sf-retry="{{ thread.messages[loop.index0 - 1].content if loop.index0 > 0 else '' }}">{{ t('Retry') }}</button><a class="btn sec" href="/settings#connections">{{ t('Open provider settings') }}</a></div></div>
       </div>
     </article>
