@@ -200,7 +200,12 @@ _SUBJECT_NAME = re.compile(
     r"|[\u3400-\u9fff]{2,12}?(?=決定|決議|提議|延期|延到|改到|取消|撤回)"
 )
 _REPORT = re.compile(r"^\s*(?:決定|決議|提議|拍板|定案)")
-_ASSIGNMENT = re.compile(rf"(?:改)?由\s*{_ASSIGNEE}\s*(?:來?負責|接手|接下)")
+# A separate named project can have an assignee or explicitly deny one.
+# "Hera 不再由 Bob 負責" names two parties, unlike "Bob 不會接手".
+_NEGATED_TRANSFER = r"(?:不再|不是|並非|沒有|不會|不應|不必|不該|無須|未曾|不想|不要|不可能|不|未)\s*(?:改?由|交給)"
+_ASSIGNMENT = re.compile(
+    rf"(?:改?由|{_NEGATED_TRANSFER})\s*{_ASSIGNEE}\s*(?:來?負責|接手|接下)"
+)
 _LINK_WORDS = {"while", "whereas", "meanwhile", "however", "also", "but", "later", "instead"}
 
 
@@ -635,6 +640,17 @@ _ANONYMOUS = {
     "同事",
     "團隊",
     "會議",
+    "公司",
+    "這邊",
+    "那邊",
+    "之後",
+    "後續",
+    "屆時",
+    "接著",
+    "以後",
+    "未來",
+    "月底",
+    "月初",
     "誰來",
     "we",
     "he",
@@ -653,7 +669,7 @@ def _owner(statement: str) -> str | None:
         name = match.group(1)
         # A time such as 明天 in 明天會接手 is not a person. English
         # month names can also be explicit owners ("May will take over").
-        if not name.isascii() and _DATE.fullmatch(name):
+        if not name.isascii() and _DATE.fullmatch(name.removesuffix("起")):
             return None
         if name.casefold() not in _ANONYMOUS and not re.search(
             r"我|你|他|她|講者|專案|項目|負責|計畫|這件|改由|尚未|可否|確認|決定|同意|誰|部分|目前|無法|上線|交付|部署|測試|驗收",
@@ -689,7 +705,7 @@ _RUMOR = re.compile(
     re.I,
 )
 _DENIED_ASSIGNMENT = re.compile(
-    r"(?:不再|不是|並非|沒有|不會|不應|不由|不必|不該|無須|未曾|不想|不要|未由|未交給|未改由)"
+    rf"(?:{_NEGATED_TRANSFER}|不再|不是|並非|沒有|不會|不應|不可能|不必|不該|無須|未曾|不想|不要)"
     r"\s*(?:交給|由|請|讓)?\s*[^，。；,;]{0,30}?(?:負責|接手|接下|承諾)|"
     r"\b(?:not|never|no longer|won['’]t|isn['’]t) (?:be |the )?(?:responsible|own|owner|take over|handle)\b",
     re.I,
@@ -755,7 +771,10 @@ def _event(statement: str) -> dict | None:
     if _DENIED_ASSIGNMENT.search(clause) or _FORMER.search(clause):
         boundaries.extend(m.end() for m in re.finditer(r"[，,]", clause))
     if "改由" in clause:
-        boundaries.append(clause.rindex("改由"))
+        change = clause.rindex("改由")
+        # Splitting inside 不改由 would turn a denial into an assignment.
+        if not any(m.start() <= change < m.end() for m in re.finditer(_NEGATED_TRANSFER, clause)):
+            boundaries.append(change)
     for start in sorted(set(boundaries), reverse=True)[:8]:
         prior = clause[:start].strip(" ，,")
         current = re.sub(r"^(?:其實是|而是|是)\s*", "", clause[start:].strip())

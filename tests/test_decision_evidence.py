@@ -810,3 +810,32 @@ def test_month_name_followed_by_explicit_ownership_is_still_a_person():
     [row] = track_decisions("Apollo", [_hit("Apollo, May will take over.")])
     assert row["decision"]["owner"] == "May"
     assert row["decision"]["mentioned_date"] is None
+
+
+@pytest.mark.parametrize(
+    "negative",
+    [
+        "不再由 Bob 負責", "不是由 Bob 接手", "並非由小林負責", "沒有交給 Bob 接手",
+        "未由 Amy Chen 負責", "不交給 Bob 接手", "不改由 Bob 負責",
+    ],
+)
+def test_denied_assignment_is_about_its_named_project(negative):
+    hit = _hit(f"Apollo，Hera {negative}。")
+    assert not track_decisions("Apollo", [hit])
+    [row] = track_decisions("Hera", [hit])
+    assert row["decision"]["quote"] == f"Hera {negative}。"
+    assert row["decision"]["status"] == "contradicted"
+    assert row["decision"]["owner"] is None
+
+
+@pytest.mark.parametrize("word", ["之後", "後續", "屆時", "接著", "以後", "未來", "月底", "月初",
+                                  "明天起", "這邊", "那邊", "公司"])
+def test_promise_with_only_a_time_or_generic_subject_cannot_identify_a_person(word):
+    [row] = track_decisions("Apollo", [_hit(f"Apollo，{word}會負責。")])
+    assert row["decision"]["owner"] is None
+
+
+def test_impossible_handoff_is_not_tentative():
+    [row] = track_decisions("Apollo", [_hit("Apollo，Bob 不可能接手。")])
+    assert row["decision"]["status"] == "contradicted"
+    assert row["decision"]["owner"] is None
