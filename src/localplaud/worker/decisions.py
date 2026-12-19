@@ -285,7 +285,11 @@ def _independent(prior: str, part: str, name: str, action: str) -> bool:
     if _matches((_norm(name),), prior):
         # After a joint decision one member may change its own schedule.
         return bool(_NAMED_GROUP.match(prior.strip()) and _status(prior))
-    if name.endswith(("專案", "計畫", "項目", "方案")) or _ASSIGNMENT.match(action.strip()):
+    if (
+        name.endswith(("專案", "計畫", "項目", "方案"))
+        or re.match(r"\s*(?:專案|計畫|項目|方案)", action)
+        or _ASSIGNMENT.match(action.strip())
+    ):
         return True
     prior_status = _status(prior)
     if prior_status in {"cancelled", "withdrawn"}:
@@ -710,6 +714,11 @@ _DENIED_ASSIGNMENT = re.compile(
     r"\b(?:not|never|no longer|won['’]t|isn['’]t) (?:be |the )?(?:responsible|own|owner|take over|handle)\b",
     re.I,
 )
+# A handoff can be denied with the person's name before or after the
+# negation. Match the entire clause so an unrelated denial cannot hide a date.
+_HANDOFF_DENIAL = re.compile(
+    rf"(?:{_ASSIGNEE}\s*(?:will\s+)?)?(?:{_DENIED_ASSIGNMENT.pattern})[。.!！]?", re.I
+)
 _UNCHANGED = re.compile(
     r"決定不(?:改期|延後|延期)|(?:沒有|沒)(?:改(?!到|為|至|成)|延期|延後|變更)|不變|維持(?:原|不變)|"
     rf"維持\s*(?:{_DATE.pattern})|\b(?:unchanged|remains scheduled|no change)\b",
@@ -751,7 +760,7 @@ def _event(statement: str) -> dict | None:
     # Preserve the entire quote. Separate a replacement assignee from the
     # status/date: a handoff after a postponement does not undo the delay.
     clause = _claim_text(statement)
-    if re.search(r"(?:不會|不要|不再|沒有|未|並非|不是)改由", statement):
+    if re.search(r"(?:不會|不要|不再|沒有|未|並非|不是)改由|不可能不(?:接手|負責)", statement):
         return None
     denied_report = False
     if _RUMOR.search(statement):
@@ -781,11 +790,19 @@ def _event(statement: str) -> dict | None:
         new_status = _status(current)
         if not new_status:
             continue
+        if new_status == "contradicted" and _HANDOFF_DENIAL.fullmatch(current):
+            milestone = _status(prior)
+            if milestone in {"decided", "rescheduled"} and _DATE.search(prior):
+                status, clause, owner_clause = milestone, prior, ""
+                break
         if new_status == "committed":
             # An intervening denial of the old assignee only qualifies
             # ownership. It does not cancel a separately stated schedule.
             parts = re.split(r"[，,]", prior)
-            if len(parts) > 1 and _DENIED_ASSIGNMENT.fullmatch(parts[-1].strip()):
+            if len(parts) > 1 and (
+                _DENIED_ASSIGNMENT.fullmatch(parts[-1].strip())
+                or (_DATE.search(prior) and _HANDOFF_DENIAL.fullmatch(parts[-1].strip()))
+            ):
                 prior = "，".join(parts[:-1])
             previous = _status(prior)
             if previous in {"proposed", "unresolved"} and not _FORMER.search(prior):

@@ -839,3 +839,29 @@ def test_impossible_handoff_is_not_tentative():
     [row] = track_decisions("Apollo", [_hit("Apollo，Bob 不可能接手。")])
     assert row["decision"]["status"] == "contradicted"
     assert row["decision"]["owner"] is None
+
+
+@pytest.mark.parametrize(
+    "denial", ["Bob 不可能接手", "Bob 不會接手", "不改由 Carol 接手", "不再由 Bob 負責", "Bob will not take over"],
+)
+def test_owner_denial_does_not_refute_an_independent_milestone(denial):
+    for suffix, owner in (("。", None), ("，改由 Alice 接手。", "Alice")):
+        for plan, status, month in (("決定五月上線", "decided", "五月"), ("延到七月", "rescheduled", "七月")):
+            text = f"Apollo {plan}，{denial}{suffix}"
+            [row] = track_decisions("Apollo", [_hit(text)])
+            event = row["decision"]
+            assert event["quote"] == text
+            assert (event["status"], event["mentioned_date"], event["owner"]) == (status, month, owner)
+
+
+@pytest.mark.parametrize("label", ["專案", "方案", "計畫", "項目"])
+def test_explicit_project_label_before_a_denial_keeps_project_boundaries(label):
+    hit = _hit(f"Apollo，Hera {label}不再由 Bob 負責。")
+    assert not track_decisions("Apollo", [hit])
+    [row] = track_decisions("Hera", [hit])
+    assert row["decision"]["status"] == "contradicted"
+    assert row["decision"]["quote"] == f"Hera {label}不再由 Bob 負責。"
+
+
+def test_double_negative_is_not_an_explicit_denial():
+    assert not track_decisions("Apollo", [_hit("Apollo，Bob 不可能不接手。")])
