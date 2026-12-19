@@ -683,6 +683,8 @@ def save_answer_as_note(message_id: int, title: str | None = None) -> dict:
             for index, source in enumerate(sources, 1):
                 event = source["decision"]
                 excerpt = event["quote"].replace("\n", "\n    ")
+                if event.get("unlinked"):
+                    paragraphs.append("**Project unknown.** This excerpt may refer to a different project.")
                 if source.get("context_url"):
                     context = event["context_quote"].replace("\n", "\n    ")
                     paragraphs.append(f"[Context]({source['context_url']})\n\n    {context}")

@@ -191,11 +191,13 @@ _SENTENCE = re.compile(r"(?<=[。！？!?；;\n])|(?<=\.)\s+")
 # as "PM 決定改到七月" needs the query to disambiguate its subject.
 _ASSIGNEE = r"(?:[A-Za-z][A-Za-z'-]{1,31}(?:\s+[A-Z][A-Za-z'-]{1,31}){0,2}|[\u3400-\u9fff]{2,4})"
 _CLAUSE_END = re.compile(
-    r"[,，、]|(?:後來|然後|接著|同時|不過|另外|另一方面|至於|以及|還有|而)"
-    r"(?=\s*[A-Za-z])|(?i:\b(?:and|then|while|whereas|meanwhile|but)\b)(?=\s+[A-Z])"
+    r"[,，、]|(?=(?:後來|然後|接著|同時|不過|另外|另一方面|至於|以及|還有|而)\s*[A-Za-z])"
+    r"|(?=(?i:\b(?:and|then|while|whereas|meanwhile|but)\b)\s+[A-Z])"
+    r"|(?<=上線|交付|發布|部署|取消|撤回)(?=\s*(?:[A-Za-z]|[\u3400-\u9fff]{2,12}(?:決定|決議)))"
 )
 _SUBJECT_NAME = re.compile(
     r"[A-Za-z][A-Za-z0-9_-]*|[\u3400-\u9fff]{2,16}(?:專案|計畫|方案|項目)"
+    r"|[\u3400-\u9fff]{2,12}?(?=決定|決議|提議|延期|延到|改到|取消|撤回)"
 )
 _REPORT = re.compile(r"^\s*(?:決定|決議|提議|拍板|定案)")
 _ASSIGNMENT = re.compile(rf"(?:改)?由\s*{_ASSIGNEE}\s*(?:來?負責|接手|接下)")
@@ -203,7 +205,8 @@ _LINK_WORDS = {"while", "whereas", "meanwhile", "however", "also", "but", "later
 
 
 def _clauses(text: str):
-    # Include each separator on the left. Never reconstruct or normalize
+    # Leave punctuation on the left and spoken connectors on the right.
+    # Never reconstruct or normalize
     # the quote used for timestamps, even when punctuation is missing.
     start = 0
     for boundary in _CLAUSE_END.finditer(text):
@@ -220,16 +223,23 @@ def _clause_subject(clause: str) -> tuple[str, str] | None:
         prefix = clause[:match.start()]
         if _status(prefix) or _DATE.search(prefix) or re.search(r"(?:由|交給|是|請|讓)\s*$", prefix):
             return None
-        if _norm(name) in _LINK_WORDS or not _topic(name):
+        if (
+            _norm(name) in _LINK_WORDS
+            or name in {"這次", "本次", "此次", "當天", "當下"}
+            or not _topic(name)
+        ):
             continue
         action = clause[match.end():]
-        if _status(action) or _DATE.search(action) or "上線" in action:
+        if "至於" in prefix or _status(action) or _DATE.search(action) or "上線" in action:
             return name, action
         return None
     return None
 
 
 def _independent(prior: str, name: str, action: str) -> bool:
+    # A list of names before one shared action is one statement.
+    if not _status(prior) and not _DATE.search(prior):
+        return False
     if _matches((_norm(name),), prior):
         return False
     if name.endswith(("專案", "計畫", "項目", "方案")) or _ASSIGNMENT.match(action.strip()):
@@ -245,7 +255,7 @@ def _independent(prior: str, name: str, action: str) -> bool:
         # A speaker may announce a change to the preceding schedule. Keep
         # those statements together, but warn about uncertain attribution.
         if prior_status and re.search(r"改到|延到|延至|改期|延期|延後", action):
-            if _DATE.search(prior) and _DATE.search(action) and _status(action) == "rescheduled":
+            if _DATE.search(prior) and _status(action) == "rescheduled":
                 return True
             return False
         if "交付" in action and "交付" not in prior and "上線" in prior:
@@ -826,6 +836,35 @@ def _adjacent(first: dict, second: dict) -> bool:
     )
 
 
+def _possible_change(context, hit: dict, statement: str, decision: dict) -> bool:
+    """A named reporter may instead be a project. Never infer which.
+
+    Only surface an explicit change in the same sentence and segment
+    as a decision. Preserve the original as its own event and require both
+    playable quotes. A separately named project stays out of the timeline.
+    """
+    if not context or decision["status"] != "rescheduled":
+        return False
+    source, prior = context
+    if (
+        source["file_id"] != hit["file_id"]
+        or source.get("segment_index") != hit.get("segment_index")
+        or not (source is hit or source.get("segment_index") is not None)
+        or re.search(r"[.。！？!?；;]$", prior)
+        or re.search(r"專案|計畫|項目|方案|至於|另外|\bproject\b", statement, re.I)
+        or _status(prior) != "decided"
+        or not _DATE.search(prior)
+    ):
+        return False
+    # A separate milestone ("Hera 延到七月") stays independent unless
+    # the wording signals a report, handoff or follow-up.
+    return _clause_subject(statement) is not None and bool(re.search(
+        r"後來|接著|然後|決定|宣布|提議|說|接手|負責|改到|改期|\bPM\b|"
+        r"\b(?:said|announced|decided|postponed|rescheduled|moved|delayed)\b",
+        statement, re.I,
+    ))
+
+
 def _mark_conflicts(results: list[dict]) -> None:
     """Flag competing dates for the same literal assertion, never pick a winner."""
     previous = {}
@@ -885,7 +924,8 @@ def track_decisions(query: str, hits: list[dict], history: list[dict] | None = N
         if not decision:
             continue
         if not direct:
-            if (
+            ambiguous = _possible_change(context, hit, statement, decision)
+            if not ambiguous and (
                 not context
                 or not _CONTINUATION.match(statement)
                 or re.search(r"專案|計畫|項目|方案|\bproject\b", statement, re.IGNORECASE)

@@ -583,7 +583,85 @@ def test_spoken_connectors_without_comma_keep_each_date_local(connector):
 @pytest.mark.parametrize("prior, month", [("取消了", None), ("決定五月上線", "五月")])
 def test_another_named_decision_cannot_replace_a_closed_or_dated_claim(prior, month):
     hits = [_hit(f"Apollo {prior}，後來 Hera 決定延到六月。")]
-    [earlier] = track_decisions("Apollo", hits)
+    # An untyped name could be a project or the person reporting a change.
+    # Only the original statement has a confirmed project association.
+    rows = track_decisions("Apollo", hits)
+    [earlier] = [row for row in rows if not row["decision"].get("unlinked")]
+    assert len(rows) == (2 if month else 1)
     [later] = track_decisions("Hera", hits)
     assert earlier["decision"]["mentioned_date"] == month
     assert later["decision"]["mentioned_date"] == "六月"
+
+
+@pytest.mark.parametrize(
+    "change, month, owner",
+    [
+        ("PM 決定改到七月。", "七月", None),
+        ("後來 PM 決定改到七月。", "七月", None),
+        ("Bob 決定延到六月。", "六月", None),
+        ("Alice 說延到六月。", "六月", None),
+        ("後來 Sky 改到六月。", "六月", None),
+        ("後來 Bob 接手並改到六月。", "六月", "Bob"),
+        ("but the PM postponed it to July.", "July", None),
+    ],
+)
+def test_possible_named_change_is_visible_but_cannot_replace_the_dated_decision(change, month, owner):
+    text = "Apollo 決定五月上線，" + change
+    before, after = track_decisions("Apollo", [_hit(text)])
+    assert before["decision"]["mentioned_date"] == "五月"
+    assert not before["decision"].get("unlinked")
+    event = after["decision"]
+    assert event["unlinked"] and event["status"] == "rescheduled"
+    assert event["mentioned_date"] == month and event["owner"] == owner
+    assert event["context_quote"] == before["decision"]["quote"]
+    assert event["quote"] in text
+
+
+def test_recording_with_reported_change_and_handoff_and_its_followup():
+    question = "Apollo 上次決定五月上線，後來有改嗎？誰接下這件事？"
+    hits = [
+        _hit("Apollo 決定五月上線。"),
+        _hit("Apollo 決定五月上線，後來 PM 決定延到七月，由 Bob 接手。", "two"),
+    ]
+    for events in (
+        track_decisions(question, hits),
+        track_decisions("後來有改嗎？誰接下這件事？", hits, [{"role": "user", "content": question}]),
+    ):
+        latest = events[-1]["decision"]
+        assert latest["unlinked"] and latest["mentioned_date"] == "七月"
+        assert latest["owner"] == "Bob" and latest["status"] == "rescheduled"
+    explicit = _hit("Apollo 決定五月上線，另一個 Hera 專案改到八月。")
+    assert all("八月" not in e["decision"]["quote"] for e in track_decisions("Apollo", [explicit]))
+
+
+@pytest.mark.parametrize(
+    "text, left, right",
+    [
+        ("Apollo 決定五月上線 Hera 決定六月上線。", "Apollo", "Hera"),
+        ("Apollo 決定五月上線，至於 Hera，決定六月上線。", "Apollo", "Hera"),
+        ("阿波羅決定五月上線，赫拉決定六月上線。", "阿波羅", "赫拉"),
+        ("阿波羅決定五月上線 赫拉決定六月上線。", "阿波羅", "赫拉"),
+    ],
+)
+def test_subjects_with_missing_or_extra_punctuation(text, left, right):
+    for query, date in ((left, "五月"), (right, "六月")):
+        [row] = track_decisions(query, [_hit(text)])
+        assert row["decision"]["mentioned_date"] == date
+        assert query in row["decision"]["quote"]
+
+
+@pytest.mark.parametrize("text", ["Apollo、Hera 和 Zeus 都決定五月上線。", "Apollo, Hera and Zeus all decided to launch in May."])
+def test_coordinated_list_keeps_a_shared_decision(text):
+    for name in ("Apollo", "Hera", "Zeus"):
+        [row] = track_decisions(name, [_hit(text)])
+        assert row["decision"]["status"] == "decided"
+
+
+def test_possible_change_without_a_date_cannot_borrow_the_prior_date_or_cross_sentences():
+    before = "Apollo 決定五月上線"
+    change = "PM 決定延期。"
+    _, later = track_decisions("Apollo", [_hit(before + "，" + change)])
+    assert later["decision"]["unlinked"]
+    assert later["decision"]["mentioned_date"] is None
+    assert len(track_decisions("Apollo", [_hit(before + "。" + change)])) == 1
+    assert len(track_decisions("Apollo", [_hit(before), _hit(change, "other")])) == 1

@@ -382,3 +382,30 @@ def test_answer_budget_prioritizes_newest_change_in_real_retrieval(web):
 ])
 def test_explicit_change_question_routing(web, query):
     assert ask_in_thread(query)["decision_tracking"]
+
+
+def test_reported_change_has_separate_checked_links_and_warning_in_history_and_notes(web):
+    before = "Aurora 決定五月上線，"
+    after = "後來 PM 決定延到七月，由 Bob 接手。"
+    with session_scope() as db:
+        transcript = db.get(PlaudFile, "later").local_transcript
+        chunk = db.scalar(select(Chunk).where(Chunk.file_id == "later"))
+        transcript.text = chunk.text = before + after
+        words = [
+            {"text": before, "start": 4.75, "end": 5.5},
+            {"text": after, "start": 5.75, "end": 7.75},
+        ]
+        transcript.segments = [dict(transcript.segments[0], text=chunk.text, words=words)]
+    thread = ask_in_thread(QUESTION)
+    saved = get_thread(thread["thread_id"])["messages"][-1]
+    earlier, changed = saved["sources"][-2:]
+    assert earlier["text"] == before and changed["text"] == after
+    assert changed["decision"]["unlinked"] and changed["decision"]["owner"] == "Bob"
+    for key, seconds in (("url", "5.75"), ("context_url", "4.75")):
+        target = web.get(changed[key], follow_redirects=False)
+        assert target.status_code == 303
+        assert parse_qs(urlsplit(target.headers["location"]).query)["t"] == [seconds]
+    notice = "This excerpt may refer to a different project."
+    assert notice in web.get("/ask", params={"thread": thread["thread_id"]}).text
+    note = web.post(f"/api/ask/messages/{saved['id']}/save-note", json={})
+    assert note.status_code == 201 and notice in note.text

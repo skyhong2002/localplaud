@@ -25,15 +25,15 @@
       <strong class="sf-decision-status" data-decision-status="{{ item.status }}">{{ t(statuses.get(item.status, 'Unresolved')) }}</strong>
       <span>{{ t('Recorded') }} {% if source.recorded_at_ms %}<time datetime="{{ source.recorded_at }}">{{ source.recorded_at_ms | dt }}</time>{% else %}{{ t('Date unknown') }}{% endif %}</span>
     </div>
+    {% if item.unlinked %}
+    <p class="sf-decision-unavailable">{{ t('Project unknown. This excerpt may refer to a different project.') }}</p>
+    {% endif %}
     <blockquote class="sf-decision-quote"><span class="sf-decision-relation" data-relation="{{ item.relation }}">{{ t('Contrary evidence' if item.relation == 'refutes' else 'Supporting evidence') }}</span> {{ item.quote }}</blockquote>
     {% if item.context_quote %}
     <div class="sf-decision-context">
       <span>{{ t('Earlier in this recording') }} · {{ item.context_quote }}</span>
       {{ citation(source, number, source.context_url, item.context_start, context=true) }}
     </div>
-    {% endif %}
-    {% if item.unlinked %}
-    <p class="sf-muted">{{ t('Project unknown. This excerpt may refer to a different project.') }}</p>
     {% endif %}
     {% if item.possible_conflict %}
     <p class="sf-decision-unavailable">{{ t('Dates may conflict. Check both excerpts before treating either date as final.') }}</p>
