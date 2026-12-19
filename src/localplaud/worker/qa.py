@@ -58,6 +58,10 @@ from .summarize import note_reasoning_tokens
 # Visible answer text; a reasoning model's hidden reasoning is added on top,
 # because it is spent from the same output budget.
 _ANSWER_TOKENS = 800
+_DECISION_CANDIDATES = 36
+_DECISION_EVENTS = 20
+_DECISION_QUOTE_CHARS = 8000
+LIBRARY_QUESTION_CHARS = 4000
 
 log = logging.getLogger(__name__)
 
@@ -119,6 +123,11 @@ def _check_cancelled(hooks: dict | None) -> None:
     cancel = (hooks or {}).get("cancel")
     if cancel is not None and cancel.is_set():
         raise AskCancelled("Ask was stopped")
+
+
+def check_ask_cancelled() -> None:
+    """Check the active stream immediately before committing a completed turn."""
+    _check_cancelled(_ask_stream_hooks.get())
 
 
 def _complete_answer(llm, prompt: str, system: str, temperature: float, max_tokens: int) -> str:
@@ -630,6 +639,7 @@ def _load_matrix(
     file_id: str | None = None,
     retrieval_scope: dict | None = None,
     embedding_snapshot: dict | None = None,
+    transcripts_only: bool = False,
 ) -> tuple[list[dict], np.ndarray]:
     # Only chunks embedded at the query's dimension are comparable; mixing dims
     # (e.g. after switching embeddings.provider) would crash np.stack / the dot
@@ -688,6 +698,13 @@ def _load_matrix(
     candidates = [
         {"kind": "transcript", "chunk": chunk, "document": None} for chunk in transcript_chunks
     ]
+
+    if transcripts_only:
+        if not candidates:
+            return [], np.zeros((0, 0), dtype=np.float32)
+        return candidates, np.stack(
+            [np.frombuffer(chunk.embedding, dtype=np.float32) for chunk in transcript_chunks]
+        )
 
     # Notes use a separate index because they have artifact/version identity but
     # no timestamp or speaker. Project eligible rows into the same ranking only
@@ -766,6 +783,7 @@ def retrieve(
     query_vector: np.ndarray | None = None,
     embedding_snapshot: dict | None = None,
     include_evidence_fingerprints: bool = False,
+    decision_tracking: bool = False,
 ) -> list[dict]:
     """Return the top_k most relevant chunks as dicts with score + source.
 
@@ -797,6 +815,7 @@ def retrieve(
             file_id=file_id,
             retrieval_scope=scope,
             embedding_snapshot=embedding_snapshot,
+            transcripts_only=decision_tracking,
         )
         if not candidates:
             return []
@@ -809,6 +828,10 @@ def retrieve(
                 0 if candidates[index]["kind"] == "user_note" else 1,
             ),
         )
+        if decision_tracking:
+            from .decisions import rank_candidates
+
+            ranked = rank_candidates(query, candidates, ranked, top_k)
         top: list[int] = []
         document_counts: dict[int, int] = {}
         seen_note_text: dict[str, int] = {}
@@ -893,6 +916,7 @@ def retrieve(
         }
         from .knowledge_index import knowledge_document_is_current
 
+        transcript_hashes: dict[tuple, str | None] = {}
         for i in top:
             candidate = candidates[int(i)]
             c = candidate["chunk"]
@@ -986,14 +1010,18 @@ def retrieve(
                 "label": "Transcript",
             }
             if include_evidence_fingerprints:
+                lineage = (
+                    c.file_id, c.input_transcript_id, c.input_transcript_revision,
+                    c.input_transcript_source,
+                )
+                if lineage not in transcript_hashes:
+                    transcript_hashes[lineage] = _canonical_transcript_fingerprint(session, c)
                 result["_evidence_fingerprint"] = _transcript_evidence_identity(
                     c,
                     scope if file_id is None else None,
                     [speaker for speaker in selected_speakers if speaker.file_id == c.file_id],
                     speaker_key=stable_speaker,
-                    canonical_transcript_fingerprint=_canonical_transcript_fingerprint(
-                        session, c
-                    ),
+                    canonical_transcript_fingerprint=transcript_hashes[lineage],
                 )
             results.append(result)
     return results
@@ -1149,6 +1177,8 @@ def _retrieve_with_profile(
     spent_cost_usd: float,
     retrieval_scope: dict | None,
     reservation_id: str | None = None,
+    *,
+    decision_tracking: bool = False,
 ) -> tuple[list[dict], dict, dict, float]:
     failures: list[dict] = []
     candidates = candidate_snapshots(snapshot, "embed")
@@ -1222,6 +1252,7 @@ def _retrieve_with_profile(
                 query_vector=query_vector,
                 embedding_snapshot=candidate,
                 include_evidence_fingerprints=True,
+                **({"decision_tracking": True} if decision_tracking else {}),
             )
             actual_cost = estimate_cost(usage, pricing)
             successful_queries += 1
@@ -1281,6 +1312,72 @@ def _finalize_failed_reservations(reservation_ids: list[str]) -> None:
         )
 
 
+def _decision_answer(
+    query: str,
+    history: list[dict] | None,
+    scope: dict,
+    hits: list[dict],
+    embed_snapshot: dict,
+    embed_usage: dict,
+    embed_cost: float,
+    reservation_ids: list[str],
+) -> dict:
+    """Publish complete evidence units only. No answer-model dispatch or free-form claims."""
+    from .decisions import expand_context, track_decisions
+
+    hooks = _ask_stream_hooks.get()
+    _check_cancelled(hooks)
+    expanded = expand_context(hits, scope) if hits else []
+    events = track_decisions(query, expanded, history)
+    selected: list[dict] = []
+    remaining = _DECISION_QUOTE_CHARS
+    for event in events:
+        quote = event["decision"]["quote"]
+        size = len(quote) + len(event["decision"].get("context_quote") or "")
+        if len(selected) >= _DECISION_EVENTS or size > remaining:
+            break
+        if not quote or quote not in event["text"] or not event.get("_evidence_fingerprint"):
+            raise RuntimeError("Decision source could not be verified")
+        remaining -= size
+        selected.append({**event, "text": quote})
+    text = "Decision timeline · Verify each excerpt in its recording."
+    if len(selected) < len(events) or (selected and len(hits) >= _DECISION_CANDIDATES):
+        text = "Partial decision timeline · Narrow the question or filters to see more."
+    elif not selected:
+        text = "No matching decisions found in the indexed transcripts. Try a project name or a different scope."
+    _check_cancelled(hooks)
+    public = _public_hits(selected)
+    if len(selected) < len(events):
+        # Never label a conflict when the competing assertion may be outside the answer.
+        for item in public:
+            item["decision"].pop("possible_conflict", None)
+    if hooks and hooks.get("on_sources"):
+        hooks["on_sources"](public)
+    _check_cancelled(hooks)
+    fingerprints = _evidence_fingerprints(selected)
+    state = _ask_dispatch_context.get()
+    if state is not None:
+        state["evidence_fingerprints"] = fingerprints
+    with session_scope() as session:
+        validate_evidence_fingerprints(session, fingerprints)
+        reserved_cost = provider_cost_reservation_total(session, reservation_ids)
+        finalize_provider_cost_reservations(session, reservation_ids, status="completed")
+    _check_cancelled(hooks)
+    profile = copy.deepcopy(embed_snapshot)
+    profile["decision_tracking"] = {
+        "version": 1,
+        "evidence": [item["_evidence_fingerprint"] for item in selected],
+    }
+    return {
+        "answer": text,
+        "sources": public,
+        "usage": {"embed": embed_usage},
+        "estimated_cost_usd": max(embed_cost, reserved_cost),
+        "provenance": {"provider": "local", "model": "decision-rules/v1", "profile": profile},
+        "_cost_reservation_ids": reservation_ids,
+    }
+
+
 def answer(
     query: str,
     top_k: int = 6,
@@ -1290,6 +1387,7 @@ def answer(
     spent_cost_usd: float = 0.0,
     instruction: str | None = None,
     retrieval_scope: dict | None = None,
+    decision_tracking: bool = False,
 ) -> dict:
     """Retrieve + answer. Returns {answer, sources}.
 
@@ -1300,6 +1398,18 @@ def answer(
     scope = normalize_library_scope(retrieval_scope)
     if file_id is not None and scope:
         raise ValueError("single-recording Ask cannot use a library scope")
+    search_query = query
+    if decision_tracking:
+        from .decisions import retrieval_query
+
+        if len(query) > LIBRARY_QUESTION_CHARS:
+            raise ValueError("Question too long. Use at most 4,000 characters.")
+
+        if file_id is not None:
+            raise ValueError("Decision tracking requires library Ask")
+        search_query = retrieval_query(query, history)
+        top_k = _DECISION_CANDIDATES
+        _check_cancelled(_ask_stream_hooks.get())
     snapshot = _resolved_snapshot(file_id)
     reservation_group = secrets.token_hex(24)
     reservation_ids = [
@@ -1308,7 +1418,7 @@ def answer(
     ]
     try:
         hits, embed_snapshot, embed_usage, embed_cost = _retrieve_with_profile(
-            query,
+            search_query,
             top_k,
             settings,
             file_id,
@@ -1316,7 +1426,12 @@ def answer(
             spent_cost_usd,
             scope,
             reservation_ids[0],
+            **({"decision_tracking": True} if decision_tracking else {}),
         )
+        if decision_tracking:
+            return _decision_answer(
+                query, history, scope, hits, embed_snapshot, embed_usage, embed_cost, reservation_ids
+            )
     except Exception:
         _finalize_failed_reservations(reservation_ids)
         raise

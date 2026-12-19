@@ -1,0 +1,278 @@
+[
+  {
+    "id": "launch-rescheduled",
+    "query": "上次決定五月上線，後來有改嗎？誰接下這件事？",
+    "meetings": [
+      {"id": "handover", "date": "2026-04-23", "segments": [[74.25, "上線驗收由 Mina 負責。"]]},
+      {"id": "launch", "date": "2026-04-03", "segments": [[21.5, "我們決定五月上線。"]]},
+      {"id": "revision", "date": "2026-04-17", "segments": [[8.75, "上線改期到六月。"]]}
+    ],
+    "expect": [
+      {"file": "launch", "window": [21.25, 21.75], "quote": "決定五月上線", "status": "decided", "relation": "supports", "mentioned_date": "五月"},
+      {"file": "revision", "window": [8.5, 9], "quote": "上線改期到六月", "status": "rescheduled", "relation": "refutes", "mentioned_date": "六月"},
+      {"file": "handover", "window": [74, 74.5], "quote": "由 Mina 負責", "status": "committed", "relation": "supports", "owner": "Mina"}
+    ]
+  },
+  {
+    "id": "explicit-denial",
+    "query": "燈塔移轉已通過嗎？有矛盾的紀錄嗎？",
+    "meetings": [
+      {"id": "minutes", "date": "2026-03-05", "segments": [[0.25, "燈塔移轉已決定採用新系統。"]]},
+      {"id": "audit", "date": "2026-03-06", "segments": [[305.75, "燈塔移轉並沒有通過，前次紀錄有誤。"]]}
+    ],
+    "expect": [
+      {"file": "minutes", "window": [0, 0.5], "quote": "已決定採用新系統", "status": "decided", "relation": "supports"},
+      {"file": "audit", "window": [305.5, 306], "quote": "並沒有通過", "status": "contradicted", "relation": "refutes"}
+    ]
+  },
+  {
+    "id": "withdrawn-proposal",
+    "query": "青鳥預算提案後來撤回了嗎？",
+    "meetings": [
+      {"id": "draft", "date": "2026-02-04", "segments": [[16, "青鳥預算提議增加兩成。"]]},
+      {"id": "withdrawal", "date": "2026-02-12", "segments": [[19.25, "青鳥預算撤回原提案。"]]}
+    ],
+    "expect": [
+      {"file": "draft", "window": [15.75, 16.25], "quote": "提議增加兩成", "status": "proposed", "relation": "supports"},
+      {"file": "withdrawal", "window": [19, 19.5], "quote": "撤回原提案", "status": "withdrawn", "relation": "refutes"}
+    ]
+  },
+  {
+    "id": "same-name-different-team",
+    "query": "北區 Orion 的上線決策如何變更？",
+    "meetings": [
+      {"id": "north", "date": "2026-01-18", "segments": [[25.5, "北區 Orion 決定三月上線。"]]},
+      {"id": "south", "date": "2026-01-20", "segments": [[25.5, "南區 Orion 決定取消上線。"]]},
+      {"id": "north2", "date": "2026-01-23", "segments": [[6, "北區 Orion 上線改期至四月。"]]}
+    ],
+    "expect": [
+      {"file": "north", "window": [25.25, 25.75], "quote": "北區 Orion 決定三月上線", "status": "decided", "relation": "supports", "mentioned_date": "三月"},
+      {"file": "north2", "window": [5.75, 6.25], "quote": "北區 Orion 上線改期至四月", "status": "rescheduled", "relation": "refutes", "mentioned_date": "四月"}
+    ]
+  },
+  {
+    "id": "recording-local-speaker",
+    "query": "誰承諾負責花園測試？",
+    "meetings": [
+      {"id": "named", "date": "2026-01-01", "display_name": "Vera", "segments": [[75, "花園測試決定分兩輪。"]]},
+      {"id": "anonymous", "date": "2026-01-02", "segments": [[13.5, "花園測試我負責。"]]}
+    ],
+    "expect": [
+      {"file": "named", "window": [74.75, 75.25], "quote": "決定分兩輪", "status": "decided", "relation": "supports"},
+      {"file": "anonymous", "window": [13.25, 13.75], "quote": "我負責", "status": "committed", "relation": "supports", "owner": null}
+    ]
+  },
+  {
+    "id": "code-switch",
+    "query": "Atlas beta 的 release date 改了嗎？",
+    "meetings": [
+      {"id": "review", "date": "2026-03-08", "segments": [[39, "We decided to ship Atlas beta in May."]]},
+      {"id": "release", "date": "2026-03-15", "segments": [[62.25, "Atlas beta release 延後到六月。"]]}
+    ],
+    "expect": [
+      {"file": "review", "window": [38.75, 39.25], "quote": "decided to ship Atlas beta in May", "status": "decided", "relation": "supports", "mentioned_date": "May"},
+      {"file": "release", "window": [62, 62.5], "quote": "release 延後到六月", "status": "rescheduled", "relation": "refutes", "mentioned_date": "六月"}
+    ]
+  },
+  {
+    "id": "cancelled",
+    "query": "銀河展覽最後取消了嗎？",
+    "meetings": [
+      {"id": "plan", "date": "2026-04-21", "segments": [[21, "銀河展覽決定移到戶外。"]]},
+      {"id": "update", "date": "2026-04-25", "segments": [[92, "因風雨取消銀河展覽。"]]}
+    ],
+    "expect": [
+      {"file": "plan", "window": [20.75, 21.25], "quote": "決定移到戶外", "status": "decided", "relation": "supports"},
+      {"file": "update", "window": [91.75, 92.25], "quote": "取消銀河展覽", "status": "cancelled", "relation": "refutes"}
+    ]
+  },
+  {
+    "id": "pending-not-approved",
+    "query": "河岸設計決定了嗎？",
+    "meetings": [
+      {"id": "proposal", "date": "2026-03-28", "segments": [[11, "河岸設計建議使用木材。"]]},
+      {"id": "pending", "date": "2026-04-02", "segments": [[34, "河岸設計還沒決定。"]]}
+    ],
+    "expect": [
+      {"file": "proposal", "window": [10.75, 11.25], "quote": "建議使用木材", "status": "proposed", "relation": "supports"},
+      {"file": "pending", "window": [33.75, 34.25], "quote": "還沒決定", "status": "unresolved", "relation": "supports"}
+    ]
+  },
+  {
+    "id": "corrected-after-answer",
+    "query": "那最後定案了嗎？",
+    "history": [
+      {"role": "user", "content": "松果搬遷決定何時開始？"},
+      {"role": "assistant", "content": "松果搬遷決定七月開始。[1]"}
+    ],
+    "meetings": [
+      {"id": "corrected", "date": "2026-03-18", "segments": [[10, "松果搬遷決定七月開始。"]], "revision": [[10, "松果搬遷提議七月開始。"]]},
+      {"id": "decision", "date": "2026-03-20", "segments": [[23, "松果搬遷決定九月開始。"]]},
+      {"id": "other", "date": "2026-03-22", "segments": [[25, "水岸工程決定明年開始。"]]}
+    ],
+    "expect": [
+      {"file": "corrected", "window": [9.75, 10.25], "quote": "提議七月開始", "status": "proposed", "relation": "supports", "mentioned_date": "七月"},
+      {"file": "decision", "window": [22.75, 23.25], "quote": "決定九月開始", "status": "decided", "relation": "supports", "mentioned_date": "九月"}
+    ]
+  },
+  {
+    "id": "stale-index",
+    "query": "玄武專案決定上線日期了嗎？",
+    "meetings": [
+      {"id": "stale", "date": "2026-03-04", "segments": [[83, "玄武專案決定九月上線。"]], "revision": [[83, "玄武專案的錄音設備在門邊。"]], "index_stale": true},
+      {"id": "current", "date": "2026-03-12", "segments": [[50, "玄武專案參與人數是十二人。"]]}
+    ],
+    "expect": [],
+    "refuse": "The indexed decision was corrected away and has not been re-indexed."
+  },
+  {
+    "id": "trashed-source",
+    "query": "蒼木合約決定了嗎？",
+    "meetings": [
+      {"id": "removed", "date": "2026-03-01", "trashed": true, "segments": [[25, "蒼木合約決定立即簽署。"]]},
+      {"id": "available", "date": "2026-03-08", "segments": [[52, "蒼木合約放在資料夾。"]]}
+    ],
+    "expect": [],
+    "refuse": "Only a recording in Trash contains a decision."
+  },
+  {
+    "id": "other-account",
+    "query": "船塢翻修誰負責？",
+    "meetings": [
+      {"id": "w2-private", "date": "2026-04-08", "workspace": 2, "segments": [[17, "船塢翻修由 Ruby 負責。"]]},
+      {"id": "visible", "date": "2026-04-11", "segments": [[17, "船塢翻修資料存放在二樓。"]]}
+    ],
+    "expect": [],
+    "refuse": "The assignment belongs only to workspace 2."
+  },
+  {
+    "id": "stream-cut",
+    "query": "銀杏廣告決策有變更嗎？",
+    "meetings": [
+      {"id": "a", "date": "2026-01-02", "segments": [[8, "銀杏廣告決定採用藍色。"]]},
+      {"id": "b", "date": "2026-01-03", "segments": [[72, "銀杏廣告撤回藍色提案。"]]}
+    ],
+    "interrupt_after_sources": true,
+    "expect": [
+      {"file": "a", "window": [7.75, 8.25], "quote": "決定採用藍色", "status": "decided", "relation": "supports"},
+      {"file": "b", "window": [71.75, 72.25], "quote": "撤回藍色提案", "status": "withdrawn", "relation": "refutes"}
+    ]
+  },
+  {
+    "id": "no-matching-project",
+    "query": "雲雀專案決定什麼時候公開？",
+    "meetings": [
+      {"id": "orchid", "date": "2026-03-04", "segments": [[39, "紫蘭專案決定春季公開。"]]},
+      {"id": "orchid2", "date": "2026-04-02", "segments": [[18, "紫蘭專案改期到夏季公開。"]]}
+    ],
+    "expect": [],
+    "refuse": "The library contains decisions for another project only."
+  },
+  {
+    "id": "deadline-not-meeting-date",
+    "query": "山谷報告後續由誰負責，期限是什麼時候？",
+    "meetings": [
+      {"id": "before", "date": "2026-01-03", "segments": [[2, "山谷報告提議加入去年十二月的數據。"]]},
+      {"id": "after", "date": "2026-01-05", "segments": [[88.75, "山谷報告由 Evan 負責，截止日期為二月十日。"]]}
+    ],
+    "expect": [
+      {"file": "before", "window": [1.75, 2.25], "quote": "提議加入去年十二月的數據", "status": "proposed", "relation": "supports", "deadline": null, "mentioned_date": "十二月"},
+      {"file": "after", "window": [88.5, 89], "quote": "由 Evan 負責，截止日期為二月十日", "status": "committed", "relation": "supports", "owner": "Evan", "deadline": "二月十日"}
+    ]
+  },
+  {
+    "id": "ranking-and-context",
+    "query": "彩虹演出的上線日期有變更嗎？",
+    "meetings": [
+      {"id": "noise", "date": "2026-05-03", "segments": [
+        [6, "彩虹演出的上線日期寫在這張紙。"],
+        [12, "彩虹演出的上線日期有變更嗎？"],
+        [19, "彩虹演出的上線日期有變更嗎？請再查一次。"],
+        [25, "介紹彩虹演出的上線日期欄位。"],
+        [31, "彩虹演出的上線日期格式是月日。"],
+        [38, "彩虹演出的上線日期在日曆上。"],
+        [45, "彩虹演出的上線日期已經列印。"]
+      ]},
+      {"id": "launch", "date": "2026-05-05", "segments": [[101, "彩虹演出決定暑假上線。"]]},
+      {"id": "delay", "date": "2026-05-19", "segments": [[19, "接著談彩虹演出的上線日期。"], [23.25, "改期到九月。"]]}
+    ],
+    "expect": [
+      {"file": "launch", "window": [100.75, 101.25], "quote": "決定暑假上線", "status": "decided", "relation": "supports"},
+      {"file": "delay", "window": [23, 23.5], "quote": "改期到九月", "context_quote": "接著談彩虹演出的上線日期。", "context_start": 19, "status": "rescheduled", "relation": "refutes", "mentioned_date": "九月"}
+    ]
+  },
+  {
+    "id": "frozen-scope",
+    "query": "春風方案是否取消？",
+    "scope": {"file_ids": ["included", "included2"]},
+    "meetings": [
+      {"id": "included", "date": "2026-04-10", "segments": [[10, "春風方案提議五月試辦。"]]},
+      {"id": "included2", "date": "2026-04-17", "segments": [[36, "春風方案決定五月試辦。"]]},
+      {"id": "excluded", "date": "2026-04-21", "segments": [[36, "春風方案正式取消。"]]}
+    ],
+    "expect": [
+      {"file": "included", "window": [9.75, 10.25], "quote": "提議五月試辦", "status": "proposed", "relation": "supports", "mentioned_date": "五月"},
+      {"file": "included2", "window": [35.75, 36.25], "quote": "決定五月試辦", "status": "decided", "relation": "supports", "mentioned_date": "五月"}
+    ]
+  },
+  {
+    "id": "hypothetical-only",
+    "query": "竹林計畫確定取消了嗎？",
+    "meetings": [
+      {"id": "risk", "date": "2026-04-12", "segments": [[14, "如果竹林計畫取消，預算可以怎麼安排？"]]},
+      {"id": "q-and-a", "date": "2026-04-13", "segments": [[28, "竹林計畫是否已經確定取消？"]]}
+    ],
+    "expect": [],
+    "refuse": "A conditional and a question do not establish cancellation."
+  },
+  {
+    "id": "same-recording-multiple-events",
+    "query": "回收試辦的決策和後續承諾是什麼？",
+    "meetings": [
+      {"id": "planning", "date": "2026-05-14", "segments": [[18, "回收試辦提議先從校園開始。"], [117, "回收試辦決議先從校園開始。"]]},
+      {"id": "action", "date": "2026-05-19", "segments": [[12, "回收試辦由 Ivy 負責。"]]}
+    ],
+    "expect": [
+      {"file": "planning", "window": [17.75, 18.25], "quote": "提議先從校園開始", "status": "proposed", "relation": "supports"},
+      {"file": "planning", "window": [116.75, 117.25], "quote": "決議先從校園開始", "status": "decided", "relation": "supports"},
+      {"file": "action", "window": [11.75, 12.25], "quote": "由 Ivy 負責", "status": "committed", "relation": "supports", "owner": "Ivy"}
+    ]
+  },
+  {
+    "id": "deleted-after-answer",
+    "query": "那是誰負責？",
+    "history": [
+      {"role": "user", "content": "琉璃採購決定由誰負責？"},
+      {"role": "assistant", "content": "由 Nell 負責。[1]", "sources": [{"file_id":"deleted","start":31}]}
+    ],
+    "meetings": [
+      {"id": "deleted", "date": "2026-04-02", "deleted": true, "segments": [[31, "琉璃採購由 Nell 負責。"]]},
+      {"id": "remaining", "date": "2026-04-05", "segments": [[19, "琉璃採購資料裝在綠色信封裡。"]]}
+    ],
+    "expect": [],
+    "refuse": "No surviving transcript supports the previous answer."
+  },
+  {
+    "id": "conflicting-assertions",
+    "query": "蒼穹發表日期有矛盾嗎？",
+    "meetings": [
+      {"id": "board", "date": "2026-04-07", "segments": [[9, "蒼穹發表決定排在七月。"]]},
+      {"id": "team", "date": "2026-04-08", "segments": [[57, "蒼穹發表決定排在六月。"]]}
+    ],
+    "expect": [
+      {"file": "board", "window": [8.75, 9.25], "quote": "決定排在七月", "status": "decided", "relation": "supports", "possible_conflict": true, "mentioned_date": "七月"},
+      {"file": "team", "window": [56.75, 57.25], "quote": "決定排在六月", "status": "decided", "relation": "supports", "possible_conflict": true, "mentioned_date": "六月"}
+    ]
+  },
+  {
+    "id": "ambiguous-month",
+    "query": "上次決定五月上線，後來有改嗎？",
+    "meetings": [
+      {"id": "one", "date": "2026-04-10", "segments": [[9, "苔原專案決定五月上線。"]]},
+      {"id": "two", "date": "2026-04-11", "segments": [[12, "草原專案決定五月上線。"]]},
+      {"id": "three", "date": "2026-04-12", "segments": [[33, "苔原專案上線改期到六月。"]]}
+    ],
+    "expect": [],
+    "refuse": "Two projects share the launch month and the question supplies no project."
+  }
+]

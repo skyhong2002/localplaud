@@ -3,6 +3,16 @@
    transcript has outgrown, and what just happened. Part of the player, so it
    never covers the text being read. Items are moved in by workspace.js. #}
 <div class="ws-focus" id="ws-focus" role="group" aria-label="{{ t('Where you are') }}" hidden>
+  {% set decision_thread = request.query_params.get('decision_thread') %}
+  {% set decision_message = request.query_params.get('decision_message') | int %}
+  {% set decision_source = request.query_params.get('decision_source') | int %}
+  {% if decision_thread and decision_message > 0 and decision_source > 0 %}
+  <a class="btn sec ws-focus-item ws-focus-action" data-focus-for="any" data-decision-return
+     {% if decision_segment_index is integer %}data-decision-segment="{{ decision_segment_index }}"{% endif %}
+     data-decision-path="/ask/decisions/{{ decision_thread | urlencode }}/{{ decision_message }}/{{ decision_source }}{% if request.query_params.get('decision_context') == '1' %}/context{% endif %}"
+     href="/ask?thread={{ decision_thread | urlencode }}#decision-{{ decision_message }}-{{ decision_source }}">{{ icon('chevron-left') }}{{ t('Back to Ask') }}</a>
+  {% if not f.has_audio %}<span class="ws-focus-text" data-focus-for="any">{{ t('Audio unavailable') }}</span>{% endif %}
+  {% endif %}
   <div class="ws-focus-item ws-focus-notice" data-focus-for="any" hidden>
     <span class="ws-focus-notice-icon" aria-hidden="true">{{ icon('circle-check') }}</span>
     <span class="ws-focus-notice-text"></span>

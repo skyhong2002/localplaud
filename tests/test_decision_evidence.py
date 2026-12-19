@@ -1,0 +1,345 @@
+"""Offline, synthetic decision evidence. No inference, accounts, or audio."""
+
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+from sqlalchemy import select
+
+from localplaud.db.models import Chunk, PlaudFile, Speaker, Transcript, TranscriptRevision
+from localplaud.db.session import session_scope
+from localplaud.db.tenancy import workspace_scope
+from localplaud.providers.service import preview_resolution
+from localplaud.worker import qa
+from localplaud.worker.decisions import (
+    expand_context,
+    rank_candidates,
+    retrieval_query,
+    track_decisions,
+)
+from tests.test_qa import _fresh_db
+
+
+def _hit(text, fid="one", start=1.25, **kwargs):
+    return {
+        "file_id": fid,
+        "start": start,
+        "end": start + 2,
+        "text": text,
+        "speaker_key": "SPEAKER_00",
+        "target": "transcript",
+        **kwargs,
+    }
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("撤回原提案。", "withdrawn"),
+        ("提議取消。", "proposed"),
+        ("尚未同意。", "unresolved"),
+        ("無法確認。", "unresolved"),
+        ("不確定是否取消。", "unresolved"),
+        ("尚未指派負責人。", "unresolved"),
+        ("不是五月，改到六月。", "rescheduled"),
+        ("決定改為紅色。", "decided"),
+        ("沒有改到六月。", "contradicted"),
+        ("沒有要取消。", "contradicted"),
+        ("不是取消。", "contradicted"),
+        ("並非延期。", "contradicted"),
+        ("上線被否決。", "contradicted"),
+        ("提案放在桌上。", None),
+        ("接下來需要排程。", None),
+        ("何時延期", None),
+        ("不是五月。", "contradicted"),
+        ("was not approved.", "contradicted"),
+        ("was not cancelled.", "contradicted"),
+        ("proposal was withdrawn.", "withdrawn"),
+        ("was proposed for May.", "proposed"),
+        ("如果改期就取消。", None),
+        ("負責人是誰", None),
+        ("改到六月了嗎？", None),
+        ("might be approved.", None),
+    ],
+)
+def test_never_promote_denials_or_hypotheticals(text, expected):
+    hit = _hit("Atlas " + text)
+    events = track_decisions("Atlas", [hit])
+    assert [row["decision"]["status"] for row in events] == ([expected] if expected else [])
+    for event in events:
+        assert event["decision"]["quote"] in hit["text"]
+        assert event["decision"]["owner"] is None
+
+
+def test_dates_are_literal_not_recording_dates_or_inferred_deadlines():
+    question = "Aurora 專案有哪些決策？"
+    before = _hit("Aurora 提議五月上線。", "before", recorded_at="2026-04-02T02:00:00+08:00")
+    after = _hit(
+        "Aurora 由小林負責，會中提到三月，截止日期為六月十日。",
+        "after",
+        recorded_at="2026-04-01T20:00:00Z",
+    )
+    unknown = _hit("Aurora 決定五月上線。", "undated")
+    events = track_decisions(question, [after, before, after, unknown])
+    assert [e["file_id"] for e in events] == ["before", "after", "undated"]
+    assert events[0]["decision"]["deadline"] is None
+    assert events[1]["decision"]["deadline"] == "六月十日"
+    assert events[1]["decision"]["mentioned_date"] == "三月"
+    assert events[1]["decision"]["owner"] == "小林"
+    assert not any(e["decision"].get("possible_conflict") for e in events)
+
+
+def test_same_assertion_different_dates_flags_both_without_inventing_a_supersession():
+    hits = [_hit("Atlas 決定五月上線。"), _hit("Atlas 決定六月上線。", "two")]
+    events = track_decisions("Atlas 何時上線？", hits)
+    assert len(events) == 2
+    for event in events:
+        assert event["decision"]["status"] == "decided"
+        assert event["decision"]["possible_conflict"] is True
+
+
+def test_unqualified_may_launch_never_merges_other_named_projects():
+    question = "上次決定五月上線，後來有改嗎？誰接下這件事？"
+    hits = [
+        _hit("A 專案決定五月上線。"),
+        _hit("B 專案決定七月上線。", "two"),
+        _hit("A 專案改到六月。", "three"),
+        _hit("A 專案由小林負責。", "four"),
+    ]
+    events = track_decisions(question, hits)
+    assert {row["file_id"] for row in events} == {"one", "three", "four"}
+    assert next(e for e in events if e["file_id"] == "four")["decision"]["owner"] == "小林"
+    assert track_decisions(question, [*hits, _hit("B 專案決定五月上線。", "five")]) == []
+    generic = _hit("我們決定五月上線。")
+    assert [row["file_id"] for row in track_decisions(question, [generic, hits[1]])] == ["one"]
+
+
+def test_follow_up_uses_neither_assistant_claims_nor_local_speaker_identity():
+    history = [
+        {"role": "user", "content": "北區 Nova 有哪些決定？"},
+        {"role": "assistant", "content": "南區 Nova 由 Alice 負責。"},
+    ]
+    hits = [
+        _hit("北區 Nova 決定上線。", speaker="Alice"),
+        _hit("北區 Nova 我承諾完成。", "two"),
+        _hit("南區 Nova 由 Alice 負責。", "three"),
+        _hit("北區 Novax 由 Max 負責。", "four"),
+    ]
+    assert "Alice" not in retrieval_query("誰負責？", history)
+    events = track_decisions("誰負責？", hits, history)
+    assert [e["file_id"] for e in events] == ["one", "two"]
+    assert all(e["decision"]["owner"] is None for e in events)
+    assert track_decisions("誰負責？", hits, history[-1:]) == []
+
+
+def test_no_topic_inheritance_across_files_or_gaps_or_a_different_project():
+    topic = _hit("接著談 Atlas。", segment_index=0)
+    skip = [
+        _hit("我來負責。", "two", start=4),
+        _hit("我來負責。", start=35, segment_index=1),
+        _hit("我來負責。", start=7, segment_index=2),
+        _hit("B 專案由小林負責。", start=4, segment_index=1),
+        _hit("我來負責 B 專案。", start=4, segment_index=1),
+        _hit("我來負責。", start=4, segment_index=1, target="user_note"),
+    ]
+    for hit in skip:
+        assert track_decisions("Atlas", [topic, hit]) == []
+
+
+def test_recording_diversity_precedes_repeated_matches_and_notes_are_never_candidates():
+    def candidate(fid, text, source="local"):
+        return {
+            "kind": "transcript",
+            "chunk": SimpleNamespace(
+                file_id=fid,
+                text=text,
+                input_transcript_source=source,
+                input_transcript_id=12,
+                input_transcript_revision=0,
+            ),
+        }
+
+    candidates = [
+        candidate("offtopic", "Another project"),
+        {"kind": "user_note", "chunk": None},
+        candidate("excluded", "Atlas cancelled", "cloud"),
+        candidate("long", "Atlas meeting"),
+        candidate("long", "Atlas review"),
+        candidate("short", "Atlas changed"),
+    ]
+    assert rank_candidates("Atlas", candidates, list(range(6)), 3) == [3, 5, 4]
+    assert rank_candidates("Atlas", candidates, list(range(6)), 36) == [3, 5, 4]
+    assert not rank_candidates("missing", candidates, list(range(6)), 36)
+
+
+@pytest.fixture
+def indexed(monkeypatch, tmp_path):
+    _fresh_db(monkeypatch, tmp_path, name="evidence.db")
+    segments = [
+        dict(start=0, end=2, text="歡迎大家。", speaker="A"),
+        dict(start=14.125, end=17, text="接著談 Atlas。", speaker="A"),
+        dict(start=19.375, end=21, text="我來負責。", speaker="B"),
+        dict(start=23, end=24, text="Atlas 改到六月。", speaker="A"),
+    ]
+    with session_scope() as session:
+        profile = preview_resolution(session).to_dict()
+        session.add(PlaudFile(id="r1", filename="meeting", start_time_ms=1234567890000))
+        raw = Transcript(file_id="r1", provider="synthetic", segments=segments, source="local")
+        session.add_all(
+            [
+                raw,
+                Speaker(file_id="r1", key="A", display_name="Amelia"),
+                Speaker(file_id="r1", key="B", display_name="Beth"),
+            ]
+        )
+        session.flush()
+        for idx, parts in enumerate([segments[:2], segments[2:3], segments[3:]]):
+            session.add(
+                Chunk(
+                    file_id="r1",
+                    idx=idx,
+                    start=parts[0]["start"],
+                    end=parts[-1]["end"],
+                    text=" ".join(p["text"] for p in parts),
+                    speaker=parts[0]["speaker"],
+                    dim=2,
+                    embedding=np.asarray([1, idx], dtype=np.float32).tobytes(),
+                    input_transcript_id=raw.id,
+                    input_transcript_source="local",
+                    input_transcript_revision=0,
+                    resolved_profile_snapshot=profile,
+                )
+            )
+
+    def retrieve(scope=None):
+        return qa.retrieve(
+            "Atlas",
+            top_k=1,
+            query_vector=np.array([1, 0]),
+            embedding_snapshot=profile,
+            include_evidence_fingerprints=True,
+            decision_tracking=True,
+            retrieval_scope=scope,
+        )
+
+    return retrieve
+
+
+def test_adjacent_chunk_has_own_proof_and_segment_time_even_in_merged_passages(indexed):
+    seed = indexed()
+    [answer] = track_decisions("Atlas", expand_context(seed, {}))
+    assert answer["decision"]["quote"] == "我來負責。"
+    assert answer["decision"]["owner"] is None
+    assert answer["decision"]["context_quote"] == "接著談 Atlas。"
+    assert answer["decision"]["context_start"] == 14.125
+    assert answer["decision"]["context_segment_index"] == 1 and answer["segment_index"] == 2
+    assert answer["start"] == 19.375 and answer["url"] == "/file/r1?t=19.375"
+    assert answer["recorded_at"] == "2009-02-13T23:31:30+00:00"
+    proof = answer["_evidence_fingerprint"]
+    assert proof["chunk_id"] != seed[0]["_evidence_fingerprint"]["chunk_id"]
+    with session_scope() as session:
+        qa.validate_evidence_fingerprints(session, [json.loads(json.dumps(proof))])
+    with workspace_scope(2):
+        assert expand_context(seed, {}) == []
+
+
+def test_speaker_filter_is_rechecked_for_every_neighbour(indexed):
+    scope = {"speaker_name": "Amelia"}
+    seed = indexed(scope)
+    hits = expand_context(seed, scope)
+    assert {hit["speaker"] for hit in hits} == {"Amelia"}
+    assert track_decisions("Atlas", hits) == []
+    assert expand_context(seed, {}) == []
+
+
+@pytest.mark.parametrize("mutation", ["revision", "chunk", "trash", "canonical"])
+def test_changed_seed_cannot_recover_neighbours(indexed, mutation):
+    seed = indexed()
+    with session_scope() as session:
+        if mutation == "revision":
+            session.add(TranscriptRevision(file_id="r1", revision=1, text="redacted", segments=[]))
+        elif mutation == "chunk":
+            session.scalar(select(Chunk).where(Chunk.idx == 0)).text = "replaced"
+        elif mutation == "trash":
+            session.get(PlaudFile, "r1").is_trash = True
+        else:
+            session.scalar(select(Transcript)).text = "changed"
+    assert expand_context(seed, {}) == []
+
+
+@pytest.mark.parametrize("invalid", ["corrected", "out-of-bounds", "overlap", "speaker", None])
+def test_second_sentence_uses_exact_word_boundary_or_falls_back_to_segment(indexed, invalid):
+    words = [
+        {"text": "歡迎大家。", "start": 0, "end": 2},
+        {"text": "Atlas ", "start": 14.125, "end": 15},
+        {"text": "決定五月上線。", "start": 15, "end": 17},
+    ]
+    if invalid == "corrected":
+        words[2]["text"] = "決定六月上線。"
+    if invalid == "out-of-bounds":
+        words[2]["end"] = 20
+    if invalid == "overlap":
+        words[1]["start"] = 1
+    if invalid == "speaker":
+        words[1]["speaker"] = "B"
+    with session_scope() as db:
+        raw = db.scalar(select(Transcript))
+        chunk = db.scalar(select(Chunk).where(Chunk.idx == 0))
+        chunk.text = "歡迎大家。Atlas 決定五月上線。"
+        raw.segments = [
+            dict(text=chunk.text, speaker="A", start=0, end=17, words=words),
+            *raw.segments[2:],
+        ]
+    [event, followup] = track_decisions("Atlas", expand_context(indexed(), {}))
+    expected = 0 if invalid else 14.125
+    assert event["start"] == expected
+    assert event["url"] == f"/file/r1?t={expected}"
+    assert followup["decision"]["context_start"] == expected <= followup["start"]
+    assert followup["decision"]["context_segment_index"] == 0
+    assert followup["decision"]["context_quote"] == "Atlas 決定五月上線。"
+
+
+def test_month_aliases_match_the_original_question_and_are_not_competing_dates():
+    question = "上次決定五月上線，後來有改嗎？"
+    hits = [_hit("Atlas 決定 5 月上線。"), _hit("Atlas 決定 May 上線。", "two")]
+    events = track_decisions(question, hits)
+    assert [e["decision"]["mentioned_date"] for e in events] == ["5 月", "May"]
+    assert not any(e["decision"].get("possible_conflict") for e in events)
+
+
+def test_short_negative_follow_up_has_context_but_a_new_named_project_does_not():
+    topic = _hit("接著談 Atlas。")
+    [event] = track_decisions("Atlas", [topic, _hit("沒有改到六月。", start=4)])
+    assert event["decision"]["context_quote"] == topic["text"]
+    assert event["decision"]["status"] == "contradicted"
+    assert not track_decisions("Atlas", [topic, _hit("我來負責 Beta。", start=4)])
+    assert not track_decisions("A 專案", [_hit("Beta approved a release.")])
+
+
+@pytest.mark.parametrize(
+    "text, status, owner",
+    [
+        ("Aurora 改到六月，由小林負責。", "rescheduled", "小林"),
+        ("Aurora 提議改到六月，由小林負責。", "proposed", None),
+        ("Aurora 上線尚未核准。", "unresolved", None),
+        ("Aurora 提案於六月上線。", "proposed", None),
+        ("Aurora was postponed to June, Alice will handle it.", "rescheduled", "Alice"),
+    ],
+)
+def test_compound_handoffs_only_name_explicit_accepted_owners(text, status, owner):
+    [event] = track_decisions("Aurora", [_hit(text)])
+    assert event["decision"]["owner"] == owner
+    assert event["decision"]["status"] == status
+
+
+def test_simultaneous_segment_order_and_context_identity_follow_transcript():
+    first = _hit("討論 Atlas。", start=2, segment_index=0)
+    second = _hit("我來負責。", start=2, segment_index=1)
+    second["end"] = 3
+    [result] = track_decisions("Atlas", [second, first])
+    assert result["segment_index"] == 1
+    assert result["decision"]["context_segment_index"] == 0
+    assert result["decision"]["context_start"] == result["start"] == 2

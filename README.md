@@ -54,7 +54,13 @@ and every note shows which model and transcript revision produced it.
 
 ### Ask your whole library
 
-Answers cite the recordings they came from; each citation jumps to the moment in the audio.
+Answers cite the recordings they came from. Each citation jumps to the moment in the audio.
+
+Turn on **Decision tracking** and ask about a project, for example “Track decisions on
+Aurora”. Review proposals, changes and commitments in recording order, then play
+each excerpt to check it. Follow-ups keep the selected library filters. This mode
+uses your configured embedding profile and [local extraction rules](docs/decision-evaluation.md)
+on timed, indexed local transcripts. It can miss implicit decisions or ambiguous names.
 
 <p align="center"><img src="docs/assets/screenshots/ask.webp" alt="Library-wide Ask answer with numbered citations" width="100%"></p>
 

@@ -1,0 +1,68 @@
+{# Indexed evidence is untrusted text. Never interpret quotes as Markdown or
+   manufacture a /file URL if the server withheld the verified citation. #}
+{% set statuses = {
+  'proposed': 'Proposed', 'decided': 'Decided', 'rescheduled': 'Rescheduled',
+  'cancelled': 'Cancelled', 'committed': 'Commitment', 'contradicted': 'Contradiction',
+  'unresolved': 'Unresolved', 'withdrawn': 'Withdrawn'
+} %}
+{% macro citation(source, number, url, seconds, context=false) %}
+  {% set audio = source.audio_available is not sameas false %}
+  {% if seconds is number and seconds >= 0 and url and url.startswith('/ask/decisions/') %}
+  <a class="sf-source-link" href="{{ url }}" data-decision-link{% if audio %} data-decision-play{% endif %}>
+    {{ icon('play' if audio else 'file-text') }}
+    {{ t('Play context from' if audio else 'Read context at') if context else t('Play from' if audio else 'Open transcript at') }} {{ seconds | mmss }}
+    <span class="visually-hidden"> · {{ source.filename }} · {{ t('Source') }} {{ number }}</span>
+  </a>
+  {% endif %}
+{% endmacro %}
+
+{% macro excerpt(source, number) %}
+  {% set item = source.decision %}
+  {% if source.unavailable or not item or not source.url or not source.url.startswith('/ask/decisions/') %}
+    <div class="sf-decision-unavailable">{{ t('This citation has expired or is no longer accessible. Ask again to refresh.') }}</div>
+  {% else %}
+    <div class="sf-decision-head">
+      <strong class="sf-decision-status" data-decision-status="{{ item.status }}">{{ t(statuses.get(item.status, 'Unresolved')) }}</strong>
+      <span>{{ t('Recorded') }} {% if source.recorded_at_ms %}<time datetime="{{ source.recorded_at }}">{{ source.recorded_at_ms | dt }}</time>{% else %}{{ t('Date unknown') }}{% endif %}</span>
+    </div>
+    <blockquote class="sf-decision-quote"><span class="sf-decision-relation" data-relation="{{ item.relation }}">{{ t('Contrary evidence' if item.relation == 'refutes' else 'Supporting evidence') }}</span> {{ item.quote }}</blockquote>
+    {% if item.context_quote %}
+    <div class="sf-decision-context">
+      <span>{{ t('Earlier in this recording') }} · {{ item.context_quote }}</span>
+      {{ citation(source, number, source.context_url, item.context_start, context=true) }}
+    </div>
+    {% endif %}
+    {% if item.possible_conflict %}
+    <p class="sf-decision-unavailable">{{ t('Dates may conflict. Check both excerpts before treating either date as final.') }}</p>
+    {% endif %}
+    <div class="sf-decision-facts">
+      {% if item.mentioned_date %}<span>{{ t('Date mentioned') }} · {{ item.mentioned_date }}</span>{% endif %}
+      {% if item.deadline %}<span>{{ t('Deadline') }} · {{ item.deadline }}</span>{% endif %}
+      <span>{{ t('Speaker in this recording') }} · {{ source.speaker if source.speaker and source.speaker_key and source.speaker != source.speaker_key else t('Unknown') }}</span>
+      <span>{{ t('Responsible person') }} · {{ item.owner or t('Unknown') }}</span>
+    </div>
+    <div class="sf-decision-origin">
+      <span class="sf-decision-recording">{{ source.filename }}</span>
+      {% if source.audio_available is sameas false %}<span class="sf-muted">{{ t('Audio unavailable') }}</span>{% endif %}
+      {{ citation(source, number, source.url, source.start) }}
+    </div>
+  {% endif %}
+{% endmacro %}
+
+{% macro timeline(message, chat=false) %}
+  <div class="sf-decision-answer" data-sf-answer hx-history="false">
+    <p class="sf-decision-summary">{{ t(message.content) }}</p>
+    {% if message.sources %}
+    <ol class="sf-decisions" aria-label="{{ t('Decision timeline') }}">
+      {% for source in message.sources %}
+      <li id="decision-{{ message.id }}-{{ loop.index }}" tabindex="-1">
+        {% if chat and not source.unavailable %}<button type="button" class="sf-cite" data-cite="{{ loop.index }}" aria-label="{{ t('Show sources') }} · {{ t('Source') }} {{ loop.index }}">{{ loop.index }}</button>
+        {% else %}<span class="sf-source-n">{{ loop.index }}</span>{% endif %}
+        <div class="sf-decision-entry">{{ excerpt(source, loop.index) }}</div>
+      </li>
+      {% endfor %}
+    </ol>
+    <p class="sf-muted">{{ t('Speaker numbers apply only within each recording. A matching number does not identify the same person.') }}</p>
+    {% endif %}
+  </div>
+{% endmacro %}

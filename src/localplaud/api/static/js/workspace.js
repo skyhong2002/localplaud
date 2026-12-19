@@ -234,14 +234,16 @@
   // Load further transcript pages until `seconds` is covered (deep links,
   // seeking, and following playback beyond the lazily loaded window).
   let loading = null;
-  async function ensureLoaded(seconds) {
+  async function ensureLoaded(seconds, segmentIndex = null) {
     if (!transcript) return;
     if (loading) return loading;
     loading = (async () => {
       for (let guard = 0; guard < 80 && !signal.aborted; guard += 1) {
         const segs = segmentsInOrder();
         const last = segs.at(-1);
-        if (last && (parseFloat(last.dataset.end) || parseFloat(last.dataset.start) || 0) >= seconds) return;
+        if (last && (segmentIndex !== null
+          ? Number(last.dataset.idx) >= segmentIndex
+          : (parseFloat(last.dataset.end) || parseFloat(last.dataset.start) || 0) >= seconds)) return;
         const loader = $('.transcript-page-loader', transcript);
         if (!loader || loader.classList.contains('htmx-request') || !loader.getAttribute('hx-get')) return;
         const url = new URL(loader.getAttribute('hx-get'), location.href);
@@ -448,6 +450,44 @@
     }
   }
 
+  const decisionReturn = $('[data-decision-return]');
+  const linked = deepLinkSeconds(location.search);
+  function revealPosition(seconds) {
+    // Overlapping speakers can share timestamps. Resolve the verified index
+    // once for the citation while normal playback continues to follow time.
+    const rawIndex = decisionReturn?.dataset.decisionSegment;
+    const segmentIndex = rawIndex === undefined ? null : Number(rawIndex);
+    const reveal = () => ensureLoaded(seconds, segmentIndex).then(() => {
+      if (signal.aborted) return;
+      updateActive(seconds);
+      const target = segmentIndex === null ? activeSegment
+        : segmentsInOrder().find(seg => Number(seg.dataset.idx) === segmentIndex);
+      if (linked !== null) scrollToSegment(target, true);
+      if (decisionReturn && target) {
+        target.classList.add('ws-source-target');
+        target.tabIndex = -1;
+        target.focus({ preventScroll: true });
+      } else if (decisionReturn) {
+        toast(tr('Could not open the source. Try again.'), { error: true });
+      }
+    });
+    if (transcript && !$('.seg', transcript)) on(transcript, 'htmx:afterSwap', reveal, { once: true });
+    else reveal();
+  }
+
+  function consumeDecisionPlay() {
+    if (!decisionReturn || linked === null) return false;
+    try {
+      const key = 'localplaud:decision-play';
+      const click = JSON.parse(sessionStorage.getItem(key));
+      sessionStorage.removeItem(key);
+      return click?.path === decisionReturn.dataset.decisionPath && Date.now() - click.at < 30000;
+    } catch (_error) { return false; }
+  }
+
+  const playDecision = consumeDecisionPlay();
+  if (!player && decisionReturn && linked !== null) revealPosition(linked);
+
   let collapseInlinePlayer;
   if (player) {
     const toggle = document.getElementById('player-toggle');
@@ -635,22 +675,29 @@
       } catch (_error) { /* optional platform integration */ }
     }
 
-    // Deep link ?t=seconds seeks without autoplay; otherwise restore the
-    // position from this tab's last visit (survives reloads mid-listen).
+    // Ordinary deep links seek without autoplay. A checked "Play from"
+    // navigation also starts the player, once, after seeking.
     const positionKey = `localplaud:playback:${cfg.fileId}`;
-    const linked = deepLinkSeconds(location.search);
     let stored;
     try { stored = sessionStorage.getItem(positionKey); } catch (_error) { /* storage unavailable */ }
     const restoreAt = playbackRestoreSeconds(location.search, stored, player !== pagePlayer);
     if (restoreAt !== null) {
-      seekTo(restoreAt, { follow: false });
-      const reveal = () => ensureLoaded(restoreAt).then(() => {
-        if (signal.aborted) return;
-        updateActive(restoreAt);
-        if (linked !== null) scrollToSegment(activeSegment, true);
-      });
-      if (transcript && !$('.seg', transcript)) on(transcript, 'htmx:afterSwap', reveal, { once: true });
-      else reveal();
+      if (playDecision) {
+        on(player, 'error', () => toast(tr('Audio unavailable'), { error: true }), { once: true });
+        seekWhenReady(player, restoreAt, signal, () => {
+          if (Number.isFinite(player.duration) && restoreAt >= player.duration) {
+            toast(tr('Audio unavailable at this timestamp.'), { error: true });
+            return;
+          }
+          player.play().catch(error => {
+            if (signal.aborted || error.name === 'AbortError') return;
+            const blocked = error.name === 'NotAllowedError';
+            toast(blocked ? tr('Press Play to hear this excerpt.') : tr('Audio unavailable'), { error: !blocked });
+            if (blocked) toggle?.focus({ preventScroll: true });
+          });
+        });
+      } else seekTo(restoreAt, { follow: false });
+      revealPosition(restoreAt);
     }
     let lastStored = -1;
     on(player, 'timeupdate', () => {

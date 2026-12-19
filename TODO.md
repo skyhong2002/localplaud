@@ -8,6 +8,13 @@ database, and the codebase: every open item below was re-verified with
 evidence; completed work moved to the compressed archive at the bottom.
 Full pre-audit engineering detail lives in this file's git history.
 
+## Library decision tracking
+
+- Implemented a scoped, extractive timeline with revalidated transcript citations
+  and an [offline synthetic benchmark](docs/decision-evaluation.md).
+- Open evaluation work includes linguistic generalization beyond the curated
+  cases, real embedding recall and latency on an approved evaluation library.
+
 ## Mini processing recovery (2026-10-02)
 
 - Implemented orphan stage roll-up recovery, preserving live claims and artifacts.

@@ -66,6 +66,10 @@
 
     <div class="sf-composer-wrap">
       <div class="sf-quick" role="group" aria-label="{{ t('Quick actions') }}">
+        <label class="sf-decision-toggle" title="{{ t('Trace a decision across indexed transcripts, in recording order.') }}">
+          <span class="sf-switch"><input type="checkbox" role="switch" form="sf-ask-form" name="decision_tracking" value="true" data-sf-decisions{% if thread and thread.decision_tracking %} checked{% endif %}><span></span></span>
+          {{ t('Decision tracking') }}
+        </label>
         {% for skill in ask_skills %}<button type="button" class="sf-quick-chip sf-quick-{{ loop.index0 % 4 }}" data-sf-skill="{{ skill.key }}" data-sf-skill-name="{{ t(skill.name) }}" title="{{ t(skill.description) }}">{{ t(skill.name) }}</button>{% endfor %}
         <span class="sf-quick-note">{{ t('creates an Ask thread; recordings and notes stay unchanged') }}</span>
       </div>
@@ -73,10 +77,10 @@
         <input type="hidden" name="ui" value="chat">
         <input type="hidden" name="thread_id" value="{{ thread.thread_id if thread else '' }}" data-sf-thread-field>
         <label class="visually-hidden" for="sf-ask-input">{{ t('Ask anything about your recordings…') }}</label>
-        <textarea id="sf-ask-input" name="q" rows="1" maxlength="2000" enterkeyhint="send" placeholder="{{ t('Ask a follow-up…') if thread else t('Ask anything about your recordings…') }}" required>{{ prefill }}</textarea>
+        <textarea id="sf-ask-input" name="q" rows="1" aria-describedby="sf-ask-status" enterkeyhint="send" placeholder="{{ t('Ask a follow-up…') if thread else t('Ask anything about your recordings…') }}" required>{{ prefill }}</textarea>
         <button class="sf-send" type="submit" aria-label="{{ t('Ask') }}">{{ icon('arrow-up') }}</button>
       </form>
-      <div class="sf-composer-status" data-sf-status role="status" aria-live="polite"></div>
+      <div class="sf-composer-status" id="sf-ask-status" data-sf-status role="status" aria-live="polite"></div>
     </div>
   </section>
 

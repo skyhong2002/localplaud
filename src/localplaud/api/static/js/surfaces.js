@@ -118,7 +118,7 @@
   /* Streaming Ask: POST form data, read Server-Sent Events from the response.
    * Resolves {type:'done', payload} | {type:'cancelled'} | {type:'error', status, message}.
    * Shared with the recording workspace (window.lpSurfaces.streamAsk). */
-  async function streamAsk(url, body, { signal, onStart, onSources, onDelta, onReset } = {}) {
+  async function streamAsk(url, body, { signal, onStart, onSources, onDelta, onReset, onActivity } = {}) {
     const response = await fetch(url, {
       method: 'POST', body, signal,
       headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'text/event-stream' },
@@ -142,6 +142,7 @@
     for (;;) {
       const { value, done } = await reader.read();
       if (done) break;
+      onActivity?.();
       buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
       let index;
       while ((index = buffer.indexOf('\n\n')) !== -1) {
@@ -160,6 +161,32 @@
   }
 
   /* ============================== ASK ============================== */
+  // Only an explicit click may start playback after the checked redirect.
+  // The one-use marker contains no recording content and expires quickly.
+  document.addEventListener('click', (event) => {
+    const link = event.target.closest?.('a[data-decision-play]');
+    if (!link || event.defaultPrevented || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    try {
+      sessionStorage.setItem('localplaud:decision-play', JSON.stringify({ path: link.pathname, at: Date.now() }));
+    } catch (_error) { /* private browsing: leave playback to the player button */ }
+  }, { capture: true });
+
+  // A removed thread or a changed account may now return 404/403 to an
+  // already open tab. HTMX leaves that tab (and its old evidence) intact on
+  // errors. Re-read the thread under the current session in a fresh document.
+  document.addEventListener('htmx:responseError', (event) => {
+    const link = event.detail?.elt;
+    if (!link?.matches?.('a[data-decision-link]')) return;
+    try { sessionStorage.removeItem('localplaud:decision-play'); } catch (_error) { /* unavailable */ }
+    const thread = link.closest('[data-thread-id]')?.dataset.threadId
+      || document.querySelector('.sf-ask')?.dataset.threadId;
+    if (thread && [401, 403, 404, 410].includes(event.detail.xhr?.status)) {
+      location.replace(`/ask?thread=${encodeURIComponent(thread)}&citation_unavailable=1`);
+      return;
+    }
+    toast(tr('Could not open the source. Try again.'), { type: 'error' });
+  });
+
   initialisers.ask = (root, signal) => {
     const form = $(root, '[data-sf-ask-form]');
     const input = $(form, 'textarea');
@@ -168,6 +195,15 @@
     const scroller = $(root, '[data-sf-scroll]');
     const status = $(root, '[data-sf-status]');
     const sendButton = $(form, '.sf-send');
+    const tracking = $(root, '[data-sf-decisions]') || document.createElement('input');
+    let modeChosen = tracking.checked;
+    const describeMode = () => {
+      input.placeholder = tracking.checked
+        ? tr('Track a project or decision…')
+        : tr(threadField.value ? 'Ask a follow-up…' : 'Ask anything about your recordings…');
+    };
+    tracking.addEventListener('change', () => { modeChosen = true; describeMode(); }, { signal });
+    describeMode();
     const sources = $(root, '[data-sf-sources]');
     const sourcesBody = $(root, '[data-sf-sources-body]');
     const sheetScrim = $(root, '.sf-sheet-scrim');
@@ -194,6 +230,7 @@
     const sendLabel = sendButton.getAttribute('aria-label');
     const setBusy = (value) => {
       busy = value;
+      tracking.disabled = value;
       // While a request runs, the send button becomes Stop (never disabled).
       sendButton.dataset.mode = value ? 'stop' : 'send';
       sendButton.setAttribute('aria-label', value ? tr('Stop generating') : sendLabel);
@@ -292,7 +329,7 @@
         const note = $(scopeForm, '[data-sf-scope-locked-note]');
         if (note) note.hidden = false;
       }
-      input.placeholder = tr('Ask a follow-up…');
+      describeMode();
     }
 
     function rememberThread(threadId, title) {
@@ -343,6 +380,14 @@
       if (busy) return;
       const text = (question || '').trim();
       if (!skill && !text) { input.focus(); return; }
+      // Count Unicode code points like Python. Avoid expanding very large pastes.
+      if (text.length > 8000 || (text.length > 4000 && [...text].length > 4000)) {
+        status.textContent = tr('Question too long. Use at most 4,000 characters.');
+        status.classList.add('error');
+        input.focus();
+        return;
+      }
+      closeSources();
       setBusy(true);
       status.textContent = ''; status.classList.remove('error');
       const box = chat();
@@ -365,6 +410,7 @@
         scopeEntries().forEach(([key, value]) => body.append(key, value));
       } else {
         body.set('q', text);
+        if (tracking.checked || modeChosen) body.set('decision_tracking', String(tracking.checked));
         if (threadField.value) body.set('thread_id', threadField.value);
         else scopeEntries().forEach(([key, value]) => body.append(key, value));
       }
@@ -374,9 +420,17 @@
       const controller = new AbortController();
       signal.addEventListener('abort', () => controller.abort(), { once: true });
       activeStream = { controller, id: null };
+      // The server sends a heartbeat every 15 s even during slow retrieval.
+      // Give stalled connections a way out without imposing a generation deadline.
+      let stalled = false, watchdog;
+      const onActivity = () => {
+        clearTimeout(watchdog);
+        watchdog = setTimeout(() => { stalled = true; controller.abort(); }, 60000);
+      };
+      onActivity();
       try {
         const outcome = await streamAsk('/ask/stream', body, {
-          signal: controller.signal,
+          signal: controller.signal, onActivity,
           onStart: (data) => { if (activeStream) activeStream.id = data.stream_id; },
           onSources: (data) => {
             pending.stopTimers();
@@ -409,27 +463,41 @@
           status.textContent = tr('Stopped. This answer was not saved.');
           return;
         }
-        if (outcome.type === 'error') throw new Error(tr(outcome.message || 'Could not get an answer'));
+        if (outcome.type === 'error') {
+          if ([408, 504].includes(outcome.status)) stalled = true;
+          throw new Error(tr(outcome.message || 'Could not get an answer'));
+        }
         pending.stopTimers();
         const template = document.createElement('template');
         template.innerHTML = outcome.payload.html;
         const fresh = template.content.querySelector('[data-sf-chat]');
         if (!fresh) throw new Error(tr('Could not get an answer'));
-        threadBox.replaceChildren(fresh);
         const last = $$(fresh, '.sf-msg-ai').at(-1);
+        closeSources();
+        if (last?.matches('[data-sf-unavailable]')) {
+          // Degraded responses contain only this turn. Keep earlier answers
+          // and the original mode so Retry stays in the same conversation.
+          pending.replaceWith(last);
+          status.textContent = last.querySelector('.sf-error-card strong')?.textContent.trim() || tr('Ask is unavailable right now');
+          scrollToEnd();
+          return;
+        }
+        tracking.checked = fresh.dataset.decisionTracking === 'true';
+        modeChosen = !skill && (modeChosen || tracking.checked);
+        threadBox.replaceChildren(fresh);
         const keep = $(fresh, '[data-sf-keep]');
         if (keep && !reducedMotion()) keep.classList.add('sf-reveal');
         if (!partial && last && !reducedMotion()) last.classList.add('sf-reveal');
         if (fresh.dataset.threadId) { rememberThread(fresh.dataset.threadId, fresh.dataset.threadTitle || label || text); lockScope(); }
-        // The error card's own heading says which failure it was (unreachable, or too long).
-        status.textContent = last?.matches('[data-sf-unavailable]')
-          ? (last.querySelector('.sf-error-card strong')?.textContent.trim() || tr('Ask is unavailable right now'))
-          : tr('Answer ready');
-        scrollToEnd();
+        status.textContent = last?.querySelector('.sf-decision-summary')?.textContent || tr('Answer ready');
+        if (last?.querySelector('.sf-decisions')) last.scrollIntoView({ block: 'start' });
+        else scrollToEnd();
       } catch (error) {
         pending.stopTimers();
         if (error.name === 'AbortError' && signal.aborted) return;
-        const message = error.name === 'AbortError' || error.name === 'TypeError'
+        const message = stalled
+          ? tr('Ask timed out. Check conversation history before retrying.')
+          : error.name === 'AbortError' || error.name === 'TypeError'
           ? tr('The connection was interrupted. Check History before retrying — the question may still be answered.')
           : error.message;
         pending.replaceWith(errorNode(message, label ? '' : text));
@@ -437,6 +505,7 @@
         status.textContent = message; status.classList.add('error');
         scrollToEnd();
       } finally {
+        clearTimeout(watchdog);
         activeStream = null;
         setBusy(false);
       }
@@ -507,6 +576,7 @@
     function closeSources() {
       if (sources.hidden) return;
       sources.hidden = true; sheetScrim.hidden = true;
+      sourcesBody.replaceChildren();
       $$(root, '.sf-cite.on').forEach((pill) => pill.classList.remove('on'));
       sourcesOpener?.focus({ preventScroll: true }); sourcesOpener = null;
     }
@@ -718,7 +788,7 @@
       try {
         const data = await requestJson('/api/ask/readiness', { signal }, 'Could not check Ask readiness');
         const messages = [];
-        if (!data.llm.ok) messages.push(`${tr('No language model is reachable for Ask')}${data.llm.provider ? ` (${data.llm.provider})` : ''}${data.llm.detail ? ` — ${data.llm.detail}` : ''}. ${tr('Answers will show as unavailable until a provider is configured.')}`);
+        if (!data.llm.ok) messages.push(`${tr('No language model is reachable for Ask')}${data.llm.provider ? ` (${data.llm.provider})` : ''}${data.llm.detail ? ` — ${data.llm.detail}` : ''}. ${tr('Decision tracking still works if the embedding provider is available.')}`);
         if (!data.indexed_recordings) messages.push(tr('No recordings are indexed yet. Ask can answer once processing has built the search index.'));
         if (!messages.length) return;
         const icon = iconNode('alert');
@@ -749,7 +819,26 @@
     } else if (!isPhone() || input.value) {
       input.focus({ preventScroll: true });
     }
-    if (threadField.value) requestAnimationFrame(scrollToEnd);
+    if (threadField.value) {
+      if (params.get('citation_unavailable') === '1') {
+        status.textContent = tr('This citation has expired or is no longer accessible. Ask again to refresh.');
+        status.classList.add('error');
+      }
+      requestAnimationFrame(() => {
+        const target = document.getElementById(location.hash.slice(1));
+        if (target?.matches('.sf-decisions li') && threadBox.contains(target)) {
+          target.focus({ preventScroll: true });
+          target.scrollIntoView({ block: 'center' });
+        } else {
+          const latest = $$(threadBox, '.sf-msg-ai').at(-1);
+          if (latest?.querySelector('.sf-decisions')) latest.scrollIntoView({ block: 'start' });
+          else scrollToEnd();
+        }
+      });
+    }
+    window.addEventListener('pageshow', (event) => {
+      if (event.persisted && $(threadBox, '.sf-decisions')) location.reload();
+    }, { signal });
   };
 
   /* ============================ SEARCH ============================ */
