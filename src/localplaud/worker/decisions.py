@@ -186,15 +186,15 @@ def _segments(chunk, segments: list[dict]) -> list[dict]:
 _SENTENCE = re.compile(r"(?<=[。！？!?；;\n])|(?<=\.)\s+")
 
 
-# Split before a different, explicitly named project with its own action.
-# Keep the comma on the left so aligned word offsets still add up exactly.
-_PROJECT_CHANGE = re.compile(
+# A bare name may identify a project, speaker or role. Independent
+# milestones can be split before retrieval, while a reporting clause such
+# as "PM 決定改到七月" needs the query to disambiguate its subject.
+_ASSIGNEE = r"(?:[A-Za-z][A-Za-z'-]{1,31}(?:\s+[A-Z][A-Za-z'-]{1,31}){0,2}|[\u3400-\u9fff]{2,4})"
+_NAMED_CLAUSE = re.compile(
     r"(?<=[，,])\s*(?:現在|目前|這次|另外|至於|而|但)?\s*"
     r"(?P<name>[A-Za-z][A-Za-z0-9_-]*|[\u3400-\u9fff]{2,16}(?:專案|計畫|方案|項目))"
-    # A person or role can announce a decision or proposal for the
-    # preceding project ("PM 決定…"). Keep such statements together.
-    r"(?=\s*(?:(?:改)?由\s*[A-Za-z\u3400-\u9fff]{1,24}\s*(?:負責|接手)|"
-    r"延期|延後|延到|延至|改到|改期|取消|撤回))"
+    rf"(?=\s*(?:(?P<independent>(?:改)?由\s*{_ASSIGNEE}\s*(?:來?負責|接手)|"
+    r"延期|延後|延到|延至|改到|改期|取消|撤回|上線)|決定|決議|拍板|定案|提議))"
 )
 
 
@@ -202,12 +202,45 @@ def _sentences(text: str):
     for sentence in _SENTENCE.split(text):
         start = 0
         if not (_QUESTION.search(sentence) or _RUMOR.search(sentence)):
-            for match in _PROJECT_CHANGE.finditer(sentence):
+            for match in _NAMED_CLAUSE.finditer(sentence):
                 prior = sentence[start:match.start()]
-                if _norm(match["name"]) not in _norm(prior) and _status(prior):
+                prior_status = _status(prior)
+                if not prior_status or _matches((_norm(match["name"]),), prior):
+                    continue
+                # Separate parallel milestones; retain a person reporting a
+                # change to the preceding one. Keep commas for word alignment.
+                action = re.split(r"[，,]", sentence[match.end():], maxsplit=1)[0]
+                milestone = "上線" in action or any(
+                    word in prior and word in action for word in ("交付", "部署", "發布")
+                )
+                change = re.search(r"改到|延到|延至|改期|延期|延後", action)
+                if (
+                    match["independent"]
+                    or match["name"].endswith(("專案", "計畫", "項目", "方案"))
+                    or prior_status in {"cancelled", "withdrawn"}
+                    or (milestone and not change)
+                ):
                     yield prior
                     start = match.start()
         yield sentence[start:]
+
+
+def _for_subject(statement: str, terms: tuple[str, ...]) -> tuple[str, bool]:
+    """Classify only the requested subject. Flag ambiguous speaker/project changes."""
+    if _QUESTION.search(statement) or _RUMOR.search(statement):
+        return statement, False
+    ambiguous = False
+    for match in _NAMED_CLAUSE.finditer(statement):
+        prior = statement[:match.start()]
+        if not _status(prior) or _matches((_norm(match["name"]),), prior):
+            continue
+        if _matches(terms, match["name"]) and not _matches(terms, prior):
+            following = _NAMED_CLAUSE.search(statement, match.end())
+            end = following.start() if following else len(statement)
+            return statement[match.start():end].strip(), False
+        if _matches(terms, prior):
+            ambiguous = True
+    return statement, ambiguous
 
 
 def _timed_statements(part: dict) -> list[dict]:
@@ -486,7 +519,7 @@ _CONTINUATION = re.compile(
     r"(?i:i (?:will|commit)|i['’]ll |it (?:was|is)|rescheduled |cancelled |confirmed ))"
 )
 _NAME = r"([A-Za-z][A-Za-z'-]{1,31}|[\u3400-\u9fff]{2,4})"
-_OWNER = re.compile(rf"(?:由|交給)\s*{_NAME}\s*(?:來?負責|接手|接下|承諾)")
+_OWNER = re.compile(rf"(?:由|交給)\s*({_ASSIGNEE})\s*(?:來?負責|接手|接下|承諾)")
 _ASSIGNED = re.compile(
     rf"(?:負責人(?:是|為|[：:])|(?i:owner(?: is|:)))\s*{_NAME}(?=$|[。.,，；; ])"
 )
@@ -796,6 +829,7 @@ def track_decisions(query: str, hits: list[dict], history: list[dict] | None = N
     previous = None
     results = []
     for hit, statement in statements:
+        statement, ambiguous = _for_subject(statement, terms)
         claim = _claim_text(statement)
         direct = _matches(terms, claim) and not (terms in _ACTIONS and _subject(claim))
         context = previous
@@ -825,7 +859,7 @@ def track_decisions(query: str, hits: list[dict], history: list[dict] | None = N
             )
         if decision["owner"] and _norm(decision["owner"]) in terms:
             decision["owner"] = None
-        if terms in _ACTIONS:
+        if terms in _ACTIONS or ambiguous:
             decision["unlinked"] = True
         results.append({**hit, "decision": decision})
     _mark_conflicts(results)

@@ -486,3 +486,42 @@ def test_role_or_person_announcing_an_action_does_not_start_a_new_project(action
     item = event["decision"]
     assert item["quote"] == text
     assert (item["status"], item["mentioned_date"], item["owner"]) == (expected, date, owner)
+
+
+@pytest.mark.parametrize(
+    "text, project, status, month, owner",
+    [
+        ("Apollo 取消了，Hera 決議七月上線。", "Hera", "decided", "七月", None),
+        ("Apollo 取消了，Hera 決議七月上線。", "Apollo", "cancelled", None, None),
+        ("Apollo 取消了，Hera 上線。", "Hera", None, None, None),
+        ("Apollo 取消了，Hera 由 Carol Chen 接手。", "Hera", "committed", None, "Carol Chen"),
+        ("Apollo 決定五月上線，Hera 決定六月上線。", "Apollo", "decided", "五月", None),
+        ("Apollo 決定五月上線，Hera 決定六月上線。", "Hera", "decided", "六月", None),
+        ("Apollo 延期了，Hera 提議六月上線。", "Hera", "proposed", "六月", None),
+        ("Apollo 延期了，Hera 提議六月上線。", "Apollo", "rescheduled", None, None),
+        ("Apollo 延期了，Hera 決定五月交付。", "Hera", "decided", "五月", None),
+        ("聽說 Apollo 取消了，Hera 決議七月上線。", "Hera", None, None, None),
+        ("如果 Apollo 取消了，Hera 決定六月上線嗎？", "Hera", None, None, None),
+        ("Apollo 延期了，PM 決定改到七月上線。", "Apollo", "rescheduled", "七月", None),
+    ],
+)
+def test_named_clauses_are_resolved_for_the_queried_subject(text, project, status, month, owner):
+    results = track_decisions(project, [_hit(text)])
+    if status is None:
+        assert results == []
+        return
+    [event] = results
+    item = event["decision"]
+    assert item["quote"] in text and project in item["quote"]
+    assert (item["status"], item["mentioned_date"], item["owner"]) == (status, month, owner)
+
+
+def test_ambiguous_report_is_flagged_and_parallel_dates_are_kept_separate():
+    [report] = track_decisions("Apollo", [_hit("Apollo 延期了，PM 決定改到七月。")])
+    assert report["decision"]["unlinked"] is True
+    for milestone in ("上線", "交付", "發布", "部署"):
+        hits = [_hit(f"Apollo 決定五月{milestone}，Hera 決定六月{milestone}。")]
+        for project, month in (("Apollo", "五月"), ("Hera", "六月")):
+            [event] = track_decisions(project, hits)
+            assert event["decision"]["mentioned_date"] == month
+            assert project in event["decision"]["quote"]
