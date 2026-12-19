@@ -37,7 +37,7 @@ _ASK_REQUEST_LEASE = timedelta(hours=24)
 
 _DECISION_INTENT = re.compile(
     r"決策追蹤|追蹤決策|決策時間[軸線]|\bdecision (?:timeline|tracker|tracking)\b"
-    r"|(?:決定|定案|拍板).{0,80}(?:後來|之後|有改|改期|取消|撤回|誰接)"
+    r"|(?:決定|定案|拍板)[^。？！?]{0,48}(?:後來|之後)(?:有沒有|有|是否|又|還有)?(?:改|變更|取消|撤回)"
     r"|\b(?:track|trace) (?:the |our )?decisions?\b", re.I
 )
 _STALE_TIMELINE = "Some decision sources changed or are no longer available. Ask again to refresh."
@@ -487,9 +487,9 @@ def ask_in_thread(
     retrieval_scope: dict | None = None,
     decision_tracking: bool | None = None,
 ) -> dict:
+    query = query.strip()
     if file_id is None and len(query) > qa.LIBRARY_QUESTION_CHARS:
         raise ValueError("Question too long. Use at most 4,000 characters.")
-    query = query.strip()
     if not query:
         raise ValueError("question must not be empty")
     settings = settings or get_settings()
@@ -632,7 +632,7 @@ def ask_in_thread(
                 release=True,
             )
             return thread_to_dict(thread)
-    except Exception:
+    except Exception as exc:
         if reservation_ids:
             with session_scope() as session:
                 finalize_provider_cost_reservations(
@@ -640,6 +640,8 @@ def ask_in_thread(
                     reservation_ids,
                     status="failed",
                 )
+        if decision_tracking and isinstance(exc, qa.AskEvidenceChanged):
+            raise ValueError("Decision source could not be verified. Ask again to refresh.") from exc
         raise
     finally:
         if request_thread_id and request_token:

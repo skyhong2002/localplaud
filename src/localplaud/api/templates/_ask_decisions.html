@@ -32,6 +32,9 @@
       {{ citation(source, number, source.context_url, item.context_start, context=true) }}
     </div>
     {% endif %}
+    {% if item.unlinked %}
+    <p class="sf-muted">{{ t('Project unknown. This excerpt may refer to a different project.') }}</p>
+    {% endif %}
     {% if item.possible_conflict %}
     <p class="sf-decision-unavailable">{{ t('Dates may conflict. Check both excerpts before treating either date as final.') }}</p>
     {% endif %}
@@ -43,7 +46,7 @@
     </div>
     <div class="sf-decision-origin">
       <span class="sf-decision-recording">{{ source.filename }}</span>
-      {% if source.audio_available is sameas false %}<span class="sf-muted">{{ t('Audio unavailable') }}</span>{% endif %}
+      {% if source.audio_available is sameas false %}<span class="sf-muted">{{ t('Audio unavailable locally. This link opens the transcript without downloading audio.') }}</span>{% endif %}
       {{ citation(source, number, source.url, source.start) }}
     </div>
   {% endif %}

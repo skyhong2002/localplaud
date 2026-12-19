@@ -240,7 +240,8 @@ def test_partial_answer_keeps_whole_claims_and_paired_references(web, monkeypatc
     limited = ask_in_thread(QUESTION)["messages"][-1]
     assert "Partial" in limited["content"]
     assert len(limited["sources"]) == 20
-    assert all(row["decision"]["quote"] == FIRST for row in limited["sources"])
+    assert all(row["decision"]["quote"] == FIRST for row in limited["sources"][:-1])
+    assert limited["sources"][-1]["decision"]["quote"] == SECOND
     assert not any(row["decision"].get("possible_conflict") for row in limited["sources"])
 
     def too_long(*args):
@@ -308,3 +309,66 @@ def test_mismatched_saved_citation_is_suppressed(web, field, replacement):
     assert SECOND not in str(unavailable)
     response = web.get(message["sources"][1]["url"], follow_redirects=False)
     assert "citation_unavailable=1" in response.headers["location"]
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "上次會議決定了什麼？之後要做哪些事？",
+        "我們決定採用哪個供應商？之後的預算怎麼分？",
+        "老闆拍板的方案之後誰接手比較好？給我建議",
+        "What decisions were made recently?",
+    ],
+)
+def test_general_questions_still_use_ordinary_ask(web, monkeypatch, question):
+    monkeypatch.setattr(qa, "build_llm", lambda *_: _FakeLlm())
+    chat = ask_in_thread(question)
+    assert not chat["decision_tracking"]
+    assert chat["messages"][-1]["content"] == "Grounded answer."
+    # The dated question introduces its own subject even in an ordinary thread.
+    decision = ask_in_thread(QUESTION, thread_id=chat["thread_id"])
+    assert decision["decision_tracking"]
+    assert [s["text"] for s in decision["messages"][-1]["sources"]] == [FIRST, SECOND]
+
+
+def test_changed_evidence_is_not_a_provider_outage(web, monkeypatch):
+    def change(*args):
+        raise qa.AskEvidenceChanged("stale")
+
+    monkeypatch.setattr(qa, "validate_evidence_fingerprints", change)
+    for path in ("/ask", "/ask/stream"):
+        reply = web.post(path, data={"q": QUESTION})
+        assert "Decision source could not be verified" in reply.text
+        assert "provider" not in reply.text
+    with session_scope() as db:
+        assert not db.scalar(select(AskThread))
+
+
+def test_question_prefill_limit_and_whitespace(web):
+    assert web.get("/ask", params={"q": "x" * 4001}).status_code == 422
+    assert web.get("/ask", params={"q": " " + "x" * 4000 + " "}).status_code == 200
+    assert web.post("/ask", data={"q": " " * 4100 + QUESTION}).status_code == 200
+
+
+def test_answer_budget_prioritizes_newest_change_in_real_retrieval(web):
+    with session_scope() as db:
+        recording = db.get(PlaudFile, "early")
+        source = recording.local_transcript
+        chunk = db.scalar(select(Chunk).where(Chunk.file_id == "early"))
+        parts = [
+            {
+                "start": i / 2,
+                "end": (i + 1) / 2,
+                "text": f"Aurora 提議方案 {i}。",
+                "speaker": "SPEAKER_00",
+            }
+            for i in range(24)
+        ]
+        source.segments = parts
+        source.text = chunk.text = " ".join(p["text"] for p in parts)
+        chunk.start, chunk.end = 0, parts[-1]["end"]
+    answer = ask_in_thread("追蹤決策 Aurora")["messages"][-1]
+    assert "Partial" in answer["content"]
+    assert len(answer["sources"]) == 20
+    assert answer["sources"][0]["text"] == "Aurora 提議方案 5。"
+    assert answer["sources"][-1]["text"] == SECOND

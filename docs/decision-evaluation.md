@@ -1,7 +1,7 @@
 # Offline evaluation of cross-recording decisions
 
-The [synthetic corpus](../tests/fixtures/decisions/meetings.json) contains 22
-questions, 32 expected citations and seven questions that should get no decision
+The [synthetic corpus](../tests/fixtures/decisions/meetings.json) contains 38
+questions, 54 expected citations and twelve questions that should get no decision
 cards. Each question has at least two recordings. All names, speakers and
 utterances were invented for this test. The [runner](../scripts/eval_decisions.py)
 creates a fresh in-memory SQLite database for each question and discards it

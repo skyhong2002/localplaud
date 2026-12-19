@@ -87,6 +87,10 @@ def _before_provider_dispatch() -> None:
         state["before_dispatch"]()
 
 
+class AskEvidenceChanged(RuntimeError):
+    """An earlier retrieval result no longer matches the selected source."""
+
+
 class AskCancelled(RuntimeError):
     """Raised when an interactive Ask is stopped by the user mid-generation."""
 
@@ -427,7 +431,7 @@ def validate_evidence_fingerprints(session, fingerprints: list[dict]) -> None:
             )
         )
         if not current:
-            raise RuntimeError("Ask evidence changed before completion; retry the request")
+            raise AskEvidenceChanged("Ask evidence changed before completion; retry the request")
 
     summary_ids = sorted(
         {item["summary_id"] for item in note_fingerprints if item.get("summary_id") is not None}
@@ -503,7 +507,7 @@ def validate_evidence_fingerprints(session, fingerprints: list[dict]) -> None:
             )
         )
         if not current:
-            raise RuntimeError("Ask evidence changed before completion; retry the request")
+            raise AskEvidenceChanged("Ask evidence changed before completion; retry the request")
 
 
 def _dispatch_with_current_evidence(
@@ -1331,15 +1335,19 @@ def _decision_answer(
     events = track_decisions(query, expanded, history)
     selected: list[dict] = []
     remaining = _DECISION_QUOTE_CHARS
-    for event in events:
+    # Protect the latest changes first. Publish whole excerpts in chronological order.
+    for event in reversed(events):
         quote = event["decision"]["quote"]
         size = len(quote) + len(event["decision"].get("context_quote") or "")
-        if len(selected) >= _DECISION_EVENTS or size > remaining:
+        if len(selected) >= _DECISION_EVENTS:
             break
+        if size > remaining:
+            continue
         if not quote or quote not in event["text"] or not event.get("_evidence_fingerprint"):
-            raise RuntimeError("Decision source could not be verified")
+            raise ValueError("Decision source could not be verified. Ask again to refresh.")
         remaining -= size
         selected.append({**event, "text": quote})
+    selected.reverse()
     text = "Decision timeline · Verify each excerpt in its recording."
     if len(selected) < len(events) or (selected and len(hits) >= _DECISION_CANDIDATES):
         text = "Partial decision timeline · Narrow the question or filters to see more."

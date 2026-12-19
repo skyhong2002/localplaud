@@ -172,6 +172,8 @@ spoken dates separate from explicit deadlines, and leaves unknown owners
 unassigned. Repeated speaker numbers do not establish identity. Contradictory
 statements stay visible for review. The rules can flag competing dates in
 otherwise matching decisions, without choosing which one is authoritative.
+When the only anchor is a generic action such as a launch, each unlinked
+excerpt carries a warning that it may concern a different project.
 
 Only current local transcript chunks with verifiable revision lineage and
 segment timestamps qualify. Notes, cloud imports and legacy chunks without
@@ -185,7 +187,7 @@ Both library POST routes (`/ask` and `/ask/stream`) accept the optional boolean
 `decision_tracking`. Omit it for intent detection and continuation. Limit
 library questions to 4,000 characters. Decision mode ranks up to 36 indexed
 seeds, checks immediate neighbors and returns up to 20 whole events or
-8,000 quoted characters including context. A full candidate window or an
+8,000 quoted characters including context. The newest complete events take priority. A full candidate window or an
 output cut marks a nonempty timeline partial. This is a bounded search, so
 an empty result cannot establish that no decision was ever made. No answer
 model is called. See the [offline evaluation](decision-evaluation.md).

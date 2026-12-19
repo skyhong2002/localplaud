@@ -94,7 +94,9 @@ def _topic(query: str) -> tuple[str, ...]:
 def retrieval_query(query: str, history: list[dict] | None = None) -> str:
     """Resolve short follow-ups from prior user questions, never assistant claims."""
     terms = _topic(query)
-    if not terms or terms in _ACTIONS:
+    # An action with its own date is a new anchor even inside an older
+    # conversation. Only a genuinely elliptical follow-up borrows a subject.
+    if not terms and not _DATE.search(query):
         for turn in reversed((history or [])[-8:]):
             if turn.get("role") == "user":
                 prior = str(turn.get("content") or "")[:2000]
@@ -447,7 +449,7 @@ _RULES = [
 ]
 _RULES = [(label, re.compile(pattern, re.IGNORECASE)) for label, pattern in _RULES]
 _QUESTION = re.compile(
-    r"[？?]|假設|如果|假如|要不要|能不能|是不是|有沒有|誰來|誰負責|誰接手|是誰|是否|何時|何人|什麼時候|"
+    r"[？?]|假設|如果|假如|要是|假使|倘若|倘使|萬一|若是|一旦|要不要|能不能|是不是|有沒有|誰來|誰負責|誰接手|是誰|是否|何時|何人|什麼時候|"
     r"(?:嗎|呢)[。！!]?\s*$|\b(?:if|might|hypothetically|what about|should we|could we)\b",
     re.IGNORECASE,
 )
@@ -455,6 +457,7 @@ _CONTINUATION = re.compile(
     r"^(?:(?:所以|那麼|後來|這件事|我們|這個|就|已經|已|改成)\s*[，,]?\s*)?"
     r"(?:我(?:來|會|接|負責|承諾)|決定|提議|建議|改到|改期|延後|延期|取消|撤回|更正|待確認|尚未|不是|並非|沒有|"
     r"由\s*[A-Za-z\u3400-\u9fff]{1,24}\s*(?:負責|接手)|"
+    r"[A-Z][A-Za-z'-]{1,31} (?:took over|will (?:handle|own) it)[.!]?$|"
     r"(?i:i (?:will|commit)|i['’]ll |it (?:was|is)|rescheduled |cancelled |confirmed ))"
 )
 _NAME = r"([A-Za-z][A-Za-z'-]{1,31}|[\u3400-\u9fff]{2,4})"
@@ -520,16 +523,70 @@ def _dates(statement: str, status: str, owner: str | None) -> tuple[str | None, 
     return mentioned, deadline
 
 
+_RUMOR = re.compile(
+    r"傳說|傳言|據說|傳聞|聽說|謠言|誤會|以為|"
+    r"\b(?:rumou?rs?|rumou?red|supposedly|allegedly|misunderstanding)\b",
+    re.I,
+)
+_DENIED_ASSIGNMENT = re.compile(
+    r"(?:不再|不是|並非|沒有|不會|不應|不由|不必|不該|無須|未曾|不想|不要|未由|未交給|未改由)"
+    r"\s*(?:交給|由|請|讓)?\s*[^，。；,;]{0,30}?(?:負責|接手|接下|承諾)|"
+    r"\b(?:not|never|no longer|won['’]t|isn['’]t) (?:be |the )?(?:responsible|own|owner|take over|handle)\b",
+    re.I,
+)
+_UNCHANGED = re.compile(
+    r"(?:沒有|沒)(?:改(?!到|為|至|成)|延期|延後|變更)|不變|維持(?:原|不變)|"
+    rf"維持\s*(?:{_DATE.pattern})|\b(?:unchanged|remains scheduled|no change)\b",
+    re.I,
+)
+_CURRENT_CLAUSE = re.compile(
+    r"[，,]\s*(?:但(?:是)?|而)?(?:現在|這次|本次|目前|改由|改交給|其實是|而是|是\s*[^，。]{1,24}(?:接手|負責))"
+    r"|[，,]\s*(?:but )?(?:now|instead|this time)\b",
+    re.I,
+)
+
+
 def _event(statement: str) -> dict | None:
-    status = next((label for label, pattern in _RULES if pattern.search(statement)), None)
+    # Keep the whole quotation for inspection. Infer today's status only
+    # from the explicit replacement clause, never the old or denied owner.
+    clause = statement
+    for boundary in _CURRENT_CLAUSE.finditer(statement):
+        clause = statement[boundary.start() + 1 :].strip()
+    if "改由" in clause and re.search(r"接手|負責|接下", clause.partition("改由")[2]):
+        preceding, _, replacement = clause.rpartition("改由")
+        if not re.search(r"建議|提議|暫定|考慮|尚未|不會|不是|不要|不再|沒有", preceding[-5:]):
+            clause = "由" + replacement
+    if clause.startswith(("是", "其實是", "而是")):
+        clause = re.sub(r"^(?:其實是|而是|是)\s*", "", clause)
+    if re.search(r"(?:不會|不要|不再|沒有|未|並非|不是)改由", statement):
+        return None
+    if clause != statement and re.search(r"(?:建議|提議|考慮|暫定)[^，,]{0,16}[，,]\s*改由", statement):
+        clause = statement
+    if _RUMOR.search(statement):
+        if not re.search(r"其實沒有|並沒有|其實並未", statement):
+            return None
+        status = "contradicted"
+    elif re.search(r"(?:尚未|還沒|沒有|無人|沒人)(?:指派|確認|決定|負責|接手|人負責)", clause):
+        status = "unresolved"
+    elif _DENIED_ASSIGNMENT.search(clause):
+        status = "contradicted"
+    elif _UNCHANGED.search(clause) and not re.search(
+        r"建議|提議|暫定|考慮|尚未|不確定|不是維持", clause
+    ):
+        status = "decided"
+    else:
+        status = next((label for label, pattern in _RULES if pattern.search(clause)), None)
     if not status or (
         _QUESTION.search(statement) and (status != "unresolved" or re.search(r"[?？]", statement))
     ):
         return None
-    # An explicit handoff can share one sentence with a schedule change.
-    # A proposed or denied handoff is never an accepted assignment.
-    owner = _owner(statement) if status in {"committed", "rescheduled", "decided"} else None
-    mentioned, deadline = _dates(statement, status, owner)
+    if re.search(
+        r"原本|原先|先前|過去|曾經|以前|\b(?:previously|formerly|used to)\b", clause, re.I
+    ):
+        if status == "committed":
+            return None
+    owner = _owner(clause) if status in {"committed", "rescheduled", "decided"} else None
+    mentioned, deadline = _dates(clause, status, owner)
     return {
         "status": status,
         "relation": "refutes"
@@ -623,7 +680,7 @@ def _mark_conflicts(results: list[dict]) -> None:
     previous = {}
     for hit in results:
         event = hit["decision"]
-        if event["status"] != "decided" or event.get("context_quote"):
+        if event["status"] != "decided" or event.get("context_quote") or event.get("unlinked"):
             continue
         dates = list(_DATE.finditer(event["quote"]))
         if len(dates) != 1:
@@ -696,6 +753,8 @@ def track_decisions(query: str, hits: list[dict], history: list[dict] | None = N
             )
         if decision["owner"] and _norm(decision["owner"]) in terms:
             decision["owner"] = None
+        if terms in _ACTIONS:
+            decision["unlinked"] = True
         results.append({**hit, "decision": decision})
     _mark_conflicts(results)
     return results

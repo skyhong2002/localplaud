@@ -343,3 +343,35 @@ def test_simultaneous_segment_order_and_context_identity_follow_transcript():
     assert result["segment_index"] == 1
     assert result["decision"]["context_segment_index"] == 0
     assert result["decision"]["context_start"] == result["start"] == 2
+
+
+def test_unnamed_projects_are_not_asserted_to_be_the_same():
+    hits = [_hit("我們決定五月上線。"), _hit("我們上線延期到七月。", "two")]
+    events = track_decisions("上次決定五月上線，後來有改嗎？", hits)
+    assert len(events) == 2
+    assert all(row["decision"]["unlinked"] for row in events)
+    assert not any(row["decision"].get("possible_conflict") for row in events)
+
+
+def test_named_takeover_links_only_to_adjacent_context():
+    hit = _hit("Apollo launch was postponed to June. Kevin took over.")
+    first, second = track_decisions("Apollo", [hit])
+    assert first["decision"]["status"] == "rescheduled"
+    assert second["decision"]["owner"] == "Kevin"
+    assert second["decision"]["context_quote"] == first["decision"]["quote"]
+    assert not track_decisions("Apollo", [_hit("討論 Apollo。"), _hit("Kevin took over.", "two")])
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("Apollo 提議改由 Amy 接手。", "proposed"),
+        ("Apollo 團隊建議，改由 Amy 接手。", "proposed"),
+        ("Apollo 並未由 Amy 接手。", "contradicted"),
+        ("Apollo 上線沒有延期。", "decided"),
+    ],
+)
+def test_qualified_assignments_and_nonchanges(text, expected):
+    [hit] = track_decisions("Apollo", [_hit(text)])
+    assert hit["decision"]["status"] == expected
+    assert hit["decision"]["owner"] is None

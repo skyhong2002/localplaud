@@ -166,8 +166,12 @@ def library_ask_page(
 ):
     from ..ask_skills import list_ask_skills
     from ..ask_threads import get_thread, list_threads
+    from ..worker.qa import LIBRARY_QUESTION_CHARS
     from . import app as main
 
+    q = q.strip()
+    if len(q) > LIBRARY_QUESTION_CHARS:
+        return HTMLResponse("Question too long. Use at most 4,000 characters.", status_code=422)
     thread_id = thread or ask_thread
     selected = None
     if thread_id:

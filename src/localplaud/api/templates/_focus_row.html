@@ -11,7 +11,7 @@
      {% if decision_segment_index is integer %}data-decision-segment="{{ decision_segment_index }}"{% endif %}
      data-decision-path="/ask/decisions/{{ decision_thread | urlencode }}/{{ decision_message }}/{{ decision_source }}{% if request.query_params.get('decision_context') == '1' %}/context{% endif %}"
      href="/ask?thread={{ decision_thread | urlencode }}#decision-{{ decision_message }}-{{ decision_source }}">{{ icon('chevron-left') }}{{ t('Back to Ask') }}</a>
-  {% if not f.has_audio %}<span class="ws-focus-text" data-focus-for="any">{{ t('Audio unavailable') }}</span>{% endif %}
+  {% if not f.has_audio %}<span class="ws-focus-text" data-focus-for="any">{{ t('Audio unavailable locally. This link opens the transcript without downloading audio.') }}</span>{% endif %}
   {% endif %}
   <div class="ws-focus-item ws-focus-notice" data-focus-for="any" hidden>
     <span class="ws-focus-notice-icon" aria-hidden="true">{{ icon('circle-check') }}</span>
