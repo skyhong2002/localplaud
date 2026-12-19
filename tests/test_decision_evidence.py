@@ -665,3 +665,50 @@ def test_possible_change_without_a_date_cannot_borrow_the_prior_date_or_cross_se
     assert later["decision"]["mentioned_date"] is None
     assert len(track_decisions("Apollo", [_hit(before + "。" + change)])) == 1
     assert len(track_decisions("Apollo", [_hit(before), _hit(change, "other")])) == 1
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("Apollo 這邊沒問題，Hera 專案延到七月，由 Bob 接手。", "rescheduled"),
+        ("Apollo 的部分照舊，Hera 決定取消。", "cancelled"),
+        ("Apollo looks fine, Hera was postponed to July.", "rescheduled"),
+        ("Apollo 已報告，Hera 決議七月上線。", "decided"),
+        ("Apollo, Hera 專案延到七月。", "rescheduled"),
+        ("Apollo status OK, Hera was cancelled.", "cancelled"),
+    ],
+)
+def test_an_update_is_not_a_list_of_projects_sharing_the_next_decision(text, expected):
+    assert not track_decisions("Apollo 上次決定五月上線，後來有改嗎？誰接下這件事？", [_hit(text)])
+    [row] = track_decisions("Hera", [_hit(text)])
+    assert row["decision"]["status"] == expected
+    assert "Apollo" not in row["decision"]["quote"]
+
+
+@pytest.mark.parametrize("text", ["Apollo、Hera 決定五月上線，後來 Hera 延到七月。",
+                                  "Apollo 和 Hera 決定五月上線，後來 Hera 改到七月。",
+                                  "Apollo and Hera both decided May, Hera was postponed to July."])
+def test_schedule_change_for_one_member_of_a_list_does_not_move_the_others(text):
+    [first] = track_decisions("Apollo", [_hit(text)])
+    assert first["decision"]["mentioned_date"] in {"五月", "May"}
+    assert first["decision"]["status"] == "decided"
+    before, after = track_decisions("Hera", [_hit(text)])
+    assert after["decision"]["mentioned_date"] in {"七月", "July"}
+    assert before["decision"]["status"] == "decided"
+
+
+@pytest.mark.parametrize(
+    "report, expected",
+    [
+        ("PM 決定取消。", "cancelled"), ("PM 說要取消。", "cancelled"),
+        ("PM 決定撤回。", "withdrawn"), ("PM 決定延到七月。", "rescheduled"),
+    ],
+)
+def test_possible_follow_up_is_cited_without_inventing_a_prior_decision(report, expected):
+    for start in ("Apollo 決定五月上線", "Apollo 五月上線"):
+        rows = track_decisions("Apollo", [_hit(start + "，後來 " + report)])
+        assert len(rows) == (2 if "決定" in start else 1)
+        event = rows[-1]["decision"]
+        assert event["unlinked"] and event["status"] == expected
+        assert report in event["quote"] and start in event["context_quote"]
+        assert event["mentioned_date"] != "五月"

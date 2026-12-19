@@ -236,12 +236,23 @@ def _clause_subject(clause: str) -> tuple[str, str] | None:
     return None
 
 
+_LIST_NAME = r"(?:[A-Za-z][A-Za-z0-9_-]*|[\u3400-\u9fff]{2,16}專案)"
+_LIST_JOIN = r"(?:[、,，和及與]|(?i:\band\b))"
+_LIST_PREFIX = re.compile(rf"{_LIST_NAME}(?:\s*{_LIST_JOIN}\s*{_LIST_NAME})*\s*[、,，]?")
+_NAMED_GROUP = re.compile(rf"{_LIST_NAME}\s*{_LIST_JOIN}\s*{_LIST_NAME}")
+
+
 def _independent(prior: str, name: str, action: str) -> bool:
-    # A list of names before one shared action is one statement.
-    if not _status(prior) and not _DATE.search(prior):
+    # Require a list of names plus an explicit collective cue. A preceding
+    # status update with no dates is not evidence of a shared decision.
+    if (
+        _LIST_PREFIX.fullmatch(prior.strip())
+        and ("、" in prior or re.search(r"都|共同|一起|\b(?:all|both)\b", action, re.I))
+    ):
         return False
     if _matches((_norm(name),), prior):
-        return False
+        # After a joint decision one member may change its own schedule.
+        return bool(_NAMED_GROUP.match(prior.strip()) and _status(prior))
     if name.endswith(("專案", "計畫", "項目", "方案")) or _ASSIGNMENT.match(action.strip()):
         return True
     prior_status = _status(prior)
@@ -840,25 +851,38 @@ def _possible_change(context, hit: dict, statement: str, decision: dict) -> bool
     """A named reporter may instead be a project. Never infer which.
 
     Only surface an explicit change in the same sentence and segment
-    as a decision. Preserve the original as its own event and require both
+    as a dated milestone. Keep any original decision separate and require both
     playable quotes. A separately named project stays out of the timeline.
     """
-    if not context or decision["status"] != "rescheduled":
+    if not context or decision["status"] not in {"rescheduled", "cancelled", "withdrawn"}:
         return False
     source, prior = context
+    named = _clause_subject(statement)
+    if not named or _matches((_norm(named[0]),), prior):
+        return False
+    prior_status = _status(prior)
     if (
         source["file_id"] != hit["file_id"]
         or source.get("segment_index") != hit.get("segment_index")
         or not (source is hit or source.get("segment_index") is not None)
         or re.search(r"[.。！？!?；;]$", prior)
         or re.search(r"專案|計畫|項目|方案|至於|另外|\bproject\b", statement, re.I)
-        or _status(prior) != "decided"
+        or not (
+            prior_status == "decided"
+            or (
+                prior_status is None
+                and re.search(r"後來|接著|然後|\b(?:later|then|subsequently)\b", statement, re.I)
+                and any(_matches(words, prior) for words in _ACTIONS)
+            )
+        )
         or not _DATE.search(prior)
     ):
         return False
     # A separate milestone ("Hera 延到七月") stays independent unless
     # the wording signals a report, handoff or follow-up.
-    return _clause_subject(statement) is not None and bool(re.search(
+    if decision["status"] in {"cancelled", "withdrawn"}:
+        return bool(re.search(r"決定|宣布|說|\b(?:said|decided|announced|PM)\b", statement, re.I))
+    return bool(re.search(
         r"後來|接著|然後|決定|宣布|提議|說|接手|負責|改到|改期|\bPM\b|"
         r"\b(?:said|announced|decided|postponed|rescheduled|moved|delayed)\b",
         statement, re.I,
