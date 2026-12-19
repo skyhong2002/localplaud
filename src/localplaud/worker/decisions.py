@@ -186,6 +186,27 @@ def _segments(chunk, segments: list[dict]) -> list[dict]:
 _SENTENCE = re.compile(r"(?<=[。！？!?；;\n])|(?<=\.)\s+")
 
 
+# Split before a different, explicitly named project with its own action.
+# Keep the comma on the left so aligned word offsets still add up exactly.
+_PROJECT_CHANGE = re.compile(
+    r"(?<=[，,])\s*(?:現在|目前|這次|另外|至於|而|但)?\s*"
+    r"(?P<name>[A-Za-z][A-Za-z0-9_-]*|[\u3400-\u9fff]{2,16}(?:專案|計畫|方案|項目))"
+    r"(?=\s*(?:由|改由|決定|決議|拍板|定案|提議|延期|延後|延到|延至|改到|改期|取消|撤回|上線))"
+)
+
+
+def _sentences(text: str):
+    for sentence in _SENTENCE.split(text):
+        start = 0
+        if not (_QUESTION.search(sentence) or _RUMOR.search(sentence)):
+            for match in _PROJECT_CHANGE.finditer(sentence):
+                prior = sentence[start:match.start()]
+                if _norm(match["name"]) not in _norm(prior) and _status(prior):
+                    yield prior
+                    start = match.start()
+        yield sentence[start:]
+
+
 def _timed_statements(part: dict) -> list[dict]:
     """Prefer word time only where the *entire* edited text still aligns.
 
@@ -218,7 +239,7 @@ def _timed_statements(part: dict) -> list[dict]:
         return [part]
     offset = 0
     result = []
-    for sentence in _SENTENCE.split(part["text"]):
+    for sentence in _sentences(part["text"]):
         if not sentence.strip():
             continue
         if offset not in starts:
@@ -604,6 +625,11 @@ def _event(statement: str) -> dict | None:
         if not new_status:
             continue
         if new_status == "committed":
+            # An intervening denial of the old assignee only qualifies
+            # ownership. It does not cancel a separately stated schedule.
+            parts = re.split(r"[，,]", prior)
+            if len(parts) > 1 and _DENIED_ASSIGNMENT.fullmatch(parts[-1].strip()):
+                prior = "，".join(parts[:-1])
             previous = _status(prior)
             if previous in {"proposed", "unresolved"} and not _FORMER.search(prior):
                 status = previous
@@ -652,7 +678,7 @@ def _chronology(hit: dict) -> tuple:
 def _statements(hits: list[dict]):
     seen = set()
     for hit in sorted(hits, key=_chronology):
-        for part in _SENTENCE.split(hit["text"]):
+        for part in _sentences(hit["text"]):
             statement = part.strip()
             if not statement:
                 continue

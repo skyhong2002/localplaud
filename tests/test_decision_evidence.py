@@ -417,3 +417,53 @@ def test_project_in_trailing_comment_does_not_inherit_another_cancellation():
     hits = [_hit("Apollo 決定五月上線，目前四月進度正常。")]
     assert track_decisions("Apollo", hits)[0]["decision"]["mentioned_date"] == "五月"
     assert not track_decisions("四月上線後來有改嗎？", hits)
+
+
+@pytest.mark.parametrize(
+    "text, project, expected, month, owner",
+    [
+        ("Apollo 取消了，現在 Hera 由 Bob 接手。", "Hera", "committed", None, "Bob"),
+        ("Apollo 取消了，現在 Hera 由 Bob 接手。", "Apollo", "cancelled", None, None),
+        ("Apollo 決定五月上線，目前 Hera 延到七月。", "Apollo", "decided", "五月", None),
+        ("Apollo 決定五月上線，目前 Hera 延到七月。", "Hera", "rescheduled", "七月", None),
+        ("Apollo 延到七月，不是 Bob 負責，改由 Carol 接手。", "Apollo", "rescheduled", "七月", "Carol"),
+        ("青山專案決定五月上線，目前紅河專案延期到七月。", "青山", "decided", "五月", None),
+        ("青山專案決定五月上線，目前紅河專案延期到七月。", "紅河", "rescheduled", "七月", None),
+    ],
+)
+def test_two_projects_and_denied_assignment_stay_with_their_own_action(
+    text, project, expected, month, owner
+):
+    [event] = track_decisions(project, [_hit(text)])
+    item = event["decision"]
+    assert project in item["quote"] and item["quote"] in text
+    assert (item["status"], item["mentioned_date"], item["owner"]) == (expected, month, owner)
+
+
+@pytest.mark.parametrize("suffix", ["改到幾月", "改成什麼", "改為何時"])
+def test_explicit_reschedule_is_tracked_without_matching_unrelated_verbs(suffix):
+    from localplaud.ask_threads import _DECISION_INTENT
+
+    assert _DECISION_INTENT.search(f"決定五月上線，後來{suffix}？")
+    assert not _DECISION_INTENT.search("決定五月上線，後來改善流程的好處有哪些？")
+
+
+def test_project_switch_uses_verified_word_time_and_keeps_question_guard():
+    from localplaud.worker.decisions import _timed_statements, citation_matches
+
+    first = "Apollo 取消了，"
+    second = "現在 Hera 由 Bob 接手。"
+    part = {
+        "text": first + second, "start": 1.0, "end": 10.0, "segment_index": 0,
+        "words": [
+            {"text": first, "start": 1.0, "end": 4.0},
+            {"text": second, "start": 5.5, "end": 10.0},
+        ],
+    }
+    before, after = _timed_statements(part)
+    assert before["text"] == first and after["text"] == second
+    assert after["start"] == 5.5
+    after["decision"] = {"quote": second}
+    assert citation_matches([part], after)
+    assert not track_decisions("Hera", [_hit("如果 Apollo 取消了，現在 Hera 由 Bob 接手嗎？")])
+    assert not track_decisions("Hera", [_hit("聽說 Apollo 取消了，現在 Hera 由 Bob 接手。")])

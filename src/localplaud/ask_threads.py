@@ -38,7 +38,7 @@ _ASK_REQUEST_LEASE = timedelta(hours=24)
 _DECISION_INTENT = re.compile(
     r"決策追蹤|追蹤決策|決策時間[軸線]|\bdecision (?:timeline|tracker|tracking)\b"
     r"|(?:決定|定案|拍板)[^。？！?]{0,48}(?:後來|之後)(?:有沒有|有|是否|又|還有)?"
-    r"(?:改(?:期|過)?|變更|延期|延後|取消|撤回|誰接手)(?:了|嗎|呢|了嗎)?(?=[，。？！?!, ]|$)"
+    r"(?:改(?:期|過|(?:到|成|為)(?:幾月|何時|什麼|哪天))?|變更|延期|延後|取消|撤回|誰接手)(?:了|嗎|呢|了嗎)?(?=[，。？！?!, ]|$)"
     r"|\b(?:track|trace) (?:the |our )?decisions?\b", re.I
 )
 _STALE_TIMELINE = "Some decision sources changed or are no longer available. Ask again to refresh."
