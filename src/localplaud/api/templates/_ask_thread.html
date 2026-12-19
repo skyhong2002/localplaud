@@ -1,3 +1,4 @@
+{% import "_ask_decisions.html" as decisions with context %}
 <div class="ask-thread" data-thread-id="{{ thread.thread_id or '' }}" style="display:flex;flex-direction:column;gap:10px;margin:8px 0 14px">
   {% if not file_id and thread.retrieval_scope %}
   <div class="sub" style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;font-size:11px">
@@ -20,10 +21,12 @@
     <div class="panel" style="border-color:var(--border2);padding:13px 14px"{% if message.unavailable %} role="alert" data-ask-unavailable{% endif %}>
       {% if message.unavailable %}
       <div class="md"><p><strong>{{ t(message.title or 'Ask is unavailable right now') }}</strong></p><p>{{ t(message.content) }}</p><p><a href="/settings#{{ message.settings_anchor or 'connections' }}">{{ t(message.settings_label or 'Open provider settings') }}</a></p></div>
+      {% elif message.decision_tracking %}
+      {{ decisions.timeline(message) }}
       {% else %}
       <div class="md">{{ message.content | markdown }}</div>
       {% endif %}
-      {% if message.sources %}
+      {% if message.sources and not message.decision_tracking %}
       <div style="margin-top:12px;border-top:1px solid var(--border);padding-top:9px">
         <div class="sub" style="font-size:11px;font-weight:700;margin-bottom:5px">{{ t('Sources') }}</div>
         {% for source in message.sources[:6] %}
@@ -51,7 +54,7 @@
         {% if message.estimated_cost_usd %} · {{ t('estimated') }} ${{ '%.4f' | format(message.estimated_cost_usd) }}{% endif %}
       </div></details>
       {% endif %}
-      {% if message.id %}<div style="display:flex;align-items:center;gap:8px;margin-top:9px">
+      {% if message.id and (not message.decision_tracking or (message.sources and not message.sources | selectattr('unavailable') | list)) %}<div style="display:flex;align-items:center;gap:8px;margin-top:9px">
         <button class="btn sec" type="button" style="padding:6px 9px;font-size:12px" onclick="saveAskNote({{ message.id }},this)">{{ t('Save as note') }}</button>
         <span class="sub" data-save-status role="status" aria-live="polite" style="font-size:11px"></span>
       </div>{% endif %}
@@ -62,6 +65,13 @@
   {% if thread.thread_id %}
   <form class="ask" data-ask-request data-ask-status="{{ 'file-ask-status' if file_id else 'library-ask-status' }}" hx-post="{% if file_id %}/file/{{ file_id }}/ask{% else %}/ask{% endif %}" hx-target="#{{ target }}" hx-sync="#{{ target }}:drop" hx-swap="innerHTML" style="margin:2px 0 0">
     <input type="hidden" name="thread_id" value="{{ thread.thread_id }}">
+    {% if not file_id %}
+    <select class="sf-decision-mode" name="decision_tracking" aria-label="{{ t('Decision tracking') }}">
+      <option value=""{% if not thread.decision_tracking %} selected{% endif %}>{{ t('Auto') }}</option>
+      <option value="true"{% if thread.decision_tracking %} selected{% endif %}>{{ t('Decision tracking') }}</option>
+      <option value="false">{{ t('General Ask') }}</option>
+    </select>
+    {% endif %}
     <input data-ask-question name="q" aria-label="{{ t('Ask a follow-up…') }}" placeholder="{{ t('Ask a follow-up…') }}" autocomplete="off" required>
     <button class="btn" type="submit">{{ t('Follow up') }}</button>
   </form>

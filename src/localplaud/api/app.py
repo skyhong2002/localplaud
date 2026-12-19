@@ -3731,7 +3731,30 @@ def file_detail(
     preserve_filelist: bool = False,
     t: str | None = None,
     segment_error: str | None = None,
+    decision_thread: str | None = None,
+    decision_message: int | None = None,
+    decision_source: int | None = None,
+    decision_context: bool = False,
 ):
+    if decision_thread is not None:
+        from ..ask_threads import decision_citation
+
+        if decision_message is None or decision_source is None:
+            raise HTTPException(404, "Citation not found")
+        try:
+            cited = decision_citation(
+                decision_thread, decision_message, decision_source, context=decision_context
+            )
+        except LookupError as exc:
+            raise HTTPException(404, "Citation not found") from exc
+        if not cited:
+            return _stale_decision_redirect(decision_thread, decision_message, decision_source)
+        if (
+            cited["file_id"] != file_id or t != str(cited["start"]) or source != "local"
+            or view == "raw" or revision is not None or tab != "transcript"
+            or note_id is not None or ask_thread is not None
+        ):
+            raise HTTPException(404, "Citation not found")
     settings = get_settings()
     return_to = _validated_library_return_url(return_to)
     return_to_param = quote(return_to, safe="")
@@ -3754,7 +3777,7 @@ def file_detail(
         if tab in {"transcript", "notes", "mindmap", "ask"}
         else "notes"
     )
-    if not workspace and _wants_progressive_shell(request):
+    if not workspace and decision_thread is None and _wants_progressive_shell(request):
         keep_filelist = request.headers.get("x-localplaud-preserve-filelist", "").lower() == "true"
         with session_scope() as session:
             row = session.get(PlaudFile, file_id)
@@ -3952,7 +3975,8 @@ def file_detail(
             "start_time_ms": r.start_time_ms,
             "has_audio": bool(r.audio_path and Path(r.audio_path).exists()),
             "audio_on_demand": bool(
-                not (r.audio_path and Path(r.audio_path).exists())
+                decision_thread is None
+                and not (r.audio_path and Path(r.audio_path).exists())
                 and (r.origin or "plaud") == "plaud"
                 and r.status == FileStatus.done
                 and r.local_transcript is not None
@@ -4322,6 +4346,7 @@ def file_detail(
         "return_to": return_to,
         "return_to_param": return_to_param,
         "playback_second": playback_second,
+        "decision_segment_index": cited.get("segment_index") if decision_thread is not None else None,
         "segment_edit_error": segment_edit_error,
     }
     if active_tab == "ask" and not ctx["ask_enabled"]:
@@ -4835,6 +4860,39 @@ def _library_ask_response(request: Request, thread: dict, ui: str | None):
     )
 
 
+def _stale_decision_redirect(thread_id: str, message_id: int, index: int):
+    query = urlencode({"thread": thread_id, "citation_unavailable": 1})
+    return RedirectResponse(f"/ask?{query}#decision-{message_id}-{index}", status_code=303)
+
+
+@app.get("/ask/decisions/{thread_id}/{message_id}/{index}")
+def open_decision_citation(thread_id: str, message_id: int, index: int):
+    return _decision_redirect(thread_id, message_id, index, context=False)
+
+
+@app.get("/ask/decisions/{thread_id}/{message_id}/{index}/context")
+def open_decision_context(thread_id: str, message_id: int, index: int):
+    return _decision_redirect(thread_id, message_id, index, context=True)
+
+
+def _decision_redirect(thread_id: str, message_id: int, index: int, *, context: bool):
+    """Resolve a saved reference on click, including links in already open tabs."""
+    from ..ask_threads import decision_citation
+
+    try:
+        source = decision_citation(thread_id, message_id, index, context=context)
+    except LookupError as exc:
+        raise HTTPException(404, "Citation not found") from exc
+    if not source:
+        return _stale_decision_redirect(thread_id, message_id, index)
+    query = urlencode({
+        "tab": "transcript", "source": "local", "t": source["start"],
+        "decision_thread": thread_id, "decision_message": message_id, "decision_source": index,
+        **({"decision_context": 1} if context else {}),
+    })
+    return RedirectResponse(f"/file/{quote(source['file_id'], safe='')}?{query}", status_code=303)
+
+
 @app.post("/ask", response_class=HTMLResponse)
 def ask(
     request: Request,
@@ -4848,6 +4906,7 @@ def ask(
     ask_date_to: str | None = Form(None),
     ask_file_ids: Annotated[list[str] | None, Form()] = None,
     ui: str | None = Form(None),
+    decision_tracking: bool | None = Form(None),
 ):
     from ..ask_threads import ask_in_thread, get_thread
 
@@ -4867,6 +4926,7 @@ def ask(
             q,
             thread_id=thread_id,
             retrieval_scope=retrieval_scope,
+            decision_tracking=decision_tracking,
         )
     except LookupError as exc:
         return HTMLResponse(str(exc), status_code=404)
