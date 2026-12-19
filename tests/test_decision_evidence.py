@@ -525,3 +525,65 @@ def test_ambiguous_report_is_flagged_and_parallel_dates_are_kept_separate():
             [event] = track_decisions(project, hits)
             assert event["decision"]["mentioned_date"] == month
             assert project in event["decision"]["quote"]
+
+
+@pytest.mark.parametrize(
+    "clause",
+    [f"{word} Hera 決定六月上線" for word in (
+        "後來", "然後", "接著", "同時", "不過", "另一方面", "那", "還有", "以及", "所以", "除此之外"
+    )] + ["Hera 則決定六月上線", "Hera 團隊決定六月上線", "Hera decided June"],
+)
+def test_clause_connectors_never_move_a_parallel_date_between_named_projects(clause):
+    for text in (f"Apollo 決定五月上線，{clause}。", f"{clause}, Apollo 決定五月上線。"):
+        for project, date in (("Apollo", "五月"), ("Hera", "June" if "June" in clause else "六月")):
+            [row] = track_decisions(project, [_hit(text)])
+            assert row["decision"]["mentioned_date"] == date
+            assert row["decision"]["status"] == "decided"
+            assert project in row["decision"]["quote"]
+            assert not ("Hera" in row["decision"]["quote"] and "Apollo" in row["decision"]["quote"])
+
+
+@pytest.mark.parametrize("verb", ["預計", "要", "可能", "明年"])
+def test_dates_from_another_subject_do_not_supply_a_missing_decision(verb):
+    hits = [_hit(f"Apollo 決定五月上線，Hera {verb}六月上線。")]
+    [row] = track_decisions("Apollo", hits)
+    assert row["decision"]["mentioned_date"] == "五月"
+    assert not track_decisions("Hera", hits)
+
+
+@pytest.mark.parametrize("link", [", ", ", while ", ", meanwhile ", "，後來 ", "，同一時間 "])
+def test_english_cancelled_and_decided_are_distinct(link):
+    hits = [_hit(f"Apollo was cancelled{link}Hera decided to launch in July.")]
+    [left] = track_decisions("Apollo", hits)
+    [right] = track_decisions("Hera", hits)
+    assert left["decision"]["status"] == "cancelled"
+    assert left["decision"]["mentioned_date"] is None
+    assert right["decision"]["status"] == "decided"
+    assert right["decision"]["mentioned_date"] == "July"
+
+
+def test_mixed_project_statement_without_a_leading_decision_and_multiword_name():
+    hits = [_hit("Apollo 五月上線，Hera 決定延到六月。")]
+    assert not track_decisions("Apollo", hits)
+    [right] = track_decisions("Hera", hits)
+    assert right["decision"]["status"] == "rescheduled"
+    [row] = track_decisions("Apollo", [_hit("Apollo 取消了，Carol Chen 決定六月上線。")])
+    assert row["decision"]["mentioned_date"] is None
+
+
+@pytest.mark.parametrize("connector", [" 然後 ", "後來", "、", " while ", " and then "])
+def test_spoken_connectors_without_comma_keep_each_date_local(connector):
+    hits = [_hit(f"Apollo 決定五月上線{connector}Hera 決定六月上線。")]
+    for project, date in (("Apollo", "五月"), ("Hera", "六月")):
+        [row] = track_decisions(project, hits)
+        assert row["decision"]["mentioned_date"] == date
+        assert row["decision"]["quote"] in hits[0]["text"]
+
+
+@pytest.mark.parametrize("prior, month", [("取消了", None), ("決定五月上線", "五月")])
+def test_another_named_decision_cannot_replace_a_closed_or_dated_claim(prior, month):
+    hits = [_hit(f"Apollo {prior}，後來 Hera 決定延到六月。")]
+    [earlier] = track_decisions("Apollo", hits)
+    [later] = track_decisions("Hera", hits)
+    assert earlier["decision"]["mentioned_date"] == month
+    assert later["decision"]["mentioned_date"] == "六月"

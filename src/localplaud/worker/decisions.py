@@ -190,55 +190,102 @@ _SENTENCE = re.compile(r"(?<=[。！？!?；;\n])|(?<=\.)\s+")
 # milestones can be split before retrieval, while a reporting clause such
 # as "PM 決定改到七月" needs the query to disambiguate its subject.
 _ASSIGNEE = r"(?:[A-Za-z][A-Za-z'-]{1,31}(?:\s+[A-Z][A-Za-z'-]{1,31}){0,2}|[\u3400-\u9fff]{2,4})"
-_NAMED_CLAUSE = re.compile(
-    r"(?<=[，,])\s*(?:現在|目前|這次|另外|至於|而|但)?\s*"
-    r"(?P<name>[A-Za-z][A-Za-z0-9_-]*|[\u3400-\u9fff]{2,16}(?:專案|計畫|方案|項目))"
-    rf"(?=\s*(?:(?P<independent>(?:改)?由\s*{_ASSIGNEE}\s*(?:來?負責|接手)|"
-    r"延期|延後|延到|延至|改到|改期|取消|撤回|上線)|決定|決議|拍板|定案|提議))"
+_CLAUSE_END = re.compile(
+    r"[,，、]|(?:後來|然後|接著|同時|不過|另外|另一方面|至於|以及|還有|而)"
+    r"(?=\s*[A-Za-z])|(?i:\b(?:and|then|while|whereas|meanwhile|but)\b)(?=\s+[A-Z])"
 )
+_SUBJECT_NAME = re.compile(
+    r"[A-Za-z][A-Za-z0-9_-]*|[\u3400-\u9fff]{2,16}(?:專案|計畫|方案|項目)"
+)
+_REPORT = re.compile(r"^\s*(?:決定|決議|提議|拍板|定案)")
+_ASSIGNMENT = re.compile(rf"(?:改)?由\s*{_ASSIGNEE}\s*(?:來?負責|接手|接下)")
+_LINK_WORDS = {"while", "whereas", "meanwhile", "however", "also", "but", "later", "instead"}
+
+
+def _clauses(text: str):
+    # Include each separator on the left. Never reconstruct or normalize
+    # the quote used for timestamps, even when punctuation is missing.
+    start = 0
+    for boundary in _CLAUSE_END.finditer(text):
+        yield start, text[start:boundary.end()]
+        start = boundary.end()
+    if start < len(text):
+        yield start, text[start:]
+
+
+def _clause_subject(clause: str) -> tuple[str, str] | None:
+    """Find a name before the clause's own action or date, ignoring connectors."""
+    for match in _SUBJECT_NAME.finditer(clause, 0, 128):
+        name = match.group()
+        prefix = clause[:match.start()]
+        if _status(prefix) or _DATE.search(prefix) or re.search(r"(?:由|交給|是|請|讓)\s*$", prefix):
+            return None
+        if _norm(name) in _LINK_WORDS or not _topic(name):
+            continue
+        action = clause[match.end():]
+        if _status(action) or _DATE.search(action) or "上線" in action:
+            return name, action
+        return None
+    return None
+
+
+def _independent(prior: str, name: str, action: str) -> bool:
+    if _matches((_norm(name),), prior):
+        return False
+    if name.endswith(("專案", "計畫", "項目", "方案")) or _ASSIGNMENT.match(action.strip()):
+        return True
+    prior_status = _status(prior)
+    if prior_status in {"cancelled", "withdrawn"}:
+        return True
+    # Direct promises and denials can name people instead of projects.
+    # Keep a handoff attached when the name itself is the responsible party.
+    if _DENIED_ASSIGNMENT.search(action) or _status(action) == "committed":
+        return False
+    if _REPORT.match(action):
+        # A speaker may announce a change to the preceding schedule. Keep
+        # those statements together, but warn about uncertain attribution.
+        if prior_status and re.search(r"改到|延到|延至|改期|延期|延後", action):
+            if _DATE.search(prior) and _DATE.search(action) and _status(action) == "rescheduled":
+                return True
+            return False
+        if "交付" in action and "交付" not in prior and "上線" in prior:
+            return False
+    return True
 
 
 def _sentences(text: str):
     for sentence in _SENTENCE.split(text):
         start = 0
         if not (_QUESTION.search(sentence) or _RUMOR.search(sentence)):
-            for match in _NAMED_CLAUSE.finditer(sentence):
-                prior = sentence[start:match.start()]
-                prior_status = _status(prior)
-                if not prior_status or _matches((_norm(match["name"]),), prior):
+            for offset, part in _clauses(sentence):
+                if offset == 0:
                     continue
-                # Separate parallel milestones; retain a person reporting a
-                # change to the preceding one. Keep commas for word alignment.
-                action = re.split(r"[，,]", sentence[match.end():], maxsplit=1)[0]
-                milestone = "上線" in action or any(
-                    word in prior and word in action for word in ("交付", "部署", "發布")
-                )
-                change = re.search(r"改到|延到|延至|改期|延期|延後", action)
-                if (
-                    match["independent"]
-                    or match["name"].endswith(("專案", "計畫", "項目", "方案"))
-                    or prior_status in {"cancelled", "withdrawn"}
-                    or (milestone and not change)
-                ):
-                    yield prior
-                    start = match.start()
+                named = _clause_subject(part)
+                if named and _independent(sentence[start:offset], *named):
+                    # Keep delimiters on the left for exact word alignment.
+                    yield sentence[start:offset]
+                    start = offset
         yield sentence[start:]
 
 
 def _for_subject(statement: str, terms: tuple[str, ...]) -> tuple[str, bool]:
-    """Classify only the requested subject. Flag ambiguous speaker/project changes."""
+    """Keep explicit speaker reports scoped, with a warning for ambiguous names."""
     if _QUESTION.search(statement) or _RUMOR.search(statement):
         return statement, False
     ambiguous = False
-    for match in _NAMED_CLAUSE.finditer(statement):
-        prior = statement[:match.start()]
-        if not _status(prior) or _matches((_norm(match["name"]),), prior):
+    for offset, part in _clauses(statement):
+        if offset == 0:
             continue
-        if _matches(terms, match["name"]) and not _matches(terms, prior):
-            following = _NAMED_CLAUSE.search(statement, match.end())
-            end = following.start() if following else len(statement)
-            return statement[match.start():end].strip(), False
-        if _matches(terms, prior):
+        named = _clause_subject(part)
+        if not named:
+            continue
+        prior = statement[:offset]
+        name, action = named
+        if not _status(prior) or _matches((_norm(name),), prior):
+            continue
+        if _matches(terms, name) and not _matches(terms, prior):
+            return part.strip(), False
+        if _matches(terms, prior) and _REPORT.match(action):
             ambiguous = True
     return statement, ambiguous
 
