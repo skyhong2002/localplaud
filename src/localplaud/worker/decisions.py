@@ -242,13 +242,31 @@ _LIST_PREFIX = re.compile(rf"{_LIST_NAME}(?:\s*{_LIST_JOIN}\s*{_LIST_NAME})*\s*[
 _NAMED_GROUP = re.compile(rf"{_LIST_NAME}\s*{_LIST_JOIN}\s*{_LIST_NAME}")
 
 
-def _independent(prior: str, name: str, action: str) -> bool:
-    # Require a list of names plus an explicit collective cue. A preceding
-    # status update with no dates is not evidence of a shared decision.
+def _coordination(prior: str, part: str, name: str, action: str) -> str | None:
+    # A status update ("Apollo looks fine") cannot introduce a list.
+    if not _LIST_PREFIX.fullmatch(prior.strip()):
+        return None
     if (
-        _LIST_PREFIX.fullmatch(prior.strip())
-        and ("、" in prior or re.search(r"都|共同|一起|\b(?:all|both)\b", action, re.I))
+        "、" in prior
+        or re.match(rf"\s*(?:and\b|和|及|與)\s*{re.escape(name)}", part, re.I)
+        or re.search(r"都|共同|一起|\b(?:all|both)\b", action, re.I)
+        or (part.lstrip().startswith(name) and re.match(r"\s*were\b", action, re.I))
     ):
+        return "explicit"
+    # ASR commas can separate a list or introduce a different topic. Keep
+    # the complete quote, but don't assert the action for earlier names.
+    if (
+        prior.rstrip().endswith((",", "，"))
+        and part.lstrip().startswith(name)
+        and not name.endswith(("專案", "計畫", "項目", "方案"))
+        and not re.match(r"\s*(?:專案|計畫|項目|方案|project\b|was\b|is\b)", action, re.I)
+    ):
+        return "possible"
+    return None
+
+
+def _independent(prior: str, part: str, name: str, action: str) -> bool:
+    if _coordination(prior, part, name, action):
         return False
     if _matches((_norm(name),), prior):
         # After a joint decision one member may change its own schedule.
@@ -282,7 +300,7 @@ def _sentences(text: str):
                 if offset == 0:
                     continue
                 named = _clause_subject(part)
-                if named and _independent(sentence[start:offset], *named):
+                if named and _independent(sentence[start:offset], part, *named):
                     # Keep delimiters on the left for exact word alignment.
                     yield sentence[start:offset]
                     start = offset
@@ -302,6 +320,8 @@ def _for_subject(statement: str, terms: tuple[str, ...]) -> tuple[str, bool]:
             continue
         prior = statement[:offset]
         name, action = named
+        if _coordination(prior, part, name, action) == "possible" and _matches(terms, prior):
+            ambiguous = True
         if not _status(prior) or _matches((_norm(name),), prior):
             continue
         if _matches(terms, name) and not _matches(terms, prior):

@@ -676,6 +676,8 @@ def test_possible_change_without_a_date_cannot_borrow_the_prior_date_or_cross_se
         ("Apollo 已報告，Hera 決議七月上線。", "decided"),
         ("Apollo, Hera 專案延到七月。", "rescheduled"),
         ("Apollo status OK, Hera was cancelled.", "cancelled"),
+        ("Apollo, Hera was cancelled.", "cancelled"),
+        ("Apollo，至於 Hera 延到七月。", "rescheduled"),
     ],
 )
 def test_an_update_is_not_a_list_of_projects_sharing_the_next_decision(text, expected):
@@ -687,7 +689,8 @@ def test_an_update_is_not_a_list_of_projects_sharing_the_next_decision(text, exp
 
 @pytest.mark.parametrize("text", ["Apollo、Hera 決定五月上線，後來 Hera 延到七月。",
                                   "Apollo 和 Hera 決定五月上線，後來 Hera 改到七月。",
-                                  "Apollo and Hera both decided May, Hera was postponed to July."])
+                                  "Apollo and Hera both decided May, Hera was postponed to July.",
+                                  "Apollo and Hera decided May, Hera was postponed to July."])
 def test_schedule_change_for_one_member_of_a_list_does_not_move_the_others(text):
     [first] = track_decisions("Apollo", [_hit(text)])
     assert first["decision"]["mentioned_date"] in {"五月", "May"}
@@ -712,3 +715,47 @@ def test_possible_follow_up_is_cited_without_inventing_a_prior_decision(report, 
         assert event["unlinked"] and event["status"] == expected
         assert report in event["quote"] and start in event["context_quote"]
         assert event["mentioned_date"] != "五月"
+
+
+@pytest.mark.parametrize(
+    "text, status, month",
+    [
+        ("Apollo and Hera decided to launch in May.", "decided", "May"),
+        ("Apollo, Hera and Zeus decided to launch in May.", "decided", "May"),
+        ("Apollo, Hera, and Zeus decided to launch in May.", "decided", "May"),
+        ("Apollo and Hera were postponed to July.", "rescheduled", "July"),
+        ("Apollo, Hera were cancelled.", "cancelled", None),
+        ("Apollo, Hera 決定五月上線。", "decided", "五月"),
+        ("Apollo，Hera 決定五月上線。", "decided", "五月"),
+    ],
+)
+def test_plain_coordinated_names_keep_the_shared_action(text, status, month):
+    for name in ("Apollo", "Hera", "Zeus"):
+        if name in text:
+            [row] = track_decisions(name, [_hit(text)])
+            event = row["decision"]
+            assert event["status"] == status and event["mentioned_date"] == month
+            assert event["quote"] == text
+            if " and " in text or " were " in text:
+                assert not event.get("unlinked")
+
+
+@pytest.mark.parametrize(
+    "change, month, ambiguous",
+    [
+        ("Apollo and Hera were postponed to July, Bob took over.", "July", False),
+        ("Apollo，Hera 延到七月，由 Bob 接手。", "七月", True),
+    ],
+)
+def test_joint_reschedule_and_owner_after_an_earlier_recording(change, month, ambiguous):
+    hits = [_hit("Apollo 決定五月上線。", "a"), _hit(change, "b")]
+    first, last = track_decisions("Apollo 上次決定五月上線，後來有改嗎？誰接下這件事？", hits)
+    assert first["file_id"] == "a" and first["decision"]["mentioned_date"] == "五月"
+    assert last["file_id"] == "b"
+    event = last["decision"]
+    assert event["status"] == "rescheduled" and event["owner"] == "Bob"
+    assert event["mentioned_date"] == month and event["quote"] == change
+    assert bool(event.get("unlinked")) == ambiguous
+    [other] = track_decisions("Hera", hits)
+    assert not other["decision"].get("unlinked")
+    assert other["decision"]["owner"] == "Bob"
