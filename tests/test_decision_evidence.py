@@ -759,3 +759,54 @@ def test_joint_reschedule_and_owner_after_an_earlier_recording(change, month, am
     [other] = track_decisions("Hera", hits)
     assert not other["decision"].get("unlinked")
     assert other["decision"]["owner"] == "Bob"
+
+
+@pytest.mark.parametrize(
+    "text, owner",
+    [
+        ("Apollo, Bob will take over.", "Bob"),
+        ("Apollo, Bob owns it now.", "Bob"),
+        ("Apollo，Bob 會接手。", "Bob"),
+        ("Apollo, Bob 承諾五月交付。", "Bob"),
+        ("Apollo，Bob 會負責。", "Bob"),
+        ("Apollo，小林會接手。", "小林"),
+        ("Apollo，林小明會負責。", "林小明"),
+        ("Apollo，Bob 不會接手。", None),
+        ("Apollo, Bob will not take over.", None),
+    ],
+)
+def test_named_handoff_after_topic_comma_is_not_a_project_list(text, owner):
+    [row] = track_decisions("Apollo 誰接手？", [_hit(text)])
+    event = row["decision"]
+    assert event["quote"] == text and not event.get("unlinked")
+    assert event["status"] == ("committed" if owner else "contradicted")
+    assert event["owner"] == owner
+    if "五月" in text:
+        assert event["mentioned_date"] == "五月"
+
+
+def test_assignment_to_an_explicit_second_subject_stays_separate():
+    hit = _hit("Apollo，Hera 由 Bob 接手。")
+    assert not track_decisions("Apollo", [hit])
+    [row] = track_decisions("Hera", [hit])
+    assert row["decision"]["owner"] == "Bob"
+    assert row["decision"]["quote"] == "Hera 由 Bob 接手。"
+
+
+@pytest.mark.parametrize("modifier", ["可能", "應該", "或許", "也許", "大概", "預計"])
+def test_uncertain_handoff_does_not_name_an_adverb_or_claim_a_promise(modifier):
+    [row] = track_decisions("Apollo", [_hit(f"Apollo，Bob {modifier}會接手。")])
+    assert row["decision"]["status"] == "unresolved"
+    assert row["decision"]["owner"] is None
+
+
+@pytest.mark.parametrize("subject", ["明天", "下週", "我們", "他們"])
+def test_time_or_pronoun_is_not_a_named_owner(subject):
+    [row] = track_decisions("Apollo", [_hit(f"Apollo，{subject}會負責。")])
+    assert row["decision"]["owner"] is None
+
+
+def test_month_name_followed_by_explicit_ownership_is_still_a_person():
+    [row] = track_decisions("Apollo", [_hit("Apollo, May will take over.")])
+    assert row["decision"]["owner"] == "May"
+    assert row["decision"]["mentioned_date"] is None

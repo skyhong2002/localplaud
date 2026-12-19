@@ -261,6 +261,15 @@ def _coordination(prior: str, part: str, name: str, action: str) -> str | None:
         and not name.endswith(("專案", "計畫", "項目", "方案"))
         and not re.match(r"\s*(?:專案|計畫|項目|方案|project\b|was\b|is\b)", action, re.I)
     ):
+        # A direct handoff is about the preceding topic. Conversely,
+        # "Hera 由 Bob 接手" names its own subject. Let _independent
+        # distinguish these without treating either as a comma list.
+        if (
+            _ASSIGNMENT.match(action.strip())
+            or _DENIED_ASSIGNMENT.search(action)
+            or (_NAMED.match(part.lstrip()) and _status(action) == "committed")
+        ):
+            return None
         return "possible"
     return None
 
@@ -547,6 +556,7 @@ def expand_context(hits: list[dict], scope: dict | None) -> list[dict]:
 _RULES = [
     (
         "unresolved",
+        r"(?:可能|應該|或許|也許|大概|預計)\s*會?\s*(?:接手|負責)|"
         r"未定案?|尚未(?:核准|批准|通過)|還在討論|尚在討論|仍在討論|(?:尚未|不|無法|不能|還沒(?:有)?|未能)(?:決定|確認|確定|定案|拍板|同意|達成共識)|待(?:確認|決|定|討論|釐清)|"
         r"未解|未決|沒有結論|沒有決定|沒決定|無共識|尚無共識|還沒人|(?:沒|無|沒有)人(?:負責|接手)|尚未指派|不清楚|無法決定|未知|"
         r"\b(?:undecided|unresolved|pending|tbd|open question|not yet (?:decided|approved|agreed)|no decision|still open|uncertain|not sure|cannot confirm)\b",
@@ -606,13 +616,13 @@ _CONTINUATION = re.compile(
     r"[A-Z][A-Za-z'-]{1,31} (?:took over|will (?:handle|own) it)[.!]?$|"
     r"(?i:i (?:will|commit)|i['’]ll |it (?:was|is)|rescheduled |cancelled |confirmed ))"
 )
-_NAME = r"([A-Za-z][A-Za-z'-]{1,31}|[\u3400-\u9fff]{2,4})"
+_NAME = r"([A-Za-z][A-Za-z'-]{1,31}|[\u3400-\u9fff]{2,4}?)"
 _OWNER = re.compile(rf"(?:由|交給)\s*({_ASSIGNEE})\s*(?:來?負責|接手|接下|承諾)")
 _ASSIGNED = re.compile(
     rf"(?:負責人(?:是|為|[：:])|(?i:owner(?: is|:)))\s*{_NAME}(?=$|[。.,，；; ])"
 )
 _NAMED = re.compile(
-    rf"(?:^|[，,、：: ]){_NAME}\s*(?:承諾|(?:接手|負責)(?!人)|"
+    rf"(?:^|[，,、：: ]){_NAME}\s*(?:承諾|會?(?:接手|負責)(?!人)|"
     r"(?i:will (?:own|deliver|handle|take|follow up)|owns|is responsible|took over))"
 )
 _ANONYMOUS = {
@@ -641,6 +651,10 @@ def _owner(statement: str) -> str | None:
     match = _ASSIGNED.search(statement) or _OWNER.search(statement) or _NAMED.search(statement)
     if match:
         name = match.group(1)
+        # A time such as 明天 in 明天會接手 is not a person. English
+        # month names can also be explicit owners ("May will take over").
+        if not name.isascii() and _DATE.fullmatch(name):
+            return None
         if name.casefold() not in _ANONYMOUS and not re.search(
             r"我|你|他|她|講者|專案|項目|負責|計畫|這件|改由|尚未|可否|確認|決定|同意|誰|部分|目前|無法|上線|交付|部署|測試|驗收",
             name,
