@@ -467,3 +467,22 @@ def test_project_switch_uses_verified_word_time_and_keeps_question_guard():
     assert citation_matches([part], after)
     assert not track_decisions("Hera", [_hit("如果 Apollo 取消了，現在 Hera 由 Bob 接手嗎？")])
     assert not track_decisions("Hera", [_hit("聽說 Apollo 取消了，現在 Hera 由 Bob 接手。")])
+
+
+@pytest.mark.parametrize(
+    "action, expected, date, owner",
+    [
+        ("延期了，PM 決定改到七月。", "rescheduled", "七月", None),
+        ("延期了，Sky 決定延到七月。", "rescheduled", "七月", None),
+        ("決定五月上線，Bob 提議延到七月。", "proposed", "七月", None),
+        ("延到七月，Bob 決定由 Carol 接手。", "rescheduled", "七月", "Carol"),
+        ("決定五月上線，Carol 決定接手。", "committed", "五月", None),
+        ("決定五月上線，Bob 決定六月交付。", "decided", "六月", None),
+    ],
+)
+def test_role_or_person_announcing_an_action_does_not_start_a_new_project(action, expected, date, owner):
+    text = "Apollo " + action
+    [event] = track_decisions("Apollo", [_hit(text)])
+    item = event["decision"]
+    assert item["quote"] == text
+    assert (item["status"], item["mentioned_date"], item["owner"]) == (expected, date, owner)

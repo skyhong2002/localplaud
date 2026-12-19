@@ -191,7 +191,10 @@ _SENTENCE = re.compile(r"(?<=[。！？!?；;\n])|(?<=\.)\s+")
 _PROJECT_CHANGE = re.compile(
     r"(?<=[，,])\s*(?:現在|目前|這次|另外|至於|而|但)?\s*"
     r"(?P<name>[A-Za-z][A-Za-z0-9_-]*|[\u3400-\u9fff]{2,16}(?:專案|計畫|方案|項目))"
-    r"(?=\s*(?:由|改由|決定|決議|拍板|定案|提議|延期|延後|延到|延至|改到|改期|取消|撤回|上線))"
+    # A person or role can announce a decision or proposal for the
+    # preceding project ("PM 決定…"). Keep such statements together.
+    r"(?=\s*(?:(?:改)?由\s*[A-Za-z\u3400-\u9fff]{1,24}\s*(?:負責|接手)|"
+    r"延期|延後|延到|延至|改到|改期|取消|撤回))"
 )
 
 
