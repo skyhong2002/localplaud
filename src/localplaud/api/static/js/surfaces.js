@@ -485,6 +485,7 @@
         tracking.checked = fresh.dataset.decisionTracking === 'true';
         modeChosen = !skill && (modeChosen || tracking.checked);
         threadBox.replaceChildren(fresh);
+        bindDecisionLinks(fresh);
         const keep = $(fresh, '[data-sf-keep]');
         if (keep && !reducedMotion()) keep.classList.add('sf-reveal');
         if (!partial && last && !reducedMotion()) last.classList.add('sf-reveal');
@@ -554,12 +555,19 @@
       if (more) { threadMenu(more); }
     }, { signal });
 
+    // Bind newly inserted citations before activation. Replaying a synthetic
+    // click during Enter's native click dispatch can be suppressed by Chromium.
+    function bindDecisionLinks(container) {
+      $$(container, 'a[data-decision-link]').forEach((link) => window.htmx?.process(link));
+    }
+
     /* --- sources panel / sheet --- */
     function openSources(article, index, opener) {
       if (!article) return;
       const template = $(article, 'template[data-sf-source-list]');
       if (!template) return;
       sourcesBody.replaceChildren(template.content.cloneNode(true));
+      bindDecisionLinks(sourcesBody);
       $$(root, '.sf-cite.on').forEach((pill) => pill.classList.remove('on'));
       if (index) {
         $$(article, `.sf-cite[data-cite="${index}"]`).forEach((pill) => pill.classList.add('on'));

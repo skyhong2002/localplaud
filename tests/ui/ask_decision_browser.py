@@ -19,18 +19,24 @@ from fastapi.responses import JSONResponse, Response
 
 from localplaud.db.models import PlaudFile, TranscriptRevision
 from localplaud.db.session import session_scope
+from localplaud.preferences import get_workspace_preferences, save_workspace_preferences
 from tests.test_decision_journey import FIRST, QUESTION, SECOND, web  # noqa: F401
 
 playwright = pytest.importorskip("playwright.sync_api")
 
 
-@pytest.mark.parametrize("width,height", [(1366, 900), (390, 844)])
+@pytest.mark.parametrize("width,height", [(1366, 900), (390, 844), (320, 680)])
 def test_ask_browser(web, width, height):  # noqa: F811
+    keyboard = width == 320
     errors = []
     media = []
     outputs = os.getenv("DECISION_SCREENSHOTS")
     # The latest segment at the same second is a different speaker.
     with session_scope() as db:
+        if keyboard:
+            save_workspace_preferences(
+                db, {**get_workspace_preferences(db), "locale": "zh-Hant-TW"}
+            )
         transcript = db.get(PlaudFile, "later").local_transcript
         transcript.segments = [
             *transcript.segments,
@@ -105,10 +111,15 @@ def test_ask_browser(web, width, height):  # noqa: F811
             assert FIRST in page.locator(".sf-decisions").inner_text()
             assert SECOND in page.locator(".sf-decisions").inner_text()
             assert page.locator("[data-sf-decisions]").is_checked()
+            if keyboard:
+                assert "決策時間軸" in page.locator("body").inner_text()
             capture("timeline")
             ref = page.locator("ol.sf-decisions a[data-decision-play]").nth(1)
             target = ref.get_attribute("href")
-            ref.click()
+            if keyboard:
+                ref.press("Enter")
+            else:
+                ref.click()
             page.locator("[data-decision-return]").wait_for()
             page.wait_for_function("window.seeks.some(t => Math.abs(t - 4.75) < 0.25)")
             page.wait_for_function("window.plays.some(t => Math.abs(t - 4.75) < 0.25)")
@@ -118,7 +129,11 @@ def test_ask_browser(web, width, height):  # noqa: F811
             assert SECOND in page.locator(".seg.ws-source-target").first.inner_text()
             print("playback", width, page.evaluate("[window.seeks, window.plays]"))
             capture("source")
-            page.locator("[data-decision-return]").click()
+            back = page.locator("[data-decision-return]")
+            if keyboard:
+                back.press("Enter")
+            else:
+                back.click()
             page.locator(".sf-decisions").wait_for()
             assert "thread=" in page.url
             page.wait_for_function("document.activeElement.id === location.hash.slice(1)")

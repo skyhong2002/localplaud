@@ -104,6 +104,8 @@ startup jobs disabled. It uses a temporary SQLite database, the actual SSE
 handler, a mock embedding and silent WAVs made in the test. It checks the
 media clock, overlap highlighting, return focus, follow-ups, expired
 references and transcript-only navigation at desktop and phone widths.
+The 320-pixel Traditional Chinese case activates playback and the return
+link with Enter.
 The second supplies simulated streams for slow, interrupted, partial and
 error states. Set `DECISION_CHROMIUM` and `CHROMIUM_EXECUTABLE` to an existing
 Chromium executable to override Playwright's default in the two checks.
