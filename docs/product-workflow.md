@@ -161,6 +161,37 @@ accessibility require a different design.
   Their scope-specific prompt snapshot is durable; execution creates only an Ask
   thread unless the user explicitly saves an answer as a note.
 
+#### Decision tracking in library Ask
+
+Enable **Decision tracking** or ask an explicit timeline question such as
+“上次決定五月上線，後來有改嗎？誰接下這件事？”. Name the project when multiple
+launches could match. The same thread, history, scope, cancellation and
+embedding cost policy apply. Switch the control off to return to ordinary Ask.
+The controller orders literal excerpts by recording date and position, keeps
+spoken dates separate from explicit deadlines, and leaves unknown owners
+unassigned. Repeated speaker numbers do not establish identity. Contradictory
+statements stay visible for review. The rules can flag competing dates in
+otherwise matching decisions, without choosing which one is authoritative.
+When the only anchor is a generic action such as a launch, each unlinked
+excerpt carries a warning that it may concern a different project.
+
+Only current local transcript chunks with verifiable revision lineage and
+segment timestamps qualify. Notes, cloud imports and legacy chunks without
+lineage cannot establish a decision. The controller checks the current scope,
+canonical transcript, speaker registry and chunk on publication, history
+display, citation navigation and new note promotion. A stale source stays in
+place as an unavailable reference. An explicitly saved note remains an
+independent snapshot. Missing local audio still permits transcript inspection.
+
+Both library POST routes (`/ask` and `/ask/stream`) accept the optional boolean
+`decision_tracking`. Omit it for intent detection and continuation. Limit
+library questions to 4,000 characters. Decision mode ranks up to 36 indexed
+seeds, checks immediate neighbors and returns up to 20 whole events or
+8,000 quoted characters including context. The newest complete events take priority. A full candidate window or an
+output cut marks a nonempty timeline partial. This is a bounded search, so
+an empty result cannot establish that no decision was ever made. No answer
+model is called. See the [offline evaluation](decision-evaluation.md).
+
 ### 4. Templates and generation
 
 - Auto mode chooses a sensible workflow from recording metadata/content.

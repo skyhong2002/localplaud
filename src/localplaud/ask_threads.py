@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from urllib.parse import quote
 from uuid import uuid4
 
 from sqlalchemy import case, delete, exists, func, or_, select, text, update
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 
 from .config import Settings, get_settings
 from .db.models import (
     AskMessage,
     AskThread,
+    Chunk,
     Folder,
     PlaudFile,
     Speaker,
@@ -19,7 +23,7 @@ from .db.models import (
     UserNote,
 )
 from .db.session import session_scope
-from .editable_notes import require_editable_note_content
+from .editable_notes import EditableNoteContentError, require_editable_note_content
 from .providers.usage import (
     finalize_provider_cost_reservations,
     lock_cost_budget,
@@ -31,13 +35,121 @@ _THREAD_PREVIEW_LENGTH = 180
 _ASK_REQUEST_LEASE = timedelta(hours=24)
 
 
-def _message(row: AskMessage) -> dict:
+_DECISION_INTENT = re.compile(
+    r"決策追蹤|追蹤決策|決策時間[軸線]|\bdecision (?:timeline|tracker|tracking)\b"
+    r"|(?:決定|定案|拍板)[^。？！?]{0,48}(?:後來|之後)(?:有沒有|有|是否|又|還有)?"
+    r"(?:改(?:期|過|(?:到|成|為)(?:幾月|何時|什麼|哪天))?|變更|延期|延後|取消|撤回|誰接手)(?:了|嗎|呢|了嗎)?(?=[，。？！?!, ]|$)"
+    r"|\b(?:track|trace) (?:the |our )?decisions?\b", re.I
+)
+_STALE_TIMELINE = "Some decision sources changed or are no longer available. Ask again to refresh."
+
+
+def _decision_source(
+    session: Session, message: AskMessage, index: int, cache: dict
+) -> dict | None:
+    """Resolve a 1-based reference inside its owning workspace, never from URL input."""
+    from .worker.decisions import citation_matches
+
+    tracking = (message.resolved_profile_snapshot or {}).get("decision_tracking") or {}
+    evidence = tracking.get("evidence") or []
+    if not 1 <= index <= min(len(evidence), len(message.sources or [])):
+        return None
+    expected = evidence[index - 1]
+    source = message.sources[index - 1]
+    file_id = expected.get("file_id")
+    if (
+        not file_id
+        or source.get("file_id") != file_id
+        or expected.get("input_transcript_source") != "local"
+        or expected.get("library_scope") != message.thread.retrieval_scope
+        or not source.get("decision")
+    ):
+        return None
+    # Different turns often cite the same paragraph. Recheck once per read,
+    # including speaker renames, canonical text, current scope and index identity.
+    key = (expected["chunk_id"], expected["chunk_fingerprint"],
+           expected["canonical_transcript_fingerprint"], expected["speaker_registry_fingerprint"])
+    if key not in cache:
+        chunk = session.get(Chunk, expected["chunk_id"])
+        cache[key] = (
+            chunk is not None and chunk.file_id == file_id
+            and qa._transcript_lineage_is_current(session, expected, chunk)
+            and qa._speaker_registry_fingerprint(
+                list(session.scalars(select(Speaker).where(Speaker.file_id == file_id)))
+            ) == expected["speaker_registry_fingerprint"]
+            and qa._file_matches_library_scope(
+                session, file_id, expected["library_scope"], speaker_key=expected.get("speaker_key")
+            )
+        )
+    if not cache[key]:
+        return None
+    recording = session.get(PlaudFile, file_id)
+    if not recording or recording.start_time_ms != source.get("recorded_at_ms"):
+        return None
+    transcript = recording.corrected_transcript_for_source("local") or recording.local_transcript
+    if (
+        not transcript or not citation_matches(transcript.segments or [], source)
+        or (recording.duration_ms and source["start"] * 1000 >= recording.duration_ms)
+    ):
+        return None
+    url = f"/ask/decisions/{quote(message.thread_id, safe='')}/{message.id}/{index}"
+    return {
+        **source,
+        "filename": recording.display_title,
+        "audio_available": bool(recording.audio_path and Path(recording.audio_path).is_file()),
+        "url": url,
+        "context_url": f"{url}/context" if source["decision"].get("context_quote") else None,
+    }
+
+
+def decision_citation(
+    thread_id: str, message_id: int, index: int, *, context: bool = False
+) -> dict | None:
+    if not 0 < message_id < 2**63:
+        raise LookupError("citation not found")
+    with session_scope() as session:
+        thread = _thread_for_surface(session, thread_id, None)
+        message = session.get(AskMessage, message_id)
+        if (
+            message is None or message.thread_id != thread.id or message.role != "assistant"
+            or not 1 <= index <= len(message.sources or [])
+            or not (message.resolved_profile_snapshot or {}).get("decision_tracking")
+        ):
+            raise LookupError("citation not found")
+        source = _decision_source(session, message, index, {})
+        if source and context:
+            if not source["context_url"] or source["decision"].get("context_start") is None:
+                raise LookupError("citation not found")
+            source["start"] = source["decision"]["context_start"]
+            source["segment_index"] = source["decision"].get("context_segment_index")
+        return source
+
+
+def _message(row: AskMessage, cache: dict | None = None) -> dict:
     profile = row.resolved_profile_snapshot or {}
+    content, sources = row.content, row.sources or []
+    tracking = bool(profile.get("decision_tracking"))
+    if tracking:
+        session = object_session(row)
+        if session is None:
+            raise LookupError("decision thread is detached")
+        checked = cache if cache is not None else {}
+        sources = [
+            _decision_source(session, row, index, checked)
+            or {"target": "transcript", "unavailable": True, "decision": {"status": "unavailable"}}
+            for index in range(1, len(sources) + 1)
+        ]
+        if any(item.get("unavailable") for item in sources):
+            content = _STALE_TIMELINE
+            for source in sources:
+                source["decision"] = dict(source["decision"])
+                source["decision"].pop("possible_conflict", None)
     return {
         "id": row.id,
         "role": row.role,
-        "content": row.content,
-        "sources": row.sources or [],
+        "content": content,
+        "sources": sources,
+        "decision_tracking": tracking,
         "provider": row.provider,
         "model": row.model,
         "usage": row.usage or {},
@@ -56,12 +168,15 @@ def _scope_for_display(value: dict | None) -> dict:
 
 
 def thread_to_dict(row: AskThread) -> dict:
+    cache: dict = {}
+    messages = [_message(message, cache) for message in row.messages]
     return {
         "thread_id": row.id,
         "file_id": row.file_id,
         "title": row.title,
         "retrieval_scope": _scope_for_display(row.retrieval_scope),
-        "messages": [_message(message) for message in row.messages],
+        "messages": messages,
+        "decision_tracking": bool(messages and messages[-1]["decision_tracking"]),
     }
 
 
@@ -371,8 +486,11 @@ def ask_in_thread(
     instruction: str | None = None,
     skill_snapshot: dict | None = None,
     retrieval_scope: dict | None = None,
+    decision_tracking: bool | None = None,
 ) -> dict:
     query = query.strip()
+    if file_id is None and len(query) > qa.LIBRARY_QUESTION_CHARS:
+        raise ValueError("Question too long. Use at most 4,000 characters.")
     if not query:
         raise ValueError("question must not be empty")
     settings = settings or get_settings()
@@ -437,7 +555,16 @@ def ask_in_thread(
             created_request_thread = True
         request_thread_id = thread.id
         request_token = _claim_thread_request(session, thread)
-        history = [_message(row) for row in thread.messages]
+        # Only user wording carries a topic across decision turns. Never forward
+        # saved quotations or stale assistant claims to the next embed request.
+        history = [{"role": row.role, "content": row.content} for row in thread.messages]
+        if decision_tracking is None:
+            decision_tracking = file_id is None and skill_snapshot is None and (
+                bool(_DECISION_INTENT.search(query))
+                or bool(thread.messages and (
+                    thread.messages[-1].resolved_profile_snapshot or {}
+                ).get("decision_tracking"))
+            )
 
     answer_kwargs = {
         "settings": settings,
@@ -446,6 +573,8 @@ def ask_in_thread(
         "spent_cost_usd": 0.0,
         "instruction": instruction,
     }
+    if decision_tracking:
+        answer_kwargs["decision_tracking"] = True
     if effective_scope:
         answer_kwargs["retrieval_scope"] = effective_scope
     reservation_ids: list[str] = []
@@ -467,6 +596,8 @@ def ask_in_thread(
             qa.validate_evidence_fingerprints(
                 session, dispatch_state["evidence_fingerprints"]
             )
+            if decision_tracking:
+                qa.check_ask_cancelled()
             thread.messages.extend(
                 [
                     AskMessage(
@@ -502,7 +633,7 @@ def ask_in_thread(
                 release=True,
             )
             return thread_to_dict(thread)
-    except Exception:
+    except Exception as exc:
         if reservation_ids:
             with session_scope() as session:
                 finalize_provider_cost_reservations(
@@ -510,6 +641,8 @@ def ask_in_thread(
                     reservation_ids,
                     status="failed",
                 )
+        if decision_tracking and isinstance(exc, qa.AskEvidenceChanged):
+            raise ValueError("Decision source could not be verified. Ask again to refresh.") from exc
         raise
     finally:
         if request_thread_id and request_token:
@@ -538,7 +671,29 @@ def save_answer_as_note(message_id: int, title: str | None = None) -> dict:
 
             sync_user_note_document(session, existing)
             return note_to_dict(existing)
-        require_editable_note_content(message.content)
+        content = message.content
+        sources = message.sources or []
+        tracking = (message.resolved_profile_snapshot or {}).get("decision_tracking")
+        if tracking:
+            sources = _message(message)["sources"]
+            if not sources or any(source.get("unavailable") for source in sources):
+                raise EditableNoteContentError(_STALE_TIMELINE)
+            # Preserve literal transcript text in Markdown, including untrusted links.
+            paragraphs = [content]
+            for index, source in enumerate(sources, 1):
+                event = source["decision"]
+                excerpt = event["quote"].replace("\n", "\n    ")
+                if event.get("unlinked"):
+                    paragraphs.append("**Project unknown.** This excerpt may refer to a different project.")
+                if source.get("context_url"):
+                    context = event["context_quote"].replace("\n", "\n    ")
+                    paragraphs.append(f"[Context]({source['context_url']})\n\n    {context}")
+                paragraphs.append(
+                    f"**{index}** {source.get('recorded_at') or '—'} · {event['status']} "
+                    f"· [{source['start']}s]({source['url']})\n\n    {excerpt}"
+                )
+            content = "\n\n".join(paragraphs)
+        require_editable_note_content(content)
         thread = message.thread
         previous_question = next(
             (
@@ -548,7 +703,6 @@ def save_answer_as_note(message_id: int, title: str | None = None) -> dict:
             ),
             thread.title,
         )
-        sources = message.sources or []
         source_file_ids = {item.get("file_id") for item in sources if item.get("file_id")}
         file_id = thread.file_id or (
             next(iter(source_file_ids)) if len(source_file_ids) == 1 else None
@@ -577,7 +731,7 @@ def save_answer_as_note(message_id: int, title: str | None = None) -> dict:
         note = UserNote(
             file_id=file_id,
             title=(title or previous_question or "Ask answer").strip()[:200],
-            content_md=message.content,
+            content_md=content,
             source_type="ask",
             ask_message_id=message.id,
             citations=citations,

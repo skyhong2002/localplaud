@@ -1398,10 +1398,18 @@
   // Without a transcript Ask cannot answer: the dock starts closed (its button still opens it and says why).
   const storedAskDockOpen=()=>{if(!{{ 'true' if f.has_local_transcript else 'false' }})return false;try{return localStorage.getItem(askDockStorageKey)==='open';}catch(_error){return false;}};
   const setAskDock=(open,{remember=true,focus=false}={})=>{if(!askDock||!askDockMedia.matches)return false;askDockLayout.classList.toggle('ask-dock-open',open);askDock.hidden=!open;askDockButton.setAttribute('aria-expanded',String(open));if(remember){try{localStorage.setItem(askDockStorageKey,open?'open':'closed');}catch(_error){}}if(open&&focus)requestAnimationFrame(()=>document.getElementById('ask-q')?.focus());return open;};
-  const workspacePathForTab=(raw,name)=>{const url=new URL(raw,location.origin);url.searchParams.set('tab',name);url.searchParams.delete('note');url.searchParams.delete('note_id');return `${url.pathname}${url.search}${url.hash}`;};
+  // Decision links are valid only for the original corrected transcript
+  // and offset. A later notes/Ask URL must also work on a fresh page load.
+  const clearDecisionLink = url => {
+    if (url.searchParams.has('decision_thread') && url.searchParams.get('tab') !== 'transcript') {
+      for (const key of ['decision_thread', 'decision_message', 'decision_source', 'decision_context', 't']) url.searchParams.delete(key);
+    }
+  };
+  const workspacePathForTab=(raw,name)=>{const url=new URL(raw,location.origin);url.searchParams.set('tab',name);clearDecisionLink(url);url.searchParams.delete('note');url.searchParams.delete('note_id');return `${url.pathname}${url.search}${url.hash}`;};
   const tabWorkspace=globalThis.crypto?.randomUUID?.()||Math.random().toString(36);
   recordingShell.dataset.tabWorkspace=tabWorkspace;
   const pushWorkspaceUrl=(url,state)=>{
+    clearDecisionLink(url);
     const next=`${url.pathname}${url.search}${url.hash}`,current=`${location.pathname}${location.search}${location.hash}`;
     if(next===current)return;
     history.replaceState({...history.state,localplaudTabWorkspace:tabWorkspace},'');

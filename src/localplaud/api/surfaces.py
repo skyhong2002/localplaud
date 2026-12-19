@@ -166,8 +166,12 @@ def library_ask_page(
 ):
     from ..ask_skills import list_ask_skills
     from ..ask_threads import get_thread, list_threads
+    from ..worker.qa import LIBRARY_QUESTION_CHARS
     from . import app as main
 
+    q = q.strip()
+    if len(q) > LIBRARY_QUESTION_CHARS:
+        return HTMLResponse("Question too long. Use at most 4,000 characters.", status_code=422)
     thread_id = thread or ask_thread
     selected = None
     if thread_id:
@@ -187,7 +191,7 @@ def library_ask_page(
         "thread": selected,
         "missing_thread": bool(thread_id and selected is None),
         "history": history,
-        "prefill": q[:2000],
+        "prefill": q,
         "index_stats": stats,
         "file_id": None,
         "target": "sf-thread",
@@ -816,6 +820,7 @@ def library_ask_stream(
     ask_date_to: str | None = Form(None),
     ask_file_ids: Annotated[list[str] | None, Form()] = None,
     ui: str | None = Form(None),
+    decision_tracking: bool | None = Form(None),
 ):
     """Streaming variant of ``POST /ask`` / ``POST /ask/skill`` (library scope)."""
     from ..ask_skills import get_ask_skill
@@ -855,7 +860,9 @@ def library_ask_stream(
                 skill_snapshot=skill,
                 retrieval_scope=scope,
             )
-        return ask_in_thread(q, thread_id=thread_id, retrieval_scope=scope)
+        return ask_in_thread(
+            q, thread_id=thread_id, retrieval_scope=scope, decision_tracking=decision_tracking
+        )
 
     def unavailable(error: Exception | None = None) -> dict:
         try:
