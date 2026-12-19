@@ -318,6 +318,8 @@ def test_mismatched_saved_citation_is_suppressed(web, field, replacement):
         "我們決定採用哪個供應商？之後的預算怎麼分？",
         "老闆拍板的方案之後誰接手比較好？給我建議",
         "What decisions were made recently?",
+        "決定好的事情之後取消會怎樣？請解釋公司政策",
+        "決定要不要買新的筆電，後來有改變想法的理由有哪些？",
     ],
 )
 def test_general_questions_still_use_ordinary_ask(web, monkeypatch, question):
@@ -372,3 +374,11 @@ def test_answer_budget_prioritizes_newest_change_in_real_retrieval(web):
     assert len(answer["sources"]) == 20
     assert answer["sources"][0]["text"] == "Aurora 提議方案 5。"
     assert answer["sources"][-1]["text"] == SECOND
+
+@pytest.mark.parametrize("query", [
+    "決定五月上線，後來延期了嗎？",
+    "拍板的方案之後延後了嗎？",
+    "上次決定的上線日期，後來誰接手？",
+])
+def test_explicit_change_question_routing(web, query):
+    assert ask_in_thread(query)["decision_tracking"]

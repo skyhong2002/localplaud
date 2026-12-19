@@ -460,5 +460,145 @@
       {"file": "old", "window": [1, 1.5], "quote": "Apollo 決定五月上線。", "status": "decided", "relation": "supports", "mentioned_date": "五月"},
       {"file": "new", "window": [7.25, 7.75], "quote": "Apollo 去年取消過一次，這次決定五月上線。", "status": "decided", "relation": "supports", "mentioned_date": "五月"}
     ]
+  },
+  {
+    "id": "progress-comment",
+    "query": "追蹤決策 Apollo",
+    "meetings": [
+      {"id": "old", "date": "2026-04-01", "segments": [[1.25, "Apollo 決定五月上線。"]]},
+      {"id": "new", "date": "2026-04-08", "segments": [[7.5, "Apollo 決定五月上線，目前進度正常。"]]}
+    ],
+    "expect": [
+      {"file": "old", "window": [1, 1.5], "quote": "Apollo 決定五月上線。", "status": "decided", "relation": "supports", "mentioned_date": "五月"},
+      {"file": "new", "window": [7.25, 7.75], "quote": "Apollo 決定五月上線，目前進度正常。", "status": "decided", "relation": "supports", "mentioned_date": "五月"}
+    ]
+  },
+  {
+    "id": "compound-postpone",
+    "query": "追蹤決策 Apollo",
+    "meetings": [
+      {"id": "old", "date": "2026-04-01", "segments": [[1.25, "Apollo 決定五月上線。"]]},
+      {"id": "new", "date": "2026-04-08", "segments": [[7.5, "Apollo 延期到七月，改由 Bob 接手。"]]}
+    ],
+    "expect": [
+      {"file": "old", "window": [1, 1.5], "quote": "Apollo 決定五月上線。", "status": "decided", "relation": "supports", "mentioned_date": "五月"},
+      {"file": "new", "window": [7.25, 7.75], "quote": "Apollo 延期到七月，改由 Bob 接手。", "status": "rescheduled", "relation": "refutes", "owner": "Bob", "mentioned_date": "七月"}
+    ]
+  },
+  {
+    "id": "compound-current",
+    "query": "追蹤決策 Apollo",
+    "meetings": [
+      {"id": "old", "date": "2026-04-01", "segments": [[1.25, "Apollo 決定五月上線。"]]},
+      {"id": "new", "date": "2026-04-08", "segments": [[7.5, "Apollo 延到七月，目前由 Bob 負責。"]]}
+    ],
+    "expect": [
+      {"file": "old", "window": [1, 1.5], "quote": "Apollo 決定五月上線。", "status": "decided", "relation": "supports", "mentioned_date": "五月"},
+      {"file": "new", "window": [7.25, 7.75], "quote": "Apollo 延到七月，目前由 Bob 負責。", "status": "rescheduled", "relation": "refutes", "owner": "Bob", "mentioned_date": "七月"}
+    ]
+  },
+  {
+    "id": "handoff-en",
+    "query": "追蹤決策 Apollo",
+    "meetings": [
+      {"id": "old", "date": "2026-04-01", "segments": [[1.25, "Apollo 決定五月上線。"]]},
+      {"id": "new", "date": "2026-04-08", "segments": [[7.5, "Apollo: Alice is no longer the owner, Bob took over."]]}
+    ],
+    "expect": [
+      {"file": "old", "window": [1, 1.5], "quote": "Apollo 決定五月上線。", "status": "decided", "relation": "supports", "mentioned_date": "五月"},
+      {"file": "new", "window": [7.25, 7.75], "quote": "Apollo: Alice is no longer the owner, Bob took over.", "status": "committed", "relation": "supports", "owner": "Bob"}
+    ]
+  },
+  {
+    "id": "handoff-not-required",
+    "query": "追蹤決策 Apollo",
+    "meetings": [
+      {"id": "old", "date": "2026-04-01", "segments": [[1.25, "Apollo 決定五月上線。"]]},
+      {"id": "new", "date": "2026-04-08", "segments": [[7.5, "Apollo 我們同意，Alice 不必負責，由 Bob 接手。"]]}
+    ],
+    "expect": [
+      {"file": "old", "window": [1, 1.5], "quote": "Apollo 決定五月上線。", "status": "decided", "relation": "supports", "mentioned_date": "五月"},
+      {"file": "new", "window": [7.25, 7.75], "quote": "Apollo 我們同意，Alice 不必負責，由 Bob 接手。", "status": "committed", "relation": "supports", "owner": "Bob"}
+    ]
+  },
+  {
+    "id": "after-rumor",
+    "query": "追蹤決策 Apollo",
+    "meetings": [
+      {"id": "old", "date": "2026-04-01", "segments": [[1.25, "Apollo 決定五月上線。"]]},
+      {"id": "new", "date": "2026-04-08", "segments": [[7.5, "Apollo 我以為會延期，結果決定維持五月上線。"]]}
+    ],
+    "expect": [
+      {"file": "old", "window": [1, 1.5], "quote": "Apollo 決定五月上線。", "status": "decided", "relation": "supports", "mentioned_date": "五月"},
+      {"file": "new", "window": [7.25, 7.75], "quote": "Apollo 我以為會延期，結果決定維持五月上線。", "status": "decided", "relation": "supports", "mentioned_date": "五月"}
+    ]
+  },
+  {
+    "id": "en-transition",
+    "query": "追蹤決策 Apollo",
+    "meetings": [
+      {"id": "old", "date": "2026-04-01", "segments": [[1.25, "Apollo 決定五月上線。"]]},
+      {"id": "new", "date": "2026-04-08", "segments": [[7.5, "Apollo: We decided to launch in May, now let's move on."]]}
+    ],
+    "expect": [
+      {"file": "old", "window": [1, 1.5], "quote": "Apollo 決定五月上線。", "status": "decided", "relation": "supports", "mentioned_date": "五月"},
+      {"file": "new", "window": [7.25, 7.75], "quote": "Apollo: We decided to launch in May, now let's move on.", "status": "decided", "relation": "supports", "mentioned_date": "May"}
+    ]
+  },
+  {
+    "id": "tail-comment",
+    "query": "追蹤決策 Apollo",
+    "meetings": [
+      {"id": "old", "date": "2026-04-01", "segments": [[1.25, "Apollo 決定五月上線。"]]},
+      {"id": "new", "date": "2026-04-08", "segments": [[7.5, "Apollo 決定延到七月，現在開始準備。"]]},
+      {"id": "cancel", "date": "2026-04-10", "segments": [[8.5, "Apollo 取消了，現在大家專心做 Hera。"]]}
+    ],
+    "expect": [
+      {"file": "old", "window": [1, 1.5], "quote": "Apollo 決定五月上線。", "status": "decided", "relation": "supports", "mentioned_date": "五月"},
+      {"file": "new", "window": [7.25, 7.75], "quote": "Apollo 決定延到七月，現在開始準備。", "status": "rescheduled", "relation": "refutes", "mentioned_date": "七月"},
+      {"file": "cancel", "window": [8.25, 8.75], "quote": "Apollo 取消了，現在大家專心做 Hera。", "status": "cancelled", "relation": "refutes"}
+    ]
+  },
+  {
+    "id": "action-followup",
+    "query": "上線後來有改嗎？",
+    "history": [{"role": "user", "content": "Apollo 專案上次決定五月上線，後來有改嗎？"}, {"role": "assistant", "content": "Earlier answer."}],
+    "meetings": [
+      {"id": "old", "date": "2026-04-01", "segments": [[1.25, "Apollo 決定五月上線。"]]},
+      {"id": "new", "date": "2026-04-08", "segments": [[7.5, "Apollo 改到七月上線。"]]},
+      {"id": "other", "date": "2026-04-05", "segments": [[16, "Zeus 決定八月上線。"], [23, "Zeus 改到九月上線。"]]}
+    ],
+    "expect": [
+      {"file": "old", "window": [1, 1.5], "quote": "Apollo 決定五月上線。", "status": "decided", "relation": "supports", "mentioned_date": "五月"},
+      {"file": "new", "window": [7.25, 7.75], "quote": "Apollo 改到七月上線。", "status": "rescheduled", "relation": "refutes", "mentioned_date": "七月"}
+    ]
+  },
+  {
+    "id": "short-action",
+    "query": "那上線呢？",
+    "history": [{"role": "user", "content": "Apollo 專案上次決定五月上線，後來有改嗎？"}, {"role": "assistant", "content": "Earlier answer."}],
+    "meetings": [
+      {"id": "old", "date": "2026-04-01", "segments": [[1.25, "Apollo 決定五月上線。"]]},
+      {"id": "new", "date": "2026-04-08", "segments": [[7.5, "Apollo 改到七月上線。"]]},
+      {"id": "other", "date": "2026-04-05", "segments": [[16, "Zeus 決定八月上線。"], [23, "Zeus 改到九月上線。"]]}
+    ],
+    "expect": [
+      {"file": "old", "window": [1, 1.5], "quote": "Apollo 決定五月上線。", "status": "decided", "relation": "supports", "mentioned_date": "五月"},
+      {"file": "new", "window": [7.25, 7.75], "quote": "Apollo 改到七月上線。", "status": "rescheduled", "relation": "refutes", "mentioned_date": "七月"}
+    ]
+  },
+  {
+    "id": "month-followup",
+    "query": "上線改到幾月？",
+    "history": [{"role": "user", "content": "Apollo 專案上次決定五月上線，後來有改嗎？"}, {"role": "assistant", "content": "Earlier answer."}],
+    "meetings": [
+      {"id": "old", "date": "2026-04-01", "segments": [[1.25, "Apollo 決定五月上線。"]]},
+      {"id": "new", "date": "2026-04-08", "segments": [[7.5, "Apollo 改到七月上線。"]]},
+      {"id": "other", "date": "2026-04-05", "segments": [[16, "Zeus 決定八月上線。"], [23, "Zeus 改到九月上線。"]]}
+    ],
+    "expect": [
+      {"file": "old", "window": [1, 1.5], "quote": "Apollo 決定五月上線。", "status": "decided", "relation": "supports", "mentioned_date": "五月"},
+      {"file": "new", "window": [7.25, 7.75], "quote": "Apollo 改到七月上線。", "status": "rescheduled", "relation": "refutes", "mentioned_date": "七月"}
+    ]
   }
 ]

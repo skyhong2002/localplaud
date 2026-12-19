@@ -50,7 +50,7 @@ _ZH_FILTER = re.compile(
     r"負責人?|接手|接下|承諾|承擔|執行|跟進|處理|負責|未決|未解|確定|確認|最終|最後|結論|結果|"
     r"這件事|這項|那項|任務|其他|這個|那個|然後|後來|之後|後續|上次|之前|原本|現在|目前|最近|最新|當時|有沒有|"
     r"是否|是誰|何時|什麼|哪個|哪些|怎麼|如何|狀況|狀態|進度|時程|時間|期限|日期|截止|"
-    r"我們|大家|時候|紀錄|記錄|通過|核准|批准|同意|已經|誰|嗎|改|有|的|了|是|呢|還|和|與|請|在|由|把|已"
+    r"我們|大家|幾月|時候|紀錄|記錄|通過|核准|批准|同意|已經|誰|嗎|改|有|的|了|是|呢|還|和|與|請|在|由|把|已"
 )
 _EN_FILTER = frozenset(
     """a an the for of on in to as by with about we i me it its this that those our their
@@ -96,11 +96,12 @@ def retrieval_query(query: str, history: list[dict] | None = None) -> str:
     terms = _topic(query)
     # An action with its own date is a new anchor even inside an older
     # conversation. Only a genuinely elliptical follow-up borrows a subject.
-    if not terms and not _DATE.search(query):
+    if (not terms or terms in _ACTIONS) and not _DATE.search(query):
         for turn in reversed((history or [])[-8:]):
             if turn.get("role") == "user":
                 prior = str(turn.get("content") or "")[:2000]
-                if _topic(prior):
+                subject = _topic(prior)
+                if subject and (subject not in _ACTIONS or _DATE.search(prior)):
                     return f"{prior}\n{query}"
     return query
 
@@ -535,7 +536,7 @@ _DENIED_ASSIGNMENT = re.compile(
     re.I,
 )
 _UNCHANGED = re.compile(
-    r"(?:沒有|沒)(?:改(?!到|為|至|成)|延期|延後|變更)|不變|維持(?:原|不變)|"
+    r"決定不(?:改期|延後|延期)|(?:沒有|沒)(?:改(?!到|為|至|成)|延期|延後|變更)|不變|維持(?:原|不變)|"
     rf"維持\s*(?:{_DATE.pattern})|\b(?:unchanged|remains scheduled|no change)\b",
     re.I,
 )
@@ -544,48 +545,88 @@ _CURRENT_CLAUSE = re.compile(
     r"|[，,]\s*(?:but )?(?:now|instead|this time)\b",
     re.I,
 )
+_FORMER = re.compile(r"原本|原先|先前|過去|曾經|以前|去年|\b(?:previously|formerly|used to)\b", re.I)
+_AFTER_RUMOR = re.compile(r"[，,]\s*(?:結果|所以|最後|其實)?(?=決定|決議|拍板|定案|維持)")
+
+
+def _status(clause: str) -> str | None:
+    if re.search(r"(?:尚未|還沒|沒有|無人|沒人)(?:指派|確認|決定|負責|接手|人負責)", clause):
+        return "unresolved"
+    if _DENIED_ASSIGNMENT.search(clause):
+        return "contradicted"
+    if _UNCHANGED.search(clause) and not re.search(
+        r"建議|提議|暫定|考慮|尚未|不確定|不是維持", clause
+    ):
+        return "decided"
+    return next((label for label, pattern in _RULES if pattern.search(clause)), None)
+
+
+def _claim_text(statement: str) -> str:
+    """Keep a project or date in unrelated trailing commentary out of the claim."""
+    boundary = next(reversed(list(_CURRENT_CLAUSE.finditer(statement))), None)
+    if boundary:
+        prior = statement[:boundary.start()]
+        tail = statement[boundary.start() + 1:]
+        if _status(prior) and not _status(tail):
+            return prior
+    return statement
 
 
 def _event(statement: str) -> dict | None:
-    # Keep the whole quotation for inspection. Infer today's status only
-    # from the explicit replacement clause, never the old or denied owner.
-    clause = statement
-    for boundary in _CURRENT_CLAUSE.finditer(statement):
-        clause = statement[boundary.start() + 1 :].strip()
-    if "改由" in clause and re.search(r"接手|負責|接下", clause.partition("改由")[2]):
-        preceding, _, replacement = clause.rpartition("改由")
-        if not re.search(r"建議|提議|暫定|考慮|尚未|不會|不是|不要|不再|沒有", preceding[-5:]):
-            clause = "由" + replacement
-    if clause.startswith(("是", "其實是", "而是")):
-        clause = re.sub(r"^(?:其實是|而是|是)\s*", "", clause)
+    # Preserve the entire quote. Separate a replacement assignee from the
+    # status/date: a handoff after a postponement does not undo the delay.
+    clause = _claim_text(statement)
     if re.search(r"(?:不會|不要|不再|沒有|未|並非|不是)改由", statement):
         return None
-    if clause != statement and re.search(r"(?:建議|提議|考慮|暫定)[^，,]{0,16}[，,]\s*改由", statement):
-        clause = statement
+    denied_report = False
     if _RUMOR.search(statement):
-        if not re.search(r"其實沒有|並沒有|其實並未", statement):
+        confirmed = _AFTER_RUMOR.split(statement)[-1]
+        if not _RUMOR.search(confirmed):
+            clause = confirmed
+        elif re.search(r"其實沒有|並沒有|其實並未", statement):
+            denied_report = True
+        else:
             return None
+
+    # Neutral trailing commentary ("currently on track") cannot erase a
+    # dated claim. Only an explicit new assertion can replace the earlier one.
+    owner_clause = clause
+    status = _status(clause)
+    boundaries = [m.start() + 1 for m in _CURRENT_CLAUSE.finditer(clause)]
+    if _DENIED_ASSIGNMENT.search(clause) or _FORMER.search(clause):
+        boundaries.extend(m.end() for m in re.finditer(r"[，,]", clause))
+    if "改由" in clause:
+        boundaries.append(clause.rindex("改由"))
+    for start in sorted(set(boundaries), reverse=True)[:8]:
+        prior = clause[:start].strip(" ，,")
+        current = re.sub(r"^(?:其實是|而是|是)\s*", "", clause[start:].strip())
+        new_status = _status(current)
+        if not new_status:
+            continue
+        if new_status == "committed":
+            previous = _status(prior)
+            if previous in {"proposed", "unresolved"} and not _FORMER.search(prior):
+                status = previous
+                break
+            owner_clause = current
+            if previous in {"rescheduled", "decided", "cancelled", "withdrawn"} and not (
+                _FORMER.search(prior)
+            ):
+                status = previous
+                break
+        clause = owner_clause = current
+        status = new_status
+        break
+
+    if denied_report:
         status = "contradicted"
-    elif re.search(r"(?:尚未|還沒|沒有|無人|沒人)(?:指派|確認|決定|負責|接手|人負責)", clause):
-        status = "unresolved"
-    elif _DENIED_ASSIGNMENT.search(clause):
-        status = "contradicted"
-    elif _UNCHANGED.search(clause) and not re.search(
-        r"建議|提議|暫定|考慮|尚未|不確定|不是維持", clause
-    ):
-        status = "decided"
-    else:
-        status = next((label for label, pattern in _RULES if pattern.search(clause)), None)
     if not status or (
         _QUESTION.search(statement) and (status != "unresolved" or re.search(r"[?？]", statement))
     ):
         return None
-    if re.search(
-        r"原本|原先|先前|過去|曾經|以前|\b(?:previously|formerly|used to)\b", clause, re.I
-    ):
-        if status == "committed":
-            return None
-    owner = _owner(clause) if status in {"committed", "rescheduled", "decided"} else None
+    if status == "committed" and _FORMER.search(owner_clause):
+        return None
+    owner = _owner(owner_clause) if status in {"committed", "rescheduled", "decided"} else None
     mentioned, deadline = _dates(clause, status, owner)
     return {
         "status": status,
@@ -640,14 +681,15 @@ def _anchored_topic(query: str, actions: tuple[str, ...], statements: list) -> t
     dates = {_date_key(value) for value in _DATE.findall(query)}
     subjects = set()
     for _, statement in statements:
-        if not _matches(actions, statement):
+        claim = _claim_text(statement)
+        if not _matches(actions, claim):
             continue
-        if dates and dates.isdisjoint(_date_key(value) for value in _DATE.findall(statement)):
+        if dates and dates.isdisjoint(_date_key(value) for value in _DATE.findall(claim)):
             continue
         event = _event(statement)
         if not event or event["status"] not in {"decided", "proposed", "rescheduled"}:
             continue
-        subjects.add(_subject(statement))
+        subjects.add(_subject(claim))
     if len(subjects) != 1:
         return ()
     return subjects.pop() or actions
@@ -725,7 +767,8 @@ def track_decisions(query: str, hits: list[dict], history: list[dict] | None = N
     previous = None
     results = []
     for hit, statement in statements:
-        direct = _matches(terms, statement) and not (terms in _ACTIONS and _subject(statement))
+        claim = _claim_text(statement)
+        direct = _matches(terms, claim) and not (terms in _ACTIONS and _subject(claim))
         context = previous
         previous = (hit, statement) if direct else None
         decision = _event(statement)

@@ -375,3 +375,45 @@ def test_qualified_assignments_and_nonchanges(text, expected):
     [hit] = track_decisions("Apollo", [_hit(text)])
     assert hit["decision"]["status"] == expected
     assert hit["decision"]["owner"] is None
+
+
+def test_follow_up_chain_skips_an_intermediate_action_without_losing_the_project():
+    hits = [_hit("Apollo 上線改到七月。"), _hit("Zeus 上線改到八月。", "two")]
+    prior = [
+        {"role": "user", "content": "Apollo 專案上線有改嗎？"},
+        {"role": "assistant", "content": "Zeus 改到八月。"},
+        {"role": "user", "content": "那上線呢？"},
+    ]
+    [row] = track_decisions("上線改到幾月？", hits, prior)
+    assert row["decision"]["mentioned_date"] == "七月"
+    assert retrieval_query("五月上線有改嗎？", prior) == "五月上線有改嗎？"
+
+
+@pytest.mark.parametrize(
+    "statement, status, owner, date",
+    [
+        ("Apollo 決定不延期。", "decided", None, None),
+        ("Apollo 提議改到七月，改由 Bob 接手。", "proposed", None, "七月"),
+        ("Apollo 延到七月，目前由 Bob 負責。", "rescheduled", "Bob", "七月"),
+        ("Apollo 原先由 Ann 接手，現在由 Bob 負責。", "committed", "Bob", None),
+        ("Apollo 去年取消過一次，這次決定五月上線，目前進度正常。", "decided", None, "五月"),
+        ("Apollo 決定五月上線，目前進度正常。", "decided", None, "五月"),
+        ("Apollo 取消了，現在大家專心做 Hera。", "cancelled", None, None),
+        ("Apollo 我以為會延期，結果決定維持五月上線。", "decided", None, "五月"),
+    ],
+)
+def test_trailing_comment_and_reassignment_preserve_the_current_claim(statement, status, owner, date):
+    [event] = track_decisions("Apollo", [_hit(statement)])
+    decision = event["decision"]
+    assert decision["quote"] == statement
+    fields = decision["status"], decision["owner"], decision["mentioned_date"]
+    assert fields == (status, owner, date)
+
+
+def test_project_in_trailing_comment_does_not_inherit_another_cancellation():
+    hits = [_hit("Apollo 取消了，現在大家專心做 Hera。")]
+    assert not track_decisions("Hera", hits)
+    assert track_decisions("Apollo", hits)[0]["decision"]["status"] == "cancelled"
+    hits = [_hit("Apollo 決定五月上線，目前四月進度正常。")]
+    assert track_decisions("Apollo", hits)[0]["decision"]["mentioned_date"] == "五月"
+    assert not track_decisions("四月上線後來有改嗎？", hits)
