@@ -1091,6 +1091,7 @@ body.progressive-failed .progressive-shell * { animation: none; }
   .batch-bar .batch-count { width: 100%; margin: 0 0 2px; }
   .batch-bar .btn { flex: 1 1 auto; min-height: 44px; }
   .batch-bar .batch-cancel { min-height: 44px; }
+  .view-all { min-height: 44px; }
   .home-section + .home-section { margin-top: 40px; }
   .section-head { margin-bottom: 12px; }
   .page-title, .t-display, h1.page { font-size: clamp(28px, 8vw, 34px); }

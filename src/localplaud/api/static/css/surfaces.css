@@ -499,6 +499,7 @@ body.has-mini-player .sf-ask { height:calc(100dvh - 96px); }
 .sf-prompt-system summary { cursor:pointer;font-size:13px;color:var(--c-text-2,var(--muted));margin-bottom:6px; }
 
 @media (max-width:820px) {
+  .sf-view-all { display:inline-flex;align-items:center;min-height:44px; }
   .sf-page-head { align-items:stretch; }
   .sf-page-actions { width:100%; }
   .sf-template-search { flex:1;width:auto; }

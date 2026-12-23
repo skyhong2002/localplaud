@@ -27,7 +27,7 @@
 .auth-shell .account-main { width:100%; max-width:960px; margin:24px auto; padding:0 32px; flex:1; }
 
 /* Only account content is scoped here; the workspace shell remains shared. */
-.content .pane-inner.account-page { max-width:1040px; }
+.content .pane-inner.account-page { max-width:calc(var(--content-w) + 80px); }
 .account-page .account-back { display:inline-flex; align-items:center; gap:4px; color:var(--c-text-2); font-size:13px; margin-bottom:20px; }
 .account-page .account-back:hover { color:var(--c-text); }
 .account-page .account-tabs { display:flex; gap:24px; border-bottom:1px solid var(--c-border); margin-bottom:28px; }
