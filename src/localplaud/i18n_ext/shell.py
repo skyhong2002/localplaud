@@ -74,7 +74,7 @@ ZH_HANT_TW = {
     # phone shell: Explore, "+" sheet, gestures
     "Local": "本機",
     "Details": "詳細資訊",
-    "recordings ready": "份錄音已就緒",
+    "recordings ready": "份錄音已完成",
     "hours": "小時",
     "Plaud sync": "Plaud 同步",
     "Read-only": "唯讀",

@@ -4582,6 +4582,7 @@ def status_page(request: Request):
                 "filename": recording.display_title,
                 "stage": None,
                 "status": "stalled",
+                "blocking": False,
                 "error": None,
             }
             for recording in stopped
@@ -4591,10 +4592,17 @@ def status_page(request: Request):
                 "filename": recording.display_title,
                 "stage": run.stage.value,
                 "status": run.status.value,
+                "blocking": recording.status == FileStatus.error,
                 "error": run.error,
             }
             for run, recording in recent_stage_issues
         ]
+        summary_template_name = session.scalar(
+            select(NoteTemplate.name).where(
+                NoteTemplate.key == settings.pipeline.summary_template,
+                NoteTemplate.is_active.is_(True),
+            )
+        )
         auto_process_new_recordings = get_workspace_preferences(session)[
             "auto_process_new_recordings"
         ]
@@ -4609,7 +4617,7 @@ def status_page(request: Request):
         "llm": settings.llm.provider,
         "embeddings": settings.embeddings.provider,
         "diarize": settings.diarize.provider,
-        "summary_template": settings.pipeline.summary_template,
+        "summary_template_name": summary_template_name or settings.pipeline.summary_template,
         "files_per_cycle": settings.pipeline.files_per_cycle,
         "retry_attempts": settings.pipeline.retry_max_attempts,
         "retry_window": (

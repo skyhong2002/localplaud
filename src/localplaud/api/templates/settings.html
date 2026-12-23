@@ -245,7 +245,7 @@
       {% set profile_keys = profiles|map(attribute='key')|list %}
       {% for recommendation in hardware_recommendations.recommendations %}
       <div class="tile" style="display:flex;flex-direction:column;gap:7px">
-        <div style="display:flex;justify-content:space-between;gap:8px"><strong>{{ recommendation.name }}</strong><span class="st {{ 'healthy' if recommendation.ready else 'degraded' }}">{{ t('ready') if recommendation.ready else t('setup needed') }}</span></div>
+        <div style="display:flex;justify-content:space-between;gap:8px"><strong>{{ recommendation.name }}</strong><span class="st {{ 'healthy' if recommendation.ready else 'degraded' }}">{{ t('Available') if recommendation.ready else t('setup needed') }}</span></div>
         <div class="sub" style="font-size:12px">{{ recommendation.hardware }}</div>
         <div><code>{{ recommendation.model }}</code></div>
         {% if recommendation.ready %}<div class="sub" style="font-size:12px;flex:1">{{ t(recommendation.reason) }}</div>{% else %}<div class="sub settings-install"><span>{{ t('On the machine running localplaud, install:') }}</span>{% for command in recommendation.install or [] %}<span class="settings-command"><code>{{ command }}</code><button class="icon-btn" type="button" data-copy-command="{{ command }}" aria-label="{{ t('Copy') }} {{ command }}">{{ icon('copy', 'sm') }}</button></span>{% endfor %}<span>{{ t('Then restart localplaud and reload this page.') }}</span></div>{% endif %}

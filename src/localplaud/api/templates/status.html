@@ -18,7 +18,7 @@
   <ul class="status-issues">
     {% for issue in stage_issues %}
     <li>
-      <div class="status-issue-head"><a href="/file/{{ issue.file_id }}">{{ issue.filename }}</a><span class="st {{ issue.status }}">{{ t('May have stopped') if issue.status == 'stalled' else t(stage_issue(issue.stage)) }}</span></div>
+      <div class="status-issue-head"><a href="/file/{{ issue.file_id }}">{{ issue.filename }}</a><span class="st {{ 'failed' if issue.blocking else 'degraded' }}">{{ t('May have stopped') if issue.status == 'stalled' else t(stage_issue(issue.stage)) }}</span></div>
       {% if issue.error %}<details class="status-detail"><summary>{{ t('Technical details') }}</summary><p>{{ issue.error }}</p></details>{% endif %}
     </li>
     {% endfor %}
@@ -74,7 +74,7 @@
     <div><span class="sub">{{ t('Automatic processing') }}</span><br><code>{{ t(cfg.auto_process) }}</code></div>
     <div><span class="sub">{{ t('Embeddings') }}</span><br><code>{{ cfg.embeddings }}</code></div>
     <div><span class="sub">{{ t('Diarize') }}</span><br><code>{{ cfg.diarize }}</code></div>
-    <div><span class="sub">{{ t('Summary template') }}</span><br><code>{{ t('Auto') if cfg.summary_template == 'auto' else cfg.summary_template }}</code></div>
+    <div><span class="sub">{{ t('Summary template') }}</span><br><code>{{ cfg.summary_template_name }}</code></div>
     <div><span class="sub">{{ t('Files per cycle') }}</span><br><code>{{ cfg.files_per_cycle }}</code></div>
     <div><span class="sub">{{ t('Retry policy') }}</span><br><code>{{ t('Up to {count} times').replace('{count}', cfg.retry_attempts|string) }} · {{ cfg.retry_window }}</code></div>
     <div><span class="sub">{{ t('Poll interval') }}</span><br><code>{{ cfg.poll_interval }}</code></div>
