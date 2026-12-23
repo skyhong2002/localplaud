@@ -3,6 +3,9 @@
     <string name="search">搜尋</string>
     <string name="explore">探索</string>
     <string name="sync_plaud">同步 Plaud</string>
+    <string name="sync_bluetooth">藍牙檢查</string>
+    <string name="sync_usb">USB 檢查</string>
+    <string name="sync_upload_test">上傳測試（僅限偵錯版）</string>
     <string name="plaud_app_unavailable">請安裝或啟用官方 Plaud App，再同步錄音器。</string>
     <string name="plaud_sync_diagnostics">檢查手機是否看得到錄音筆。檢查不會配對、讀取錄音或上傳。若要在連線後自動傳輸，請使用官方 Plaud App。</string>
     <string name="plaud_open_official_app">開啟官方 Plaud App</string>

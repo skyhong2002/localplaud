@@ -56,14 +56,14 @@
         <span class="home-card-icon">{{ icon('sparkles') }}</span>
         <span class="home-card-title">{{ t('Ask your library') }}</span>
         <span class="home-card-body">{{ t('Answers grounded in your corrected transcripts, with playable citations.') }}</span>
-        <span class="home-card-foot"><span class="chip">{{ t('What decisions were made recently?') }}</span></span>
+        <span class="home-card-foot home-card-example">{{ t('For example') }} <span class="chip">{{ t('What decisions were made recently?') }}</span></span>
       </a>
       {% endif %}
     </div>
     <p class="home-meta t-meta">
-      <span>{{ icon('cloud', 'xs') }} {{ t('Plaud mirror') }}: {% if import_run %}{{ import_run.processed }} / {{ import_run.total }} · {{ t(import_run.status) }}{% if import_run.failed %} · {{ import_run.failed }} {{ t('failed') }}{% endif %}{% else %}{{ t('No Plaud import has run yet.') }}{% endif %}</span>
-      <span>{{ icon('zap', 'xs') }} <a href="/discover">{{ t('AutoFlow activity') }}</a>: {{ automation_count }} {{ t('automation runs') }}{% if automation_run %} · {{ t('last') }} {{ t(automation_run.status) }}{% endif %}</span>
-      <span>{{ icon('drive', 'xs') }} {{ stats.total }} {{ t('recordings') }} · {{ stats.hours }} {{ t('hours mirrored') }} · {{ audio_local }} {{ t('with local audio') }}{% if metadata_only %} · <a href="/?state=metadata_only">{{ metadata_only }} {{ t('metadata only') }}</a>{% endif %}</span>
+      <span>{{ icon('cloud', 'xs') }} {{ t('Plaud mirror') }} · {% if import_run %}{{ import_run.processed }} / {{ import_run.total }} · {{ t(import_run.status) }}{% if import_run.failed %} · {{ import_run.failed }} {{ t('failed') }}{% endif %}{% else %}{{ t('No Plaud import has run yet.') }}{% endif %}</span>
+      <span>{{ icon('zap', 'xs') }} <a href="/discover">{{ t('AutoFlow activity') }}</a> · {{ automation_count }} {{ t('automation runs') }}{% if automation_run %} · {{ t('last') }} {{ t(automation_run.status) }}{% endif %}</span>
+      <span>{{ icon('drive', 'xs') }} {{ stats.total }} {{ t('recordings') }} · {{ stats.hours }} {{ t('hours mirrored') }}{% if metadata_only %} · <a href="/?state=metadata_only">{{ metadata_only }} {{ t('metadata only') }}</a>{% endif %}</span>
     </p>
   </section>
 

@@ -71,7 +71,6 @@ ZH_HANT_TW = {
     "Open a recording to retry the failed stage. Everything else stays usable.": "開啟錄音即可重試失敗的階段，其他內容仍可正常使用。",
     "No recordings yet": "還沒有錄音",
     "Record with your Plaud device as usual. New uploads appear here and are processed locally. You can also add an audio file.": "照常用 Plaud 裝置錄音，新上傳的錄音會出現在這裡並在本機處理。也可以直接加入音訊檔。",
-    "with local audio": "份有本機音訊",
     # phone shell: Explore, "+" sheet, gestures
     "Local": "本機",
     "Details": "詳細資訊",
@@ -99,7 +98,7 @@ ZH_HANT_TW = {
     "convert": "轉檔",
     "transcribe": "轉錄",
     "align": "對齊",
-    "diarize": "說話者分離",
+    "diarize": "講者分離",
     "summarize": "筆記",
     "mind_map": "心智圖",
     "index": "索引",

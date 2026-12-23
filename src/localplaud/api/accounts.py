@@ -550,6 +550,7 @@ def login_submit(request, identifier, password, next):
             request,
             "auth_login.html",
             next=safe_next(next),
+            identifier=identifier[:254],
             error="帳號或密碼不正確。",
             google_enabled=google_enabled(),
         )
@@ -568,6 +569,7 @@ def login_submit(request, identifier, password, next):
                 request,
                 "auth_login.html",
                 next=safe_next(next),
+                identifier=identifier,
                 error="帳號或密碼不正確。",
                 google_enabled=google_enabled(),
             )
@@ -623,6 +625,23 @@ def register_submit(
     return session_response(token, "/account")
 
 
+def _device_label(agent: str | None) -> str:
+    """An approximate display label only. Keep the original string available."""
+    value = agent or ""
+    browsers = (
+        ("Edg", "Edge"), ("OPR/", "Opera"), ("SamsungBrowser/", "Samsung Internet"),
+        ("Firefox/", "Firefox"), ("FxiOS/", "Firefox"), ("CriOS/", "Chrome"),
+        ("Chrome/", "Chrome"), ("Safari/", "Safari"),
+    )
+    systems = (
+        ("Android", "Android"), ("iPhone", "iOS"), ("iPad", "iPadOS"), ("Mac OS", "macOS"),
+        ("Windows", "Windows"), ("CrOS", "ChromeOS"), ("Linux", "Linux"),
+    )
+    browser = next((name for token, name in browsers if token in value), "未知瀏覽器")
+    system = next((name for token, name in systems if token in value), None)
+    return f"{browser} · {system}" if system else browser
+
+
 @router.get("/account")
 def account_page(request: Request, error: str | None = None, notice: str | None = None):
     account_enabled()
@@ -633,6 +652,7 @@ def account_page(request: Request, error: str | None = None, notice: str | None 
             {
                 "id": s.id,
                 "user_agent": s.user_agent,
+                "device": _device_label(s.user_agent),
                 "last_seen_at": aware(s.last_seen_at).isoformat(),
                 "expires_at": aware(s.expires_at).isoformat(),
                 "current": s.id == request.state.browser_session_id,

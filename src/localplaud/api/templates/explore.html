@@ -31,7 +31,7 @@
       </ul>
       <ul class="explore-group">
         <li><a class="explore-row" href="/templates">{{ icon('template') }}<span>{{ t('Templates') }}</span><span class="explore-value">{{ template_count }}</span>{{ icon('chevron-right', 'sm') }}</a></li>
-        <li><a class="explore-row" href="/discover">{{ icon('zap') }}<span>{{ t('AutoFlow') }}</span><span class="explore-value">{{ automation_count }} {{ t('on') }}</span>{{ icon('chevron-right', 'sm') }}</a></li>
+        <li><a class="explore-row" href="/discover">{{ icon('zap') }}<span>{{ t('AutoFlow') }}</span><span class="explore-value">{{ t('{count} enabled').replace('{count}', automation_count|string) }}</span>{{ icon('chevron-right', 'sm') }}</a></li>
         <li><a class="explore-row" href="/settings#group-integrations">{{ icon('link') }}<span>{{ t('Integrations') }}</span>{{ icon('chevron-right', 'sm') }}</a></li>
       </ul>
       <ul class="explore-group">

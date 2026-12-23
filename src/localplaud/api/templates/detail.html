@@ -55,7 +55,7 @@
         <button id="menu-processing-details" type="button">{{ icon('activity') }}{{ t('Processing details') }}</button>
       </div></details>
       {% if ask_enabled %}<span class="ws-divider" aria-hidden="true"></span>
-      <button class="icon-action ws-ask-button" id="open-ask-dock" type="button" aria-controls="recording-panel-ask" aria-expanded="false" aria-keyshortcuts="A" {% if not f.has_local_transcript %}title="{{ t('A local transcript is required first.') }}"{% endif %}>{{ icon('sparkles') }}<span class="action-label">{{ t('Ask') }}</span></button>{% endif %}
+      <button class="icon-action ws-ask-button" id="open-ask-dock" type="button" aria-controls="recording-panel-ask" aria-expanded="false" aria-keyshortcuts="A" aria-label="{{ t('Ask') }}" {% if not f.has_local_transcript %}title="{{ t('A local transcript is required first.') }}"{% endif %}>{{ icon('sparkles') }}<span class="action-label">{{ t('Ask') }}</span></button>{% endif %}
     </div>
   </header>
   <div class="detail-body">
@@ -74,24 +74,30 @@
             <span data-recording-state-separator aria-hidden="true"{% if file_status == 'done' %} hidden{% endif %}>·</span><span class="st {{ sv.state }}" id="recording-state-label" data-state="{{ sv.state }}" data-tier="{{ sv.tier }}" data-needs-attention="{{ 'true' if (f.stalled_stage or (retry.file_needs_attention if retry else f.status in ('error', 'partial'))) else 'false' }}" data-retry-scheduled="{{ 'true' if f.retry.next_at else 'false' }}" aria-live="polite"{% if file_status == 'done' %} hidden{% endif %}>{{ t(sv.label) | replace('…', '') }}</span>
             {% if auto_skipped_overlong %}<span>·</span><span class="sub" style="font-size:11.5px">{{ t('Skipped automatically: recording reaches the length cap and is likely accidental. Use Import audio / Resume processing to run it anyway.') }}</span>{% endif %}
           </div>
-          {# Name what a partial result is missing and what that means, instead of a bare "partially complete". #}
-          {% set stage_notices = {'align': 'Word alignment failed: word timings may be approximate.', 'index': 'Search index failed: Ask and search may not find this recording.', 'summarize': 'Notes failed to generate.', 'mind_map': 'Mind map failed to generate.', 'outline': 'Chapters failed to generate.'} %}
-          {% set notices = [] %}
-          {% if f.transcript and f.diarization and f.diarization.degraded and f.diarization.status not in ('pending', 'running') %}{% set _ = notices.append('Speaker labels unavailable: speaker separation did not finish, so this transcript cannot be shown or renamed by speaker. The words themselves are complete.') %}{% endif %}
-          {% for stage in (f.stages or []) %}{% if stage.status in ('failed', 'degraded') and stage.name in stage_notices %}{% set _ = notices.append(stage_notices[stage.name]) %}{% endif %}{% endfor %}
-          {% if notices and file_status != 'processing' %}
-          <div class="ws-stage-notice ws-status" data-tier="attention" role="note">
-            {{ icon('alert') }}
-            <span>{% for notice in notices %}{{ t(notice) }}{% if not loop.last %} {% endif %}{% endfor %}</span>
-            {% if (f.has_audio or f.audio_on_demand) and not f.is_trash %}<button type="button" class="btn sec ws-stage-retry" hx-post="/file/{{ f.id }}/reprocess" hx-target="#reprocess-msg" hx-swap="innerHTML">{{ icon('rotate-cw') }}{{ t('Retry failed steps') }}</button>{% endif %}
-            <button type="button" class="ws-link-button" data-open-processing>{{ t('Processing details') }}</button>
-          </div>
-          {% endif %}
           <div class="recording-org">
             {% if f.folder %}<a class="chip on" href="/?folder={{ f.folder.id }}">{{ f.folder.name }}</a>{% endif %}
             {% for tag in f.tags %}<a class="chip" href="/?tag={{ tag.id }}">{{ tag.name }}</a>{% endfor %}
             <button type="button" id="edit-recording-metadata" class="ws-link-button">{% if f.folder or f.tags %}{{ t('Edit metadata') }}{% else %}{{ t('Add folder or tags') }}{% endif %}</button>
           </div>
+          {# Name what a partial result is missing and what that means, instead of a bare "partially complete". #}
+          {% set stage_notices = {'align': 'Word alignment failed: word timings may be approximate.', 'index': 'Search index failed: Ask and search may not find this recording.', 'summarize': 'Notes failed to generate.', 'mind_map': 'Mind map failed to generate.', 'outline': 'Chapters failed to generate.'} %}
+          {% set notices = [] %}
+          {% set speaker_notice = f.transcript and f.diarization.degraded and f.diarization.status not in ('pending', 'running') and file_status != 'processing' %}
+          {% for stage in (f.stages or []) %}{% if stage.status in ('failed', 'degraded') and stage.name in stage_notices %}{% set _ = notices.append(stage_notices[stage.name]) %}{% endif %}{% endfor %}
+          {% if speaker_notice or (notices and file_status != 'processing') %}
+          <div class="ws-stage-notice ws-status" data-tier="attention" role="note"{% if speaker_notice %} data-diarization-degraded{% endif %}>
+            {{ icon('alert') }}
+            <div class="ws-stage-copy">
+              {% if speaker_notice %}
+              {% if f.diarization.status in ('failed', 'degraded') %}{{ t('Speaker diarization failed or was unavailable, so this transcript is not separated by speaker. The text is usable; resume processing to add speakers.') }}{% else %}{{ t('Speaker diarization did not run for this transcript. The text is usable, but it is not separated by speaker.') }}{% endif %}
+              {% if f.diarization.error %}<details class="technical-error"><summary>{{ t('Technical details') }}</summary><div>{{ f.diarization.error }}</div></details>{% endif %}
+              {% endif %}
+              {% for notice in notices %}{{ t(notice) }}{% if not loop.last %} {% endif %}{% endfor %}
+            </div>
+            {% if (f.has_audio or f.audio_on_demand) and not f.is_trash and not (retry.intent_id or retry.active or retry.failed) %}<button type="button" class="btn sec ws-stage-retry" hx-post="/file/{{ f.id }}/reprocess" hx-target="#reprocess-msg" hx-swap="innerHTML">{{ icon('rotate-cw') }}{{ t('Retry failed steps') }}</button>{% endif %}
+            <button type="button" class="ws-link-button" data-open-processing>{{ t('Processing details') }}</button>
+          </div>
+          {% endif %}
         </div>
       </div>
     </div>
@@ -165,7 +171,7 @@
       {% endif %}
       <div class="ws-chapter-card" data-chapter-card hidden>
         <button type="button" class="ws-chapter-back" data-transcript-collapse aria-label="{{ t('Back') }}">{{ icon('chevron-left') }}</button>
-        <button type="button" class="ws-m-play" data-m-play aria-label="{{ t('Play') }}">{{ icon('play') }}</button>
+        {% if f.has_audio or f.audio_on_demand %}<button type="button" class="ws-m-play" data-m-play aria-label="{{ t('Play') }}">{{ icon('play') }}</button>{% endif %}
         <span class="ws-chapter-text"><span class="ws-m-time" data-m-time>0:00</span><strong data-chapter-title></strong></span>
       </div>
       {% endif %}
@@ -180,7 +186,7 @@
         </div>
       </div>
       {% endif %}
-      {% if f.diarization.degraded %}
+      {% if f.diarization.degraded and not speaker_notice %}
       <div class="recording-alert ws-degraded" role="status" data-diarization-degraded>
         {{ icon('alert') }}
         <div class="recording-alert-body">
@@ -336,7 +342,7 @@
         <button type="button" class="icon-btn ws-stale-strip-unpin" data-stale-unpin aria-label="{{ t('Stop keeping this notice in view') }}" title="{{ t('Stop keeping this notice in view') }}">{{ icon('x') }}</button>
       </div>
       <div class="ws-note-head">
-        <div class="ws-provenance sub" data-note-provenance>{% if s.source in ('cloud', 'plaud') %}<span class="chip plaud-note-chip">Plaud</span> · {{ t('Read-only') }}{% else %}<span class="ws-prov-template">{{ icon('template') }}{{ s.template_name }}{% if s.template_version %} · v{{ s.template_version }}{% endif %}</span>{% if s.provider %}<span class="ws-prov-model" title="{{ t('Generated by') }}">{{ icon('sparkles') }}{{ s.provider }}{% if s.model %}:{{ s.model }}{% endif %}</span>{% endif %}{% if s.created_at %}<span>{{ s.created_ms | dt if s.created_ms else s.created_at }}</span>{% endif %}<span class="ws-prov-lineage">{{ t('Generated from') }} {{ lineage(s.lineage_label) }}{% if s.input_transcript_source %} · {{ s.input_transcript_source }}{% endif %}</span>{% if s.restored_from_revision %}<span>{{ t('restored from version') }} {{ s.restored_from_revision }}</span>{% endif %}{% endif %}</div>
+        <div class="ws-provenance sub" data-note-provenance>{% if s.source in ('cloud', 'plaud') %}<span class="chip plaud-note-chip">Plaud</span> · {{ t('Read-only') }}{% else %}<span class="ws-prov-template">{{ icon('template') }}{{ s.template_name }}{% if s.template_version %} · v{{ s.template_version }}{% endif %}</span>{% if s.provider %}<span class="ws-prov-model" title="{{ t('Generated by') }}">{{ icon('sparkles') }}{{ s.provider }}{% if s.model %}:{{ s.model }}{% endif %}</span>{% endif %}{% if s.created_at %}<span>{{ s.created_ms | dt if s.created_ms else s.created_at }}</span>{% endif %}<span class="ws-prov-lineage">{{ t('Generated from') }} {{ lineage(s.lineage_label) }}{% if s.input_transcript_source %} · {{ t(s.input_transcript_source) }}{% endif %}</span>{% if s.restored_from_revision %}<span>{{ t('restored from version') }} {{ s.restored_from_revision }}</span>{% endif %}{% endif %}</div>
         <div style="display:flex;gap:6px;align-items:center;flex:none">
           {% if s.source == 'local' %}
           <span class="sub note-save-state" data-note-save-state role="status" aria-live="polite"></span>
@@ -574,6 +580,9 @@
     <section id="persistent-player" class="recording-player ws-player" aria-label="{{ t('Audio player') }}">
       {% include "_focus_row.html" %}
       <audio id="player" preload="metadata" src="/audio/{{ f.id }}"></audio>
+      <div class="ws-audio-error" role="status" hidden>
+        {{ t('Audio unavailable') }} <button class="btn sec" type="button" data-retry-audio>{{ t('Retry') }}</button>
+      </div>
       <div class="ws-player-row">
         <div class="player-transport">
           <button class="player-skip" id="player-back" type="button" aria-label="{{ t('Back 15 seconds') }}" title="{{ t('Back 15 seconds') }}">{{ icon('rotate-ccw') }}<span aria-hidden="true">15</span></button>
@@ -658,10 +667,10 @@
       <h3 class="ws-gen-heading">{{ t('Select a template') }}</h3>
       <input class="search-input" type="search" id="note-template-filter" placeholder="{{ t('Search templates') }}" aria-label="{{ t('Search templates') }}" autocomplete="off">
       {% set template_categories = f.note_templates | map(attribute='category') | select | unique | list %}
-      {% if template_categories %}<div class="ws-template-cats" role="group" aria-label="{{ t('Categories') }}"><button type="button" class="ws-chip" data-template-category="" aria-pressed="true">{{ t('All') }}</button>{% for category in template_categories %}<button type="button" class="ws-chip" data-template-category="{{ category }}" aria-pressed="false">{{ category }}</button>{% endfor %}</div>{% endif %}
+      {% if template_categories %}<div class="ws-template-cats" role="group" aria-label="{{ t('Categories') }}"><button type="button" class="ws-chip" data-template-category="" aria-pressed="true">{{ t('All') }}</button>{% for category in template_categories %}<button type="button" class="ws-chip" data-template-category="{{ category }}" aria-pressed="false">{{ t(category) }}</button>{% endfor %}</div>{% endif %}
       <div class="ws-template-list" role="radiogroup" aria-label="{{ t('Note template') }}" id="note-template-cards">
         <label class="ws-template-card" data-template-card data-search="auto {{ t('Auto · choose from recording')|lower }}"><input type="radio" name="note-template-card" value="auto" {% if f.note_template_key == 'auto' %}checked{% endif %}><span><strong>{{ t('Auto') }}</strong><span class="sub">{{ t('Chooses a template from the recording content.') }}</span></span></label>
-        {% for template in f.note_templates %}<label class="ws-template-card" data-template-card data-category="{{ template.category or '' }}" data-search="{{ (template.name ~ ' ' ~ (template.description or '') ~ ' ' ~ (template.category or ''))|lower }}"><input type="radio" name="note-template-card" value="{{ template.key }}" {% if template.key == f.note_template_key %}checked{% endif %}><span><strong>{{ template.name }}</strong> <span class="chip">v{{ template.version }}</span>{% if template.category %} <span class="chip">{{ template.category }}</span>{% endif %}{% if template.description %}<span class="sub">{{ template.description }}</span>{% endif %}</span></label>{% endfor %}
+        {% for template in f.note_templates %}<label class="ws-template-card" data-template-card data-category="{{ template.category or '' }}" data-search="{{ (template.name ~ ' ' ~ (template.description or '') ~ ' ' ~ (template.category or '') ~ ' ' ~ (t(template.category) if template.category else ''))|lower }}"><input type="radio" name="note-template-card" value="{{ template.key }}" {% if template.key == f.note_template_key %}checked{% endif %}><span><strong>{{ template.name }}</strong> <span class="chip">v{{ template.version }}</span>{% if template.category %} <span class="chip">{{ t(template.category) }}</span>{% endif %}{% if template.description %}<span class="sub">{{ template.description }}</span>{% endif %}</span></label>{% endfor %}
         <p class="sub" data-template-empty hidden>{{ t('No templates match.') }}</p>
       </div>
       <div class="notes-template-control" hidden>

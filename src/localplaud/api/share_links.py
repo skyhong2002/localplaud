@@ -207,7 +207,7 @@ def public_share(request: Request, token: str):
             ordered = sorted(recording.summaries, key=lambda item: (item.template, item.id))
             notes = [
                 {
-                    "title": summary.title,
+                    "title": (summary.template_snapshot or {}).get("name") or summary.title,
                     "template": summary.template,
                     "content_md": summary.content_md,
                     "imported": False,
@@ -223,7 +223,7 @@ def public_share(request: Request, token: str):
             if options.plaud_artifacts:
                 notes += [
                     {
-                        "title": summary.title,
+                        "title": (summary.template_snapshot or {}).get("name") or summary.title,
                         "template": summary.template,
                         "content_md": summary.content_md,
                         "imported": True,
@@ -231,6 +231,14 @@ def public_share(request: Request, token: str):
                     for summary in ordered
                     if summary.source in {"cloud", "plaud"}
                 ]
+        # Generated notes often start with the same title as the recording.
+        # Remove only that exact leading heading, leaving the stored note intact.
+        for note in notes:
+            if note["title"] == recording.display_title:
+                note["title"] = None
+            first, _, rest = note["content_md"].lstrip().partition("\n")
+            if first.strip() == f"# {recording.display_title}" and rest.strip():
+                note["content_md"] = rest
         preferences = get_workspace_preferences(session)
         link.last_used_at = datetime.now(UTC)
         context = {

@@ -379,7 +379,10 @@ def test_product_pages_use_centered_responsive_layout(monkeypatch, tmp_path):
         assert '<main class="main"><div class="content"' in response.text
         page = with_assets(c, response)
         assert ".main { flex: 1; min-width: 0; overflow-y: auto; background: var(--c-bg); }" in page
-        assert ".main > .content { width: 100%; margin: 0 auto; padding: 48px 40px 80px; }" in page
+        assert (
+            ".main > .content { width: 100%; max-width: calc(var(--content-w) + 80px);"
+            " margin: 0 auto; padding: 48px 40px 80px; }"
+        ) in page
         assert ".main > .content, .page-frame, .library-inner { padding: 20px 16px 40px; }" in page
 
 
@@ -1242,7 +1245,7 @@ def test_detail_workspace_uses_traditional_chinese_locale(monkeypatch, tmp_path)
         library = c.get("/")
     assert page.status_code == 200
     assert '<html lang="zh-Hant-TW"' in page.text
-    subtitle_help = "SRT 和 VTT 一律保留字幕時間碼。所有格式都可關閉語者標籤。"
+    subtitle_help = "SRT 和 VTT 一律保留字幕時間碼。所有格式都可關閉講者標籤。"
     assert subtitle_help in page.text and subtitle_help in library.text
     assert "const tr=window.localplaudT" in page.text
     assert "output.textContent=tr('Removing local data…')" in page.text
@@ -1513,7 +1516,8 @@ def test_settings_editor_renders_models_and_profile_builder(monkeypatch, tmp_pat
     ):
         assert f'href="#{target}"' in r.text
         assert f'id="{target}"' in r.text
-    assert ".settings-page{max-width:1180px!important}" in r.text
+    # Settings shares the page frame of every other product page.
+    assert "max-width:1180px" not in r.text
     assert "grid-template-columns:180px minmax(0,1fr)" in r.text
     assert "@media(max-width:820px)" in r.text
     assert "<script>\n(()=>{\nconst CONNECTIONS=" in r.text

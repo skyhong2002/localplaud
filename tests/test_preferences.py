@@ -364,8 +364,11 @@ def test_appearance_defaults_to_system_and_settings_offers_the_control(monkeypat
     ).read_text(encoding="utf-8")
     assert "dataset.appearanceMode || 'system'" in app_js
     assert "mode = 'system';" in app_js
-    for standalone in ("login.html", "share.html"):
-        source = (
-            Path(__file__).parents[1] / "src/localplaud/api/templates" / standalone
-        ).read_text(encoding="utf-8")
-        assert ":root[data-appearance=\"dark\"]" in source
+    # Password and account sign-in share the same theme bootstrap and CSS.
+    api = Path(__file__).parents[1] / "src/localplaud/api"
+    assert 'extends "auth_base.html"' in (api / "templates/login.html").read_text()
+    auth = (api / "templates/auth_base.html").read_text()
+    assert "localStorage.getItem('localplaud:appearance')||'system'" in auth
+    assert "static_url('css/app.css')" in auth
+    for source in (api / "static/css/app.css", api / "templates/share.html"):
+        assert ':root[data-appearance="dark"]' in source.read_text(encoding="utf-8")

@@ -84,7 +84,7 @@
     <div class="menu-wrap" style="display:block">
       <button class="ws-switch" id="workspace-menu-button" type="button" data-menu="workspace-menu" aria-haspopup="menu" aria-expanded="false" aria-controls="workspace-menu"><span class="ws-avatar" aria-hidden="true">{{ workspace_preferences.workspace_name | initials }}</span><span class="ws-name">{{ workspace_preferences.workspace_name }}</span>{{ icon('chevron-down', 'sm') }}</button>
       <div class="menu ws-menu" id="workspace-menu" role="menu" aria-labelledby="workspace-menu-button" hidden>
-        <div class="ws-menu-head"><span class="ws-avatar" aria-hidden="true">{{ workspace_preferences.workspace_name | initials }}</span><span class="truncate"><strong class="t-strong">{{ workspace_preferences.workspace_name }}</strong><br><span class="t-meta">{{ t('Self-hosted workspace') }}</span></span></div>
+        <div class="ws-menu-head" role="presentation"><span class="ws-avatar" aria-hidden="true">{{ workspace_preferences.workspace_name | initials }}</span><span class="truncate"><strong class="t-strong">{{ workspace_preferences.workspace_name }}</strong><br><span class="t-meta">{{ t('Self-hosted workspace') }}</span></span></div>
         <div class="menu-sep"></div>
         {% if account_user|default(None) %}
         <div class="menu-label">{{ account_user.username }} · {{ '擁有者' if account_user.role == 'owner' else '成員' }}</div>
@@ -98,9 +98,9 @@
         <div class="menu-sep"></div>
         <div class="menu-label" id="appearance-label">{{ t('Appearance') }}</div>
         <div class="appearance-row"><div class="segmented" role="group" aria-labelledby="appearance-label">
-          <button type="button" data-appearance-set="light" aria-pressed="false">{{ icon('sun', 'xs') }}{{ t('Light') }}</button>
-          <button type="button" data-appearance-set="dark" aria-pressed="false">{{ icon('moon', 'xs') }}{{ t('Dark') }}</button>
-          <button type="button" data-appearance-set="system" aria-pressed="false">{{ icon('monitor', 'xs') }}{{ t('Auto') }}</button>
+          <button type="button" role="menuitemradio" data-appearance-set="light" aria-checked="false">{{ icon('sun', 'xs') }}{{ t('Light') }}</button>
+          <button type="button" role="menuitemradio" data-appearance-set="dark" aria-checked="false">{{ icon('moon', 'xs') }}{{ t('Dark') }}</button>
+          <button type="button" role="menuitemradio" data-appearance-set="system" aria-checked="false">{{ icon('monitor', 'xs') }}{{ t('Auto') }}</button>
         </div></div>
         <button class="menu-item" role="menuitem" type="button" data-dialog-open="shortcuts-dialog">{{ icon('keyboard') }}{{ t('Keyboard shortcuts') }}<span class="menu-hint">?</span></button>
         {% if web_login_configured %}<div class="menu-sep"></div><form method="post" action="/logout"><button class="menu-item" role="menuitem" type="submit">{{ icon('log-out') }}{{ t('Log out') }}</button></form>{% endif %}

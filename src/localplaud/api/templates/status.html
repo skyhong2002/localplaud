@@ -1,86 +1,84 @@
 {% extends "base.html" %}
-{% block title %}Status — localplaud{% endblock %}
+{% block title %}{{ t('Status') }} — localplaud{% endblock %}
 {% block body %}
 <div class="content"><div class="pane-inner">
-<h1 class="page">{{ t('Status') }}</h1>
+<header class="sf-page-head"><div><h1 class="page">{{ t('Status') }}</h1><p class="sub sf-page-sub">{{ t('What this workspace is processing, and which local services it can reach.') }}</p></div></header>
 
 <div class="stats">
-  <div class="tile"><div class="k">{{ t('Recordings') }}</div><div class="v">{{ stats.total }}</div></div>
-  <div class="tile"><div class="k">{{ t('Processed') }}</div><div class="v">{{ stats.done }}</div></div>
-  <div class="tile"><div class="k">{{ t('In progress') }}</div><div class="v">{{ stats.processing }}</div></div>
-  <div class="tile"><div class="k">{{ t('Total audio') }}</div><div class="v">{{ stats.hours }}<small> h</small></div></div>
+  <a class="tile" href="/"><div class="k">{{ t('Recordings') }}</div><div class="v">{{ stats.total }}</div></a>
+  <a class="tile" href="/?state=done"><div class="k">{{ t('Processed') }}</div><div class="v">{{ stats.done }}</div></a>
+  <a class="tile" href="/?state=generating"><div class="k">{{ t('In progress') }}</div><div class="v">{{ stats.processing }}</div></a>
+  <div class="tile"><div class="k">{{ t('Total audio') }}</div><div class="v">{{ stats.hours }}<small> {{ t('hours') }}</small></div></div>
 </div>
 <div class="sub status-usage">{{ usage_totals.attempts }} {{ t('recorded stage attempts') }} · {{ usage_totals.latency_hours }} {{ t('execution hours') }}{% if usage_totals.estimated_cost_usd %} · {{ t('estimated provider cost') }} ${{ usage_totals.estimated_cost_usd }}{% else %} · {{ t('no priced provider usage recorded') }}{% endif %}</div>
 
-<div class="status-cols">
-  <div class="panel">
-    <strong>{{ t('Environment') }}</strong>
-    <div class="status-list">
-      {% for c in checks %}
-      <div class="status-check">
-        <span class="status-check-name">{{ c.name }}</span>
-        {% if c.detail %}<span class="sub status-check-detail">{{ c.detail }}</span>{% endif %}
-        <span class="status-check-mark {% if c.ok %}ok{% else %}bad{% endif %}">{% if c.ok %}{{ icon('check', 'sm') }}{% else %}{{ icon('x', 'sm') }}{% endif %}</span>
-      </div>
-      {% endfor %}
-    </div>
-  </div>
+{% if stage_issues %}
+<section class="panel status-panel" aria-labelledby="status-issues-title">
+  <h2 class="status-title" id="status-issues-title">{{ t('Needs attention') }}</h2>
+  <ul class="status-issues">
+    {% for issue in stage_issues %}
+    <li>
+      <div class="status-issue-head"><a href="/file/{{ issue.file_id }}">{{ issue.filename }}</a><span class="st {{ issue.status }}">{{ t(issue.stage) }} · {{ t(issue.status) }}</span></div>
+      {% if issue.error %}<details class="status-detail"><summary>{{ t('Technical details') }}</summary><p>{{ issue.error }}</p></details>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
 
-  <div class="panel">
-    <strong>{{ t('Pipeline') }}</strong>
-    <div class="status-list">
-      {% for name, count in status_rows %}
-      <div class="status-row">
-        <span class="st {{ name }}">{{ name }}</span>
-        <span class="status-count">{{ count }}</span>
-      </div>
+<div class="status-cols">
+  <section class="panel" aria-labelledby="status-env-title">
+    <h2 class="status-title" id="status-env-title">{{ t('Environment') }}</h2>
+    <ul class="status-list">
+      {% for c in checks %}
+      {%- set role, _, provider = c.name.partition(' · ') -%}
+      <li class="status-check">
+        <span class="status-check-name">{{ t(role) }}{% if provider %} <code>{{ provider }}</code>{% endif %}</span>
+        <span class="status-check-mark {% if c.ok %}ok{% else %}bad{% endif %}">{{ icon('check' if c.ok else 'x', 'sm') }}{{ t('Available') if c.ok else t('Not available') }}</span>
+        {% if c.detail and not c.ok %}<details class="status-detail"><summary>{{ t('Technical details') }}</summary><p>{{ c.detail }}</p></details>{% endif %}
+      </li>
       {% endfor %}
-    </div>
-  </div>
+    </ul>
+    {% if not account_user|default(None) or account_user.role == 'owner' %}<a class="btn sec btn-sm status-action" href="/settings#connections">{{ t('Open provider settings') }}</a>{% endif %}
+  </section>
+
+  <section class="panel" aria-labelledby="status-pipeline-title">
+    <h2 class="status-title" id="status-pipeline-title">{{ t('Pipeline') }}</h2>
+    <ul class="status-list">
+      {% for name, count in status_rows %}
+      <li class="status-row{% if not count %} is-zero{% endif %}"><span class="st {{ name }}">{{ t(name) }}</span><span class="status-count">{{ count }}</span></li>
+      {% endfor %}
+    </ul>
+  </section>
 </div>
 
 {% if stage_rows %}
-<div class="panel status-panel">
-  <strong>{{ t('Processing stages') }}</strong>
+<section class="panel status-panel" aria-labelledby="status-stages-title">
+  <h2 class="status-title" id="status-stages-title">{{ t('Processing stages') }}</h2>
   <div class="status-stage-grid">
-    {% for stage, state, count in stage_rows %}
-    <div class="status-row">
-      <span class="status-stage">{{ stage }} <span class="st {{ state }}">{{ state }}</span></span>
-      <span class="status-count">{{ count }}</span>
+    {% for group in stage_rows | groupby(0) %}
+    <div class="status-stage">
+      <span class="status-stage-name">{{ t(group.grouper) }}</span>
+      <span class="status-stage-states">{% for _stage, state, count in group.list %}<span class="st {{ 'done' if state == 'completed' else ('processing' if state == 'running' else state) }}">{{ t(state) }} {{ count }}</span>{% endfor %}</span>
     </div>
     {% endfor %}
   </div>
-</div>
+</section>
 {% endif %}
 
-{% if stage_issues %}
-<div class="panel status-panel">
-  <strong>{{ t('Needs attention') }}</strong>
-  <div class="status-list status-issues">
-    {% for issue in stage_issues %}
-    <div>
-      <a href="/file/{{ issue.file_id }}">{{ issue.filename }}</a>
-      · {{ issue.stage }} <span class="st {{ issue.status }}">{{ issue.status }}</span>
-      {% if issue.error %}<div class="sub status-issue-error">{{ issue.error }}</div>{% endif %}
-    </div>
-    {% endfor %}
-  </div>
-</div>
-{% endif %}
-
-<div class="panel status-panel">
-  <strong>{{ t('Configuration') }}</strong>
+<section class="panel status-panel" aria-labelledby="status-config-title">
+  <h2 class="status-title" id="status-config-title">{{ t('Configuration') }}</h2>
   <div class="status-config">
     <div><span class="sub">ASR</span><br><code>{{ cfg.asr }}</code></div>
     <div><span class="sub">LLM</span><br><code>{{ cfg.llm }}</code></div>
     <div><span class="sub">{{ t('Automatic processing') }}</span><br><code>{{ t(cfg.auto_process) }}</code></div>
     <div><span class="sub">{{ t('Embeddings') }}</span><br><code>{{ cfg.embeddings }}</code></div>
     <div><span class="sub">{{ t('Diarize') }}</span><br><code>{{ cfg.diarize }}</code></div>
-    <div><span class="sub">{{ t('Summary template') }}</span><br><code>{{ cfg.summary_template }}</code></div>
+    <div><span class="sub">{{ t('Summary template') }}</span><br><code>{{ t('Auto') if cfg.summary_template == 'auto' else cfg.summary_template }}</code></div>
     <div><span class="sub">{{ t('Files per cycle') }}</span><br><code>{{ cfg.files_per_cycle }}</code></div>
     <div><span class="sub">{{ t('Retry policy') }}</span><br><code>{{ cfg.retry_policy }}</code></div>
     <div><span class="sub">{{ t('Poll interval') }}</span><br><code>{{ cfg.poll_interval }}s</code></div>
   </div>
-</div>
+</section>
 </div></div>
 {% endblock %}

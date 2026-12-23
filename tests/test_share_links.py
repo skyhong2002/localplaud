@@ -484,3 +484,106 @@ def test_page_view_updates_last_used_at(clients):
     assert public.get(_share_path(created)).status_code == 200
     used = authenticated.get("/api/files/recording/share-link").json()["last_used_at"]
     assert used is not None
+
+
+def test_missing_share_html_is_private_and_indistinguishable(clients):
+    owner, public, tmp_path = clients
+    _seed_recording(tmp_path)
+    path = _share_path(_create_link(owner))
+    owner.delete("/api/files/recording/share-link")
+    headers = {"accept": "text/html", "accept-language": "zh-TW"}
+    page = public.get(path, headers=headers)
+    assert page.status_code == 404
+    assert page.text == public.get("/share/invalid", headers=headers).text
+    assert '<html lang="zh-Hant-TW"' in page.text
+    assert "無法使用此分享連結" in page.text
+    assert "Local weekly sync" not in page.text and path not in page.text
+    assert '<a href="/' not in page.text and 'href="/login"' not in page.text
+    assert public.get(path + "/audio", headers=headers).json() == {"detail": "Not Found"}
+    assert public.get(path).json() == {"detail": "Not Found"}
+    head = public.head(path, headers=headers)
+    assert head.status_code == 404 and head.headers["content-type"] == "application/json"
+
+
+def test_share_template_names_and_read_only_transcript(clients):
+    from sqlalchemy import select
+
+    from localplaud.db.models import Summary
+    from localplaud.db.session import session_scope
+
+    owner, public, tmp_path = clients
+    _seed_recording(tmp_path)
+    with session_scope() as db:
+        summary = db.scalar(select(Summary).where(Summary.template == "meeting"))
+        summary.title = "Local weekly sync"
+        summary.template_snapshot = {"name": "Minutes"}
+        summary.content_md = "# Local weekly sync\n\n## Agenda\nOriginal text"
+        db.add(Summary(
+            file_id="recording", template="tasks", title=summary.title,
+            template_snapshot={"name": "Tasks"}, content_md="# Other heading",
+            source="local", input_transcript_source="local",
+        ))
+    link = owner.post("/api/files/recording/share-link", json={"options": {"audio": False}})
+    html = public.get(_share_path(link.json())).text
+    assert ">Minutes</button>" in html and ">Tasks</button>" in html
+    assert "<h1>Local weekly sync</h1>" not in html
+    assert "Original text" in html and "Other heading" in html
+    assert '<div class="segment"' in html and 'id="shared-audio"' not in html
+
+
+def test_browser_error_pages_preserve_api_and_partial_responses(clients):
+    client, public, _ = clients
+    headers = {"accept": "text/html"}
+    unknown = client.get("/unknown", headers=headers)
+    assert unknown.status_code == 404 and "<h1>Page not found</h1>" in unknown.text
+    for path in ("/file/missing", "/file/missing?workspace=true"):
+        page = client.get(path, headers=headers)
+        assert page.status_code == 404 and "<h1>Recording not found</h1>" in page.text
+        assert 'href="/home"' in page.text and 'href="/"' in page.text
+        assert client.get(path).text == "Not found"
+        assert client.get(path, headers={**headers, "HX-Request": "true"}).text == "Not found"
+    assert client.get("/unknown", headers={**headers, "HX-Request": "true"}).json() == {
+        "detail": "Not Found"
+    }
+    for non_document in ({"accept": "text/html;q=0, application/json"},
+                         {**headers, "Sec-Fetch-Dest": "empty"}):
+        assert client.get("/unknown", headers=non_document).json() == {"detail": "Not Found"}
+    for path in ("/api/missing", "/audio/missing", "/file/missing/export/audio"):
+        original = client.get(path)
+        html = client.get(path, headers=headers)
+        assert original.status_code == html.status_code == 404
+        assert original.content == html.content
+        assert html.headers["content-type"] == "application/json"
+    login = public.post("/login", data={"password": "wrong", "next": "/home"})
+    assert login.status_code == 401 and 'aria-describedby="login-error"' in login.text
+    assert 'name="next" value="/home"' in login.text
+
+
+def test_public_errors_do_not_expose_details_or_redirect_to_private_app(clients, monkeypatch):
+    from fastapi import HTTPException
+    from fastapi.testclient import TestClient
+
+    from localplaud.api import share_links
+    from localplaud.api.app import app
+
+    def fail(*args):
+        raise RuntimeError("private information")
+
+    monkeypatch.setattr(share_links, "_public_link", fail)
+    headers = {"accept": "text/html"}
+    public = TestClient(app, raise_server_exceptions=False)
+    error = public.get("/share/test", headers=headers)
+    assert error.status_code == 500
+    assert "This page could not load" in error.text
+    assert "private information" not in error.text and 'href="/home"' not in error.text
+    assert public.get("/share/test").text == "Internal Server Error"
+    assert public.get("/share/test/audio", headers=headers).text == "Internal Server Error"
+
+    def deny(*args):
+        raise HTTPException(403, "private information")
+
+    monkeypatch.setattr(share_links, "_public_link", deny)
+    denied = public.get("/share/test", headers=headers)
+    assert denied.status_code == 403 and "This link is unavailable" in denied.text
+    assert "private information" not in denied.text
+    assert public.get("/share/test").json() == {"detail": "private information"}

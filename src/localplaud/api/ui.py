@@ -180,6 +180,16 @@ def asset_version() -> str:
     return digest.hexdigest()[:10]
 
 
+def iso_ms(value: str | None) -> int | None:
+    """Epoch milliseconds of a stored ISO timestamp (naive values are UTC)."""
+    from datetime import UTC, datetime
+
+    if not value:
+        return None
+    moment = datetime.fromisoformat(value)
+    return int((moment if moment.tzinfo else moment.replace(tzinfo=UTC)).timestamp() * 1000)
+
+
 def register(env) -> None:
     env.globals["static_url"] = static_url
     env.globals["icon"] = icon
@@ -187,4 +197,5 @@ def register(env) -> None:
     env.filters["dur_short"] = dur_short
     env.filters["dt_rel"] = pass_context(_dt_rel)
     env.filters["initials"] = initials
+    env.filters["iso_ms"] = iso_ms
     env.globals["recording_state"] = recording_state

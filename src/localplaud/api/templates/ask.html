@@ -49,7 +49,7 @@
             {% if not index_stats.total_recordings %}
             <div class="sf-ask-firstrun"><p class="sf-muted">{{ t('Your library is empty. Import audio or sync from Plaud, and Ask can answer once recordings are processed.') }}</p><button class="btn" type="button" data-open-import="device">{{ icon('upload', 'sm') }}{{ t('Import audio') }}</button></div>
             {% elif not index_stats.indexed_recordings %}
-            <div class="sf-notice sf-notice-warn" role="status"><p>{{ t('No recordings are indexed yet. Ask can answer once processing has built the search index.') }}</p><a href="/status">{{ t('Check processing and index status') }}</a></div>
+            <div class="sf-ask-firstrun"><p class="sf-muted">{{ t('No recordings are indexed yet. Ask can answer once processing has built the search index.') }}</p><a class="btn sec" href="/status">{{ t('Check processing and index status') }}</a></div>
             {% else %}
             <div class="sf-suggest" role="list" aria-label="{{ t('Suggested questions') }}">
               {% for chip in ["What decisions were made recently?", "Show action items across recordings", "What themes keep recurring?"] %}

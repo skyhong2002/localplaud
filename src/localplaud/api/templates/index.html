@@ -231,7 +231,7 @@
       </ul>
       <div class="empty-actions"><a class="btn sec filtered-empty-reset" href="/?sort={{ lib.sort }}&amp;dir={{ lib.dir }}&amp;view={{ lib.view if lib.view in ('recordings', 'imports') else 'all' }}">{{ icon('undo', 'sm') }}{{ t('Clear all filters') }}</a></div>
     {% elif lib.view in ('recordings', 'imports') %}
-      {{ icon('upload' if lib.view == 'imports' else 'mic') }}<p class="empty-title">{{ t('No imports yet') if lib.view == 'imports' else t('No recordings yet.') }}</p>
+      {{ icon('upload' if lib.view == 'imports' else 'mic') }}<p class="empty-title">{{ t('No imports yet') if lib.view == 'imports' else t('No recordings yet') }}</p>
       <p class="empty-body">{{ t('Audio files you import appear here.') if lib.view == 'imports' else t('Known recorder and app captures appear here. Older recordings with an unknown source are still in All files.') }}</p>
       <div class="empty-actions">
         {% if lib.view == 'imports' %}<button class="btn" type="button" data-open-import="device">{{ icon('upload', 'sm') }}{{ t('Import audio') }}</button>
@@ -239,8 +239,8 @@
         <a class="btn sec" href="/">{{ t('All files') }}</a>
       </div>
     {% else %}
-      {{ icon('waveform') }}<p class="empty-title">{{ t('No recordings yet.') }}</p>
-      <p class="empty-body">{{ t('Connect the official Plaud API or MCP in Settings, then import your library.') }}</p>
+      {{ icon('waveform') }}<p class="empty-title">{{ t('No recordings yet') }}</p>
+      <p class="empty-body">{{ t('Record with your Plaud device as usual. New uploads appear here and are processed locally. You can also add an audio file.') }}</p>
       <div class="empty-actions"><button class="btn" type="button" data-open-import="device">{{ icon('upload', 'sm') }}{{ t('Import audio') }}</button><button class="btn sec" type="button" data-open-import="plaud">{{ icon('cloud', 'sm') }}{{ t('Import from Plaud') }}</button></div>
     {% endif %}
   </div>

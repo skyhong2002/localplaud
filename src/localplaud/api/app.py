@@ -20,6 +20,7 @@ from urllib.parse import parse_qs, parse_qsl, quote, urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, Form, HTTPException, Request
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import (
     FileResponse,
     HTMLResponse,
@@ -34,6 +35,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.orm import aliased, lazyload
 from starlette.background import BackgroundTask
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from ..ask_skills import get_ask_skill, list_ask_skills
 from ..ask_threads import thread_to_dict
@@ -225,6 +227,66 @@ def _safe_next(value: str | None) -> str:
 
 def _is_browser_navigation(request: Request) -> bool:
     return request.method == "GET" and "text/html" in request.headers.get("accept", "")
+
+
+def _wants_error_page(request: Request) -> bool:
+    path = request.url.path
+    return (
+        _is_browser_navigation(request)
+        and request.headers.get("sec-fetch-dest", "document") in {"document", "iframe"}
+        and not re.search(r"text/html[^,]*;\s*q=0(?:\.0*)?\s*(?:[,;]|$)", request.headers["accept"])
+        and request.headers.get("hx-request", "").lower() != "true"
+        and path not in {"/api", "/audio"}
+        and not path.startswith(("/api/", "/audio/", "/static/"))
+        and "/export/" not in path
+        and not re.fullmatch(r"/share/[^/]+/audio", path)
+    )
+
+
+def _error_page(request: Request, status: int) -> Response:
+    path = request.url.path
+    public = path == "/share" or path.startswith("/share/")
+    # Never look up a workspace by a failed share token. A server error must
+    # also render without depending on a working database.
+    if public or status == 500:
+        chinese = request.headers.get("accept-language", "").lower().startswith("zh")
+        locale = "zh-Hant-TW" if chinese else "en"
+    else:
+        with session_scope() as session:
+            locale = get_workspace_preferences(session)["locale"]
+    return templates.TemplateResponse(
+        request=request,
+        name="error.html",
+        status_code=status,
+        headers={"Cache-Control": NO_STORE, "X-Robots-Tag": "noindex, nofollow"},
+        context={
+            "status": status,
+            "public": public,
+            "recording": path.startswith("/file/"),
+            "locale": locale,
+            "t": translator(locale),
+        },
+    )
+
+
+@app.exception_handler(StarletteHTTPException)
+async def _http_error(request: Request, exc: StarletteHTTPException):
+    if exc.status_code in {403, 404, 500} and _wants_error_page(request):
+        return _error_page(request, exc.status_code)
+    return await http_exception_handler(request, exc)
+
+
+@app.exception_handler(500)
+async def _server_error(request: Request, exc: Exception):
+    if _wants_error_page(request):
+        return _error_page(request, 500)
+    return Response("Internal Server Error", status_code=500, media_type="text/plain")
+
+
+def _missing_recording(request: Request) -> Response:
+    if _wants_error_page(request):
+        return _error_page(request, 404)
+    return HTMLResponse("Not found", status_code=404)
 
 
 def _login_context(next_path: str, error: bool) -> dict:
@@ -2340,12 +2402,6 @@ def home(request: Request):
             )
             or 0
         )
-        audio_local = (
-            session.scalar(
-                select(func.count()).select_from(PlaudFile).where(PlaudFile.audio_path.is_not(None))
-            )
-            or 0
-        )
         import_run = session.scalar(
             select(ImportRun).order_by(ImportRun.created_at.desc()).limit(1)
         )
@@ -2408,7 +2464,6 @@ def home(request: Request):
         "home_templates": home_templates,
         "stats": stats,
         "metadata_only": metadata_only,
-        "audio_local": audio_local,
         "import_run": (
             {
                 "status": import_run.status,
@@ -3782,7 +3837,7 @@ def file_detail(
         with session_scope() as session:
             row = session.get(PlaudFile, file_id)
             if row is None:
-                return HTMLResponse("Not found", status_code=404)
+                return _missing_recording(request)
             shell_file = {
                 "id": row.id,
                 "filename": row.display_title,
@@ -3808,7 +3863,7 @@ def file_detail(
     with session_scope() as session:
         r = session.get(PlaudFile, file_id)
         if r is None:
-            return HTMLResponse("Not found", status_code=404)
+            return _missing_recording(request)
         # Default template first, then the rest.
         stale_stages = {run.stage for run in r.stage_runs if (run.detail or {}).get("stale")}
         # A locally generated mind map hidden by staleness is out of date, not
@@ -4371,10 +4426,7 @@ def status_page(request: Request):
         )
         recent_stage_issues = list(
             session.execute(
-                select(
-                    StageRun,
-                    func.coalesce(PlaudFile.local_title, PlaudFile.filename),
-                )
+                select(StageRun, PlaudFile)
                 .join(PlaudFile, PlaudFile.id == StageRun.file_id)
                 .where(StageRun.status.in_([StageStatus.degraded, StageStatus.failed]))
                 .order_by(StageRun.updated_at.desc())
@@ -4388,6 +4440,16 @@ def status_page(request: Request):
                 func.count(StageAttempt.id),
             )
         ).one()
+        stage_issues = [
+            {
+                "file_id": run.file_id,
+                "filename": recording.display_title,
+                "stage": run.stage.value,
+                "status": run.status.value,
+                "error": run.error,
+            }
+            for run, recording in recent_stage_issues
+        ]
         auto_process_new_recordings = get_workspace_preferences(session)[
             "auto_process_new_recordings"
         ]
@@ -4413,16 +4475,7 @@ def status_page(request: Request):
         "checks": checks,
         "cfg": cfg,
         "stage_rows": [(stage.value, state.value, count) for stage, state, count in stage_counts],
-        "stage_issues": [
-            {
-                "file_id": run.file_id,
-                "filename": filename or run.file_id[:12],
-                "stage": run.stage.value,
-                "status": run.status.value,
-                "error": run.error,
-            }
-            for run, filename in recent_stage_issues
-        ],
+        "stage_issues": stage_issues,
         "usage_totals": {
             "estimated_cost_usd": round(float(usage_totals[0]), 4),
             "latency_hours": round(float(usage_totals[1]) / 3_600_000, 2),

@@ -1,5 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ f.filename }} — localplaud{% endblock %}
+{% block page_head %}<link rel="stylesheet" href="{{ static_url('css/recording.css') }}">{% endblock %}
+{% block mobile_topbar %}{% endblock %}
 {% block body %}
 <div class="shell recording-shell progressive-shell" aria-busy="true">
   <header class="detail-topbar">
@@ -28,7 +30,9 @@
     <header class="recording-header loading-recording-header">
       <div class="sub">{{ f.start_time_ms | dt }} · {{ f.duration_ms | dur }} · <span class="st {{ f.status }}">{{ t(f.status) }}</span></div>
     </header>
-    <div class="skeleton-player" aria-label="{{ t('Loading recording…') }}"><span class="skeleton-play"></span><span class="skeleton-wave"></span><span class="skeleton-time"></span></div>
+    {% if f.status not in ('metadata_only', 'discovered', 'downloading') %}
+    <div class="skeleton-player" role="status" aria-label="{{ t('Loading recording…') }}"><span class="skeleton-play"></span><span class="skeleton-wave"></span><span class="skeleton-time"></span></div>
+    {% endif %}
     <div class="skeleton-tabs"><span></span><span></span><span></span><span></span></div>
     <div class="skeleton-transcript">
       {% for width in [85,68,92,74,88,61,80] %}<div><span class="skeleton-avatar"></span><span class="skeleton-line" style="width:{{ width }}%"></span></div>{% endfor %}

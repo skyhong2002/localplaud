@@ -6,7 +6,7 @@
 {% if error %}<div class="alert error" role="alert">{{ error }}</div>{% endif %}
 {% if notice %}<div class="alert success" role="status">{{ notice }}</div>{% endif %}
 {% if account_user.status == 'pending' %}
-<section class="pending-panel" aria-labelledby="pending-title"><span class="status-dot" aria-hidden="true"></span><div><h2 id="pending-title">等待擁有者核准</h2><p>你的帳號已建立。核准後，你會有一個只屬於自己的工作區，可以連結自己的 Plaud 帳號。</p><p class="field-help">目前無法查看錄音、筆記、搜尋結果或使用 Ask。</p><a class="btn sec" href="/account">重新整理狀態</a></div></section>
+<section class="pending-panel" aria-labelledby="pending-title"><span class="status-dot" aria-hidden="true"></span><div><h2 id="pending-title">等待擁有者核准</h2><p>你的帳號已建立。核准後，你會有一個只屬於自己的工作區，可以連結自己的 Plaud 帳號。</p><p class="field-help">目前無法查看錄音、筆記、搜尋結果或使用詢問功能。</p><a class="btn sec" href="/account">重新整理狀態</a></div></section>
 {% endif %}
 <div class="account-grid">
 <section class="panel"><h2>登入方式</h2><dl class="identity"><div><dt>帳號名稱</dt><dd>{{ account_user.username }}</dd></div><div><dt>Email</dt><dd>{{ account_user.email }}</dd></div><div><dt>Google</dt><dd>{{ '已連結' if google_linked else '尚未連結' }}</dd></div><div><dt>本地密碼</dt><dd>{{ '已設定' if has_password else '尚未設定' }}</dd></div></dl>
@@ -20,7 +20,11 @@
 <button class="btn" type="submit">儲存密碼</button>
 </form></section>
 <section class="panel sessions-panel"><h2>登入中的裝置</h2><p class="sub small">若有不認識的裝置，請撤銷該次登入。</p>
-<div class="sessions">{% for item in sessions %}<div class="session"><div class="session-detail"><strong>{{ '目前裝置' if item.current else '瀏覽器' }}</strong><p class="agent-label">{{ item.user_agent or '未知瀏覽器' }}</p><p class="field-help">最近使用：{{ item.last_seen_at[:16]|replace('T', ' ') }} UTC · 到期：{{ item.expires_at[:10] }}</p></div><form method="post" action="/account/sessions/{{ item.id }}/revoke" data-confirm="{{ '撤銷後會登出目前裝置，確定繼續？' if item.current else '確定撤銷這個裝置的登入？' }}"><button class="btn sec" type="submit">{{ '登出' if item.current else '撤銷' }}</button></form></div>{% else %}<p class="sub">目前沒有登入中的裝置。</p>{% endfor %}</div>
+<div class="sessions">{% for item in sessions %}<div class="session"><div class="session-detail">
+  <strong>{{ item.device }}</strong> {% if item.current %}<span class="chip">目前裝置</span>{% endif %}
+  <p class="field-help">最近使用：<time datetime="{{ item.last_seen_at }}">{{ item.last_seen_at[:16]|replace('T', ' ') }} UTC</time> · 到期：<time datetime="{{ item.expires_at }}">{{ item.expires_at[:16]|replace('T', ' ') }} UTC</time></p>
+  {% if item.user_agent %}<details class="agent-label"><summary>瀏覽器詳細資料</summary>{{ item.user_agent }}</details>{% endif %}
+</div><form method="post" action="/account/sessions/{{ item.id }}/revoke" data-confirm="{{ '撤銷後會登出目前裝置，確定繼續？' if item.current else '確定撤銷這個裝置的登入？' }}"><button class="btn sec" type="submit">{{ '登出' if item.current else '撤銷' }}</button></form></div>{% else %}<p class="sub">目前沒有登入中的裝置。</p>{% endfor %}</div>
 </section>
 </div>
 {% endblock %}

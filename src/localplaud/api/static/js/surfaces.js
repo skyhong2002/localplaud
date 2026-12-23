@@ -795,25 +795,26 @@
       const banner = $(root, '[data-sf-readiness]');
       try {
         const data = await requestJson('/api/ask/readiness', { signal }, 'Could not check Ask readiness');
-        const messages = [];
-        if (!data.llm.ok) messages.push(`${tr('No language model is reachable for Ask')}${data.llm.provider ? ` (${data.llm.provider})` : ''}${data.llm.detail ? ` — ${data.llm.detail}` : ''}. ${tr('Decision tracking still works if the embedding provider is available.')}`);
-        if (!data.indexed_recordings) messages.push(tr('No recordings are indexed yet. Ask can answer once processing has built the search index.'));
-        if (!messages.length) return;
+        /* The page itself says when nothing is indexed; this banner is only about the model. */
+        if (data.llm.ok) return;
+        const messages = [
+          `${tr('No language model is reachable for Ask')}${data.llm.provider ? ` · ${data.llm.provider}` : ''}`,
+          tr('Decision tracking still works if the embedding provider is available.'),
+        ];
         const icon = iconNode('alert');
         const text = document.createElement('div');
         const title = document.createElement('strong'); title.textContent = tr('Ask is running in a limited state');
-        const detail = document.createElement('div'); detail.className = 'sf-banner-detail'; detail.textContent = messages.join(' ');
+        const detail = document.createElement('div'); detail.className = 'sf-banner-detail'; detail.append(...messages.map((message) => { const line = document.createElement('p'); line.textContent = message; return line; }));
         const actions = document.createElement('div'); actions.className = 'sf-banner-actions';
-        if (!data.indexed_recordings) {
-          const link = document.createElement('a'); link.href = '/status'; link.textContent = tr('Check processing and index status');
-          actions.append(link);
+        const link = document.createElement('a'); link.href = '/settings#connections'; link.textContent = tr('Open provider settings');
+        actions.append(link);
+        text.append(title, detail, actions);
+        if (data.llm.detail) {
+          const more = document.createElement('details'); more.className = 'sf-banner-more';
+          const summary = document.createElement('summary'); summary.textContent = tr('Technical details');
+          const reason = document.createElement('p'); reason.textContent = data.llm.detail;
+          more.append(summary, reason); text.append(more);
         }
-        if (!data.llm.ok) {
-          const link = document.createElement('a'); link.href = '/settings#connections'; link.textContent = tr('Open provider settings');
-          actions.append(link);
-        }
-        text.append(title, detail);
-        if (actions.childElementCount) text.append(actions);
         banner.replaceChildren(icon, text); banner.hidden = false;
       } catch (_error) { /* readiness is advisory only */ }
     })();

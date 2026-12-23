@@ -232,7 +232,7 @@ def test_login_page_uses_durable_workspace_locale_and_theme(monkeypatch, tmp_pat
     assert page.status_code == 200
     assert '<html lang="zh-Hant-TW" data-theme="light">' in page.text
     assert "prefers-color-scheme:dark" not in page.text
-    assert "登入你的自架 localplaud 工作空間。" in page.text
+    assert "登入你的自架 localplaud 工作區。" in page.text
     assert ">密碼<" in page.text
     wrong = client.post("/login", data={"password": "wrong"})
     assert wrong.status_code == 401

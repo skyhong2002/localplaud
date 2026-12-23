@@ -56,6 +56,12 @@ def ask_cite(html: str, source_count: int) -> Markup:
     return Markup(_CITE_MARKER.sub(replace, str(html)))
 
 
+def plain_snippet(text: str | None) -> str:
+    """Drop Markdown markers from a collapsed note excerpt; the words are unchanged."""
+    text = re.sub(r"(?:^|(?<=\s))(?:#{1,6}|[-*+])\s+", "· ", text or "")
+    return re.sub(r"^(?:· )+|(?:· )+(?=· )", "", text.replace("**", ""))
+
+
 def highlight(text: str | None, query: str | None, limit: int | None = None) -> Markup:
     """Escape ``text`` and wrap case-insensitive occurrences of query terms in <mark>.
 
@@ -127,6 +133,7 @@ def source_summary(sources: list[dict] | None) -> dict:
 def install(templates) -> None:
     templates.env.filters["ask_cite"] = ask_cite
     templates.env.filters["highlight"] = highlight
+    templates.env.filters["plain_snippet"] = plain_snippet
     templates.env.filters["source_summary"] = source_summary
     templates.env.globals["ask_followups"] = ask_followups
 
@@ -462,7 +469,15 @@ def search_api(
                 "kind": translate(label),
                 "start": hit.get("start"),
                 "speaker": hit.get("speaker"),
-                "snippet": "" if hit.get("kind") == "title" else (hit.get("text") or "")[:240],
+                "snippet": (
+                    ""
+                    if hit.get("kind") == "title"
+                    else (
+                        hit.get("text") or ""
+                        if hit.get("start") is not None
+                        else plain_snippet(hit.get("text"))
+                    )[:240]
+                ),
                 "start_time_ms": group.get("start_time_ms"),
                 "duration_ms": group.get("duration_ms"),
                 "match_count": len(group["hits"]),

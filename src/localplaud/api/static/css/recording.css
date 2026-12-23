@@ -89,6 +89,9 @@
   display: grid !important; grid-template-columns: auto auto minmax(0, 1fr) auto auto auto auto !important;
   grid-template-areas: "transport current wave chapter clock speed help"; align-items: center; gap: 12px;
 }
+#persistent-player.ws-player > .ws-player-row[hidden] { display: none !important; }
+.ws-player .ws-audio-error { display: flex; justify-content: center; align-items: center; gap: 12px; color: var(--c-text-2); }
+.ws-player .ws-audio-error button { min-height: 44px; }
 .ws-player .player-transport { grid-area: transport; gap: 6px; }
 .ws-player .ws-time { grid-area: current; display: none; }
 .ws-player .player-waveform { grid-area: wave !important; position: relative; height: 40px; }
@@ -380,6 +383,7 @@ body.ws-mm-full-open { overflow: hidden; }
 .ws-toast.error { background: var(--c-danger, #8a1f1f); }
 
 /* Processing details live below the workspace. */
+.ws-advanced-wrap:not(:has(.recording-advanced[open])) { display: none; }
 .ws-advanced-wrap { margin-top: 28px; padding-top: 8px; border-top: 1px solid var(--border); }
 
 /* ------------------------------------------------------------- wide desktop: Ask dock */
@@ -429,8 +433,7 @@ body.ws-mm-full-open { overflow: hidden; }
   .recording-shell .transcript-popover.search-popover { position: fixed; top: 52px; left: 0; right: 0; z-index: 45; border-radius: 0; border-width: 0 0 1px; padding: 10px 52px 10px 14px; }
   .recording-shell .seg { padding: 10px 6px; margin-bottom: 10px; }
   .recording-shell .seg-text { font-size: 16px; line-height: 1.6; margin-right: 40px; }
-  .recording-shell .seg .who { min-height: 32px; }
-  .recording-shell .seg .ts { min-height: 32px; }
+  .recording-shell .seg :is(.who, .ts) { min-height: 44px; }
   .recording-shell .seg .editbtn { min-width: 44px !important; min-height: 44px !important; }
 
   /* Compact sticky player above the home indicator. */
@@ -538,9 +541,9 @@ body.ws-mm-full-open { overflow: hidden; }
 @media (max-width: 820px) {
   .recording-shell .seg { scroll-margin-top: 150px; padding: 14px 4px; }
   .recording-shell .seg-actions { opacity: 1; }
-  /* 44px edit target centred on the 40px copy button beside it. */
-  .recording-shell .seg .txt > .editbtn { top: -46px; right: 42px; }
-  .recording-shell .seg-copy { width: 40px; height: 40px; }
+  /* Match the edit and copy targets, and keep their icons aligned. */
+  .recording-shell .seg .txt > .editbtn { top: -48px; }
+  .recording-shell .seg-copy { width: 44px; height: 44px; }
   .ws-topbar #open-find, .ws-topbar .ws-divider { display: none; }
   .ws-name-head .sub { margin-left: 20px; flex-basis: 100%; }
   .ws-clip-play { width: 40px; height: 40px; }
@@ -1051,7 +1054,7 @@ fieldset.ws-speech-field > label { display: flex; align-items: center; flex-wrap
 /* Partial results: what is missing and why it matters, under the title. */
 .ws-stage-notice { display: flex; align-items: flex-start; gap: 8px; margin: 8px 0 2px; padding: 8px 10px; border-radius: 8px; background: var(--c-warn-soft, #fff6e5); color: var(--c-text, #111); font-size: 13px; line-height: 1.5; }
 .ws-stage-notice > :is(.i, .nav-icon) { flex: none; width: 15px; height: 15px; margin-top: 2px; color: var(--c-warn, #9a5b00); }
-.ws-stage-notice > span { flex: 1 1 auto; min-width: 0; }
+.ws-stage-copy { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
 .ws-stage-notice .ws-link-button { flex: none; white-space: nowrap; }
 @media (max-width: 420px) { .ws-stage-notice { flex-wrap: wrap; } .ws-stage-notice .ws-link-button { margin-left: 23px; min-height: 32px; } }
 
@@ -1265,7 +1268,8 @@ body:has(.recording-shell .seg.editing) .ws-follow-pill { display: none !importa
 .transcription-retry-result .retry-model { display: block; margin-top: 2px; color: var(--c-text-2, #6b6b6b); font-size: 12px; font-weight: 400; overflow-wrap: anywhere; }
 /* Degraded stages offer the retry right where they are reported. */
 .ws-stage-notice { flex-wrap: wrap; align-items: center; }
-.ws-stage-notice > span { flex: 1 1 240px; }
+.ws-stage-notice > .i { align-self: flex-start; margin-top: 5px; }
+.ws-head .ws-stage-notice { width: 100%; }
 .ws-stage-notice .ws-stage-retry { flex: none; min-height: 32px; padding: 4px 10px; font-size: 12.5px; background: var(--c-surface, #fff); }
 .ws-stage-notice .ws-stage-retry .i { width: 14px; height: 14px; }
 /* Ask sources: the timestamp reads as the play control it is. */
@@ -1383,7 +1387,7 @@ body:has(.recording-shell .seg.editing) .ws-follow-pill { display: none !importa
 .recording-shell .seg-actions { margin-right: 32px; }
 @media (max-width: 820px) {
   .recording-shell .seg .txt > .editbtn { right: 0; }
-  .recording-shell .seg-actions { margin-right: 46px; }
+  .recording-shell .seg-actions { margin-right: 48px; }
 }
 
 /* Narrow phones: the transcript toolbar stays one row; the view notice
@@ -1806,8 +1810,32 @@ body:has(.recording-shell .seg.editing) .ws-follow-pill { display: none !importa
   #ws-focus .ws-focus-notice-text { white-space: normal; }
   #ws-focus:has(.ws-return-note:not([hidden])) .ws-return-note { order: 5; }
 }
-/* Under a stage notice the folder/tag row starts its own line: no leading dot. */
-.ws-head .ws-stage-notice + .recording-org::before { content: none; }
+.progressive-shell .recording-crumb-link, .progressive-shell .backlink { min-height: 44px; align-items: center; }
+@media (max-width: 760px) {
+  .progressive-shell .backlink { display: none; }
+  .progressive-shell .recording-crumb-link { display: inline-flex; flex: none; }
+}
+/* Closed native details may still lay out fixed popovers at a spurious width. */
+.recording-shell .transcript-tool:not([open]) > .transcript-popover { display: none; }
+.recording-shell :is(.technical-error, .recording-recovery) > summary { line-height: 28px; max-width: 100%; }
+.recording-shell :is(.transcript-view-notice, .revision-row) a { display: inline-flex; align-items: center; min-height: 24px; }
+.recording-shell #toggle-replace { min-width: 44px; min-height: 28px; text-align: start; }
+@media (max-width: 760px) {
+  .recording-shell :is(.technical-error, .recording-recovery) > summary { line-height: 44px; }
+  .recording-shell :is(.transcript-view-notice a, .revision-row a, .transcript-tools .icon-action,
+    #toggle-replace, #transcript-find, #transcript-replace, .ws-stage-retry, .ws-stage-notice .ws-link-button) { min-height: 44px; }
+  .recording-shell .transcript-view-notice { padding-block: 0; }
+  .recording-shell .transcript-tools .icon-action { min-width: 44px; }
+  .recording-shell :is(#transcript-find, #transcript-replace) { min-width: 0; width: 100%; font-size: 16px; }
+  .recording-shell .search-popover .popover-close { width: 44px; height: 44px; }
+}
+@media (max-width: 480px) {
+  .recording-shell .transcript-popover.search-popover:has(#replace-row) { grid-template-columns: 1fr 44px 44px; }
+  .recording-shell #transcript-find { grid-column: 1 / -1; }
+  .recording-shell .search-popover #find-count { grid-column: 1; grid-row: 2; justify-self: start; }
+  .recording-shell .search-popover #replace-row > label { grid-column: 1 / -1; min-height: 36px; }
+  .recording-shell #transcript-replace { grid-column: 1 / -1; }
+}
 
 /* Multi-line toasts (the keyboard shortcut list) keep one shortcut per line. */
 .toast-region .toast > span { white-space: pre-line; }
