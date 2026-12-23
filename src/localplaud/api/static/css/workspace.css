@@ -34,9 +34,9 @@
 .card.on { background:#EBEBEC;box-shadow:none; }
 .card-top { display:flex;align-items:center;gap:7px; }
 .card .ct { font-weight:600;font-size:13px;letter-spacing:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis; }
-.card .cm { color:var(--muted);font-size:12px;margin-top:2px;display:flex;gap:6px;align-items:center; }
+.card .cm { color:var(--muted);font-size:13px;margin-top:2px;display:flex;gap:6px;align-items:center; }
 .card .tags { margin-top:6px;display:flex;align-items:center;gap:5px;min-width:0;overflow:hidden; }
-.card-context { min-width:0;flex:1;color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis; }
+.card-context { min-width:0;flex:1;color:var(--muted);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis; }
 .card-alert { width:7px;height:7px;border-radius:50%;background:var(--warn);flex:none; }
 .fl-search-wrap { position:relative;margin-top:10px; }
 .fl-search-wrap :is(.nav-icon, .i) { position:absolute;left:10px;top:50%;transform:translateY(-50%);color:var(--faint); }

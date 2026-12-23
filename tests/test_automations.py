@@ -448,7 +448,7 @@ def test_rule_validation_and_discover_ui(monkeypatch, tmp_path):
     # residue is asserted against the visible region rather than the whole page.
     visible = translated.text.split('<main class="main">', 1)[1].split("</main>", 1)[0]
     assert "When a recording arrives" not in visible
-    assert "使用 智能總結 筆記" in visible
+    assert "用「智能總結」範本生成筆記" in visible
     assert "移至資料夾 Meetings" in visible
     assert "Local workspace" not in visible
     assert "本機工作區" in visible
@@ -461,7 +461,7 @@ def test_rule_validation_and_discover_ui(monkeypatch, tmp_path):
     assert "當來源為 本機匯入時" in visible
     assert "來源為 local" not in visible
     assert "Settings ·" in visible  # external owner name stays verbatim
-    assert "本機工作區 ·" in visible  # local owner label is still translated
+    assert "本機工作區" in visible  # local owner label is still translated
     # The durable API payload keeps its locale-independent English sentence.
     api_rules = client.get("/api/automations/rules").json()["rules"]
     by_name = {rule["name"]: rule for rule in api_rules}

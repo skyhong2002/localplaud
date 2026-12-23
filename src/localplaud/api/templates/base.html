@@ -3,7 +3,7 @@
 {%- set show_tabbar = active in ('home', 'recordings', 'discover', 'explore', 'search', 'templates', 'notes', 'notifications', 'status') and request.url.path in ('/', '/home', '/calendar', '/discover', '/explore', '/search', '/templates', '/notes', '/notifications', '/status') -%}
 {% if not partial_response %}
 <!doctype html>
-<html lang="{{ workspace_preferences.locale }}" data-density="{{ workspace_preferences.density }}" data-theme="light">
+<html lang="{{ workspace_preferences.locale }}" data-density="{{ workspace_preferences.density }}" data-theme="light" data-hour-cycle="{{ workspace_preferences.hour_cycle }}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -162,12 +162,12 @@
     <div class="sidebar-foot">
       {%- set ops = sidebar.ops -%}
       {%- set ops_total = ops.ready + ops.processing + ops.attention + ops.queued + ops.cloud -%}
-      <div class="status-card ops-card" data-testid="ops-card">
-        <a class="status-card-top" href="/status"><span class="status-pulse{% if ops.attention %} attn{% elif ops.processing %} busy{% elif ops.empty %} {{ 'idle' if ops.plaud_connected else 'setup' }}{% endif %}" aria-hidden="true"></span><span class="ops-title">{{ t('Workspace status') }}</span>{{ icon('chevron-right') }}</a>
+      <details class="status-card ops-card" data-testid="ops-card">
+        <summary class="status-card-top"><span class="status-pulse{% if ops.attention %} attn{% elif ops.processing %} busy{% elif ops.empty %} {{ 'idle' if ops.plaud_connected else 'setup' }}{% endif %}" aria-hidden="true"></span><span class="ops-title">{% if ops.attention %}{{ ops.attention }} {{ t('need attention') }}{% elif ops.processing %}{{ ops.processing }} {{ t('generating') }}{% elif ops.empty and not ops.plaud_connected %}{{ t('Plaud is not connected yet') }}{% elif ops.empty %}{{ t('No recordings yet') }}{% elif ops.queued %}{{ ops.queued }} {{ t('awaiting processing') }}{% elif ops.cloud %}{{ t('Cloud-only recordings await import') }}{% else %}{{ t('All caught up') }}{% endif %}</span><span class="sr-only"> · {{ t('Workspace status') }}</span>{{ icon('chevron-down') }}</summary>
         {% if ops_total %}<span class="status-meter" aria-hidden="true"><span class="m-ready" style="width:{{ (ops.ready * 100 / ops_total) | round(1) }}%"></span><span class="m-processing" style="width:{{ (ops.processing * 100 / ops_total) | round(1) }}%"></span><span class="m-attention" style="width:{{ (ops.attention * 100 / ops_total) | round(1) }}%"></span><span class="m-other" style="width:{{ ((ops.queued + ops.cloud) * 100 / ops_total) | round(1) }}%"></span></span>{% endif %}
         <span class="status-line ops-line"{% if ops.empty %} hidden{% endif %}>{% if ops.processing %}<a class="ops-stat" href="/?state=active"><strong>{{ ops.processing }}</strong> {{ t('generating') }}</a>{% endif %}{% if ops.queued %}<a class="ops-stat" href="/?state=queued"><strong>{{ ops.queued }}</strong> {{ t('awaiting processing') }}</a>{% endif %}{% if ops.attention %}<a class="ops-stat" href="/?state=attention"><strong class="ops-attn">{{ ops.attention }}</strong> {{ t('need attention') }}</a>{% endif %}{% if ops.cloud %}<a class="ops-stat" href="/?state=cloud"><strong>{{ ops.cloud }}</strong> {{ t('in cloud') }}</a>{% endif %}<a class="ops-stat" href="/?state=done"><strong>{{ ops.ready }}</strong> {{ t('ready') }}</a></span>
-        {% if ops.empty and not ops.plaud_connected %}<a class="ops-sub" href="/settings#plaud-account">{{ t('Plaud is not connected yet') }}</a>{% else %}<a class="ops-sub" href="/status">{% if ops.attention or ops.processing or ops.queued %}{{ t('View system status') }}{% elif ops.cloud %}{{ t('Cloud-only recordings await import') }}{% elif ops.empty %}{{ t('No recordings yet') }}{% else %}{{ t('All caught up') }}{% endif %}</a>{% endif %}
-      </div>
+        {% if ops.empty and not ops.plaud_connected %}<a class="ops-sub" href="/settings#plaud-account">{{ t('Connect Plaud account') }}</a>{% endif %}<a class="ops-sub" href="/status">{{ t('View system status') }}</a>
+      </details>
       <a class="nav-item {% if active=='notifications' %}on{% endif %}" href="/notifications">{{ icon('bell') }}<span class="nav-label">{{ t('Notifications') }}</span>{% if unread_notifications %}<span class="badge">{{ unread_notifications if unread_notifications < 100 else '99+' }}</span>{% endif %}</a>
       <a class="nav-item {% if active=='settings' %}on{% endif %}" href="/settings">{{ icon('settings') }}<span class="nav-label">{{ t('Settings') }}</span></a>
     </div>
@@ -179,12 +179,15 @@
 {% endif %}
   <div id="app-view" hx-history-elt data-tabbar="{{ 'on' if show_tabbar else 'off' }}">
     {% block mobile_topbar %}
+    {#- Pages with the tab bar share one header; the big "+" below already adds audio. -#}
+    {% if show_tabbar or active == 'ask' %}{% include "_m_root_topbar.html" %}{% else %}
     <header class="m-topbar">
       <button class="icon-btn" type="button" data-nav-open aria-label="{{ t('Open menu') }}" aria-controls="workspace-sidebar" aria-expanded="false">{{ icon('menu') }}</button>
       <a class="m-title" href="/home"><img src="/static/logo.svg" alt=""><span>{% block mobile_title %}localplaud{% endblock %}</span></a>
       <a class="icon-btn" href="/search" aria-label="{{ t('Search') }}">{{ icon('search') }}</a>
       <button class="icon-btn" type="button" data-open-import="device" aria-label="{{ t('Add audio') }}">{{ icon('plus') }}</button>
     </header>
+    {% endif %}
     {% endblock %}
     {% block body %}{% endblock %}
     {% if show_tabbar %}{% include "_tabbar.html" %}{% endif %}

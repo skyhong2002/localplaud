@@ -314,14 +314,14 @@ def test_empty_filtered_library_summarizes_and_clears_active_filters(monkeypatch
     assert '<p class="empty-title filtered-empty-title">No recordings match these filters.</p>' in page.text
     summary = page.text.split('<ul class="active-filter-list"', 1)[1].split("</ul>", 1)[0]
     for label in (
-        "Search: missing",
-        "State: done",
-        "Source: Plaud recorder",
-        "Comes from: Plaud cloud",
-        "From: 1970-01-01",
-        "To: 1970-01-01",
-        "Minimum: 2.0 minutes",
-        "Maximum: 5.0 minutes",
+        "Search · missing",
+        "State · done",
+        "Source · Plaud recorder",
+        "Comes from · Plaud cloud",
+        "From · 1970-01-01",
+        "To · 1970-01-01",
+        "Minimum · 2.0 minutes",
+        "Maximum · 5.0 minutes",
     ):
         assert label in summary
     assert 'aria-label="Active filters"' in page.text
@@ -430,7 +430,7 @@ def test_numbered_capture_source_labels_are_localized(monkeypatch, tmp_path):
     assert page.status_code == 200
     assert '>來源 2</span>' in page.text
     assert 'title="音訊來源 2"' in page.text
-    assert "來源: 音訊來源 2" in page.text
+    assert "來源 · 音訊來源 2" in page.text
     assert "Capture source 2" not in page.text
     assert ">Source 2</span>" not in page.text
     assert "Plaud 錄音筆" in page.text
@@ -562,7 +562,7 @@ def test_index_page_renders_table_and_controls(monkeypatch, tmp_path):
     assert "event.key === 'Escape' && filterMenu?.open" in r.text
     assert "filterReturnFocus?.isConnected ? filterReturnFocus : filterTrigger" in r.text
     # Unhealthy rows carry a processing-state chip; done rows stay clean.
-    assert '<span class="state state-attention">Needs attention</span>' in r.text
+    assert '<span class="state state-attention">Processing failed</span>' in r.text
     assert 'name="date_from"' in r.text and 'name="date_to"' in r.text
     assert 'name="min_duration_minutes"' in r.text
     assert 'name="max_duration_minutes"' in r.text
@@ -717,7 +717,7 @@ def test_state_aliases_match_ops_card_buckets_exactly(monkeypatch, tmp_path):
     assert ids("done") == {"s-done"}
 
     page = c.get("/")
-    card = page.text.split('data-testid="ops-card"', 1)[1].split("</div>", 1)[0]
+    card = page.text.split('data-testid="ops-card"', 1)[1].split("</details>", 1)[0]
     # Only actively running work is "generating"; the downloaded backlog is
     # honestly labelled as awaiting processing.
     assert '<a class="ops-stat" href="/?state=active"><strong>2</strong> generating</a>' in card
@@ -738,7 +738,7 @@ def test_ops_card_cloud_only_is_not_all_caught_up(monkeypatch, tmp_path):
         s.add(PlaudFile(id="c-cloud", filename="Cloud", status=FileStatus.metadata_only,
                         duration_ms=1000, start_time_ms=0))
 
-    card = c.get("/").text.split('data-testid="ops-card"', 1)[1].split("</div>", 1)[0]
+    card = c.get("/").text.split('data-testid="ops-card"', 1)[1].split("</details>", 1)[0]
     assert "Cloud-only recordings await import" in card
     assert "All caught up" not in card
     assert '<a class="ops-stat" href="/?state=cloud"><strong>1</strong> in cloud</a>' in card
@@ -753,7 +753,7 @@ def test_discovered_only_workspace_counts_as_pending_not_manual_import(monkeypat
         s.add(PlaudFile(id="d-only", filename="Just discovered", status=FileStatus.discovered,
                         duration_ms=1000, start_time_ms=0))
 
-    card = c.get("/").text.split('data-testid="ops-card"', 1)[1].split("</div>", 1)[0]
+    card = c.get("/").text.split('data-testid="ops-card"', 1)[1].split("</details>", 1)[0]
     # The poller downloads discovered rows automatically: pending, never
     # presented as awaiting a manual import — but with nothing running it is
     # awaiting processing, not "generating".
@@ -805,4 +805,4 @@ def test_attention_view_offers_reprocess_all(monkeypatch, tmp_path):
     assert 'id="attention-retry-button"' not in c.get("/").text
     assert 'id="attention-retry-button"' not in c.get("/?state=done").text
     assert 'id="attention-retry-button"' not in c.get("/?state=attention&q=p1").text
-    assert "State: Needs attention" in attention
+    assert "State · Needs attention" in attention

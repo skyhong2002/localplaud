@@ -8,7 +8,7 @@
   </div>
   <div class="fl-scroll">
     {% for f in files %}
-    {% set scheduled = f.retry.next_at and not f.needs_attention %}
+    {% set scheduled = f.retry.scheduled and not f.needs_attention %}
     <a class="card {% if f.id == active_id %}on{% endif %} {% if f.pinned %}pinned-recording{% endif %}" href="/file/{{ f.id }}?return_to={{ return_to_param }}{% if active_tab is defined and active_tab != 'transcript' %}&amp;tab={{ active_tab }}{% endif %}" data-recording-id="{{ f.id }}"
       hx-get="/file/{{ f.id }}?return_to={{ return_to_param }}{% if active_tab is defined and active_tab != 'transcript' %}&amp;tab={{ active_tab }}{% endif %}" hx-target="#app-view" hx-select="#app-view" hx-swap="outerHTML" hx-push-url="true">
       <div class="card-top"><div class="ct">{{ f.filename }}</div><span class="card-alert" data-card-alert title="{{ t('Needs attention') }}"{% if not f.needs_attention %} hidden{% endif %}></span></div>
@@ -16,7 +16,7 @@
         <span>{{ f.start_time_ms | dt }}</span><span>·</span><span>{{ f.duration_ms | dur }}</span>
       </div>
       <div class="tags">
-        <span class="card-context">{% if f.pinned %}{{ t('Selected recording') }} · {% endif %}{% if f.folder %}{{ f.folder.name }}{% if f.audio_on_demand %} · {{ t('Audio on demand') }}{% endif %}{% elif f.origin == 'local' %}{{ t('Local upload') }}{% elif f.audio_on_demand %}{{ t('Plaud · audio on demand') }}{% elif not f.has_audio %}{{ t('Plaud · metadata only') }}{% else %}Plaud{% endif %}<span class="sr-only" data-card-attention{% if not f.needs_attention %} hidden{% endif %}> · {{ t('Needs attention') }}</span><span data-card-retry{% if not scheduled %} hidden{% endif %}> · {{ t('Retry scheduled') }}</span></span>
+        <span class="card-context">{% if f.pinned %}{{ t('Selected recording') }} · {% endif %}{% if f.folder %}{{ f.folder.name }}{% if f.audio_on_demand %} · {{ t('Audio on demand') }}{% endif %}{% elif f.origin == 'local' %}{{ t('Local upload') }}{% elif f.audio_on_demand %}{{ t('Plaud · audio on demand') }}{% else %}Plaud{% endif %}<span class="sr-only" data-card-attention{% if not f.needs_attention %} hidden{% endif %}> · {{ t('Needs attention') }}</span><span data-card-retry{% if not scheduled %} hidden{% endif %}> · {{ t('Retry scheduled') }}</span></span>
         {% set row_state = 'stalled' if f.stalled_stage else f.status %}<span class="st {{ row_state }}" data-card-status data-state="{{ row_state }}"{% if row_state == 'done' %} hidden{% endif %}>{{ t(f.status_label or f.status) | replace('…', '') }}</span>{% if f.has_summary %}<span class="nav-icon" data-card-notes{% if f.status != 'done' %} hidden{% endif %} title="{{ t('Notes') }}" style="--nav-icon:url('/static/lucide/sticky-note.svg');width:13px;height:13px;color:var(--faint)"></span>{% endif %}
       </div>
     </a>

@@ -135,6 +135,29 @@ _PROCESSING = {"processing", "downloading"}
 _QUEUED = {"downloaded", "discovered"}
 
 
+def failure_label(stage: str | None) -> str:
+    """The words every surface uses for a recording whose processing failed."""
+    return "Transcription failed" if stage == "transcribe" else "Processing failed"
+
+
+_STAGE_ISSUES = {
+    "convert": "Audio conversion failed",
+    "transcribe": "Transcription failed",
+    "align": "Approximate word timing",
+    "diarize": "Speakers not separated",
+    "correct": "Transcript not polished",
+    "summarize": "Notes failed",
+    "mind_map": "Mind map failed",
+    "outline": "Chapters failed",
+    "index": "Search index failed",
+}
+
+
+def stage_issue(stage: str) -> str:
+    """What a failed or degraded stage means for the person reading."""
+    return _STAGE_ISSUES.get(stage, "Processing failed")
+
+
 def recording_state(item: dict) -> dict | None:
     """Return ``{"kind", "label"}`` for rows that are not healthy-complete.
 
@@ -158,10 +181,11 @@ def recording_state(item: dict) -> dict | None:
     if status == "partial":
         return {"kind": "degraded", "label": "Partly ready"}
     if status == "error":
-        retry = item.get("retry") or {}
-        if retry.get("next_at") and not retry.get("exhausted"):
-            return {"kind": "attention", "label": "Failed · retry scheduled"}
-        return {"kind": "attention", "label": "Needs attention"}
+        label = failure_label(item.get("failed_stage"))
+        # Say a retry is coming only when one will actually run.
+        if (item.get("retry") or {}).get("scheduled"):
+            label += " · retry scheduled"
+        return {"kind": "attention", "label": label}
     return {"kind": "queued", "label": status or "Unknown"}
 
 
@@ -199,3 +223,4 @@ def register(env) -> None:
     env.filters["initials"] = initials
     env.filters["iso_ms"] = iso_ms
     env.globals["recording_state"] = recording_state
+    env.globals["stage_issue"] = stage_issue

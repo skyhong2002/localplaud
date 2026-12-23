@@ -116,11 +116,11 @@
       <div class="tile"><div class="k">{{ t('Reverse proxy') }}</div><div style="margin-top:4px">{{ t('External · not observable by localplaud') }}</div></div>
       <div class="tile"><div class="k">{{ t('Active sessions') }}</div><div style="margin-top:4px">{{ browser_sessions|length }}</div></div>
     </div>
-    <p class="sub" style="font-size:12px;margin:10px 0 0">{{ t(about.access.session_detail) }}. {% if accounts_enabled|default(false) %}帳號登入已啟用；共用密碼與 API token 無法存取此工作區。{% else %}{{ t('Configure login_password and session_secret before remote exposure; keep auth_token for API clients.') }}{% endif %}</p>
+    <p class="sub" style="font-size:12px;margin:10px 0 0">{{ t(about.access.session_detail) }}{{ '。' if workspace_preferences.locale == 'zh-Hant-TW' else '. ' }}{% if accounts_enabled|default(false) %}帳號登入已啟用；共用密碼與 API token 無法存取此工作區。{% else %}{{ t('Configure login_password and session_secret before remote exposure; keep auth_token for API clients.') }}{% endif %}</p>
     {% if accounts_enabled|default(false) %}<p style="margin:12px 0"><a class="btn btn-sm" href="/account">我的帳號與登入方式</a> {% if system_admin %}<a class="btn btn-sm" href="/admin/users">管理使用者</a>{% endif %}</p>{% endif %}
     {% if about.access.browser_login_configured %}<div style="display:grid;gap:8px;margin-top:13px" id="browser-session-list">
       {% for item in browser_sessions %}<div class="tile settings-session">
-        <div class="settings-row-main"><strong>{{ t('This session') if item.current else t('Browser session') }}</strong>{% if item.current %} <span class="chip on">{{ t('current') }}</span>{% endif %}<div class="sub" style="font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="{{ item.user_agent }}">{{ item.user_agent }}</div><div class="sub" style="font-size:12px">{{ t('Last active') }}: {{ item.last_seen_at[:16]|replace('T',' · ') }} · {{ t('Expires') }}: {{ item.expires_at[:10] }}</div></div>
+        <div class="settings-row-main"><strong>{{ item.device }}</strong>{% if item.current %} <span class="chip on">{{ t('current') }}</span>{% endif %}<div class="sub" style="font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="{{ item.user_agent }}">{{ item.user_agent }}</div><div class="sub" style="font-size:12px">{{ t('Last active') }}: {{ item.last_seen_at | iso_ms | dt }} · {{ t('Expires') }}: {{ item.expires_at | iso_ms | dt }}</div></div>
         <button class="btn btn-danger btn-sm session-revoke" data-id="{{ item.id }}" data-current="{{ 'true' if item.current else 'false' }}" type="button">{{ t('Revoke') }}</button>
       </div>{% else %}<div class="sub">{{ t('No active browser sessions.') }}</div>{% endfor %}
     </div>{% endif %}
@@ -162,6 +162,7 @@
       </div>
       {% else %}<div class="sub">{{ t('No correction rules yet.') }}</div>{% endfor %}
     </div>
+    <details class="settings-create" data-settings-create><summary class="btn sec btn-sm">{{ icon('plus', 'xs') }}{{ t('Add correction') }}</summary>
     <form id="vocabulary-form" class="settings-form">
       <label class="sub settings-field">{{ t('ASR writes…') }}<input class="search-input" name="source_text" maxlength="300" required></label>
       <label class="sub settings-field">{{ t('Correct to…') }}<input class="search-input" name="replacement_text" maxlength="300" required></label>
@@ -169,6 +170,7 @@
       <div class="sub settings-checks"><label><input type="checkbox" name="case_sensitive"> {{ t('Case-sensitive') }}</label><label><input type="checkbox" name="enabled" checked> {{ t('Enabled') }}</label></div>
       <div class="settings-form-actions"><button class="btn" type="submit">{{ t('Add correction') }}</button><button class="btn sec" id="cancel-vocabulary" type="button" hidden>{{ t('Cancel edit') }}</button><span id="vocabulary-result" class="sub"></span></div>
     </form>
+    </details>
   </div>
   <div class="panel sf-settings-panel" id="note-templates">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:12px">
@@ -177,11 +179,12 @@
     <div style="display:grid;gap:9px;margin-top:12px">
       {% for template in note_templates %}
       <div class="settings-row">
-        <div class="settings-row-main"><strong>{{ template.name }}</strong> <code>{{ template.key }}@{{ template.version }}</code>{% if template.is_builtin %} <span class="chip">{{ t('Built-in') }}</span>{% endif %}{% if template.execution_profile_id %}{% for profile in profiles if profile.id==template.execution_profile_id %} <span class="chip">{{ profile.name }} · v{{ profile.version }}</span>{% endfor %}{% endif %}</div>
+        <div class="settings-row-main"><strong>{{ template.name }}</strong> <code>{{ template.key }}@{{ template.version }}</code>{% if template.is_builtin %} <span class="chip">{{ t('Built-in') }}</span>{% endif %}{% if template.execution_profile_id %}{% for profile in profiles if profile.id==template.execution_profile_id %} <span class="chip">{{ t(profile.name) }} · v{{ profile.version }}</span>{% endfor %}{% endif %}</div>
         <div class="settings-actions"><button class="btn sec btn-sm" onclick="editNoteTemplate('{{ template.key }}')">{{ t('New version') }}</button>{% if template.key != 'default' %} <button class="btn btn-danger btn-sm" onclick="archiveNoteTemplate('{{ template.key }}')">{{ t('Archive') }}</button>{% endif %}</div>
       </div>
       {% endfor %}
     </div>
+    <details class="settings-create" data-settings-create><summary class="btn sec btn-sm">{{ icon('plus', 'xs') }}{{ t('Create template') }}</summary>
     <form id="note-template-form" class="settings-form settings-form-stack">
       <div class="settings-form">
         <label class="sub settings-field">{{ t('Template name') }}<input class="search-input" name="name" maxlength="80" required></label>
@@ -189,9 +192,10 @@
       </div>
       <label class="sub settings-field">{{ t('System prompt') }}<textarea class="search-input" name="system_prompt" rows="4" maxlength="20000"></textarea></label>
       <label class="sub settings-field">{{ t('Markdown structure and instructions') }}<textarea class="search-input" name="instructions" rows="9" maxlength="20000" required data-mono></textarea></label>
-      <label class="sub settings-field">{{ t('Execution profile') }}<select class="search-input select" name="execution_profile_id"><option value="">{{ t('Inherit from previous layers') }}</option>{% for profile in profiles %}<option value="{{ profile.id }}">{{ profile.name }} · v{{ profile.version }}</option>{% endfor %}</select></label>
+      <label class="sub settings-field">{{ t('Execution profile') }}<select class="search-input select" name="execution_profile_id"><option value="">{{ t('Inherit from previous layers') }}</option>{% for profile in profiles %}<option value="{{ profile.id }}">{{ t(profile.name) }} · v{{ profile.version }}</option>{% endfor %}</select></label>
       <div class="settings-form-actions"><button class="btn" type="submit">{{ t('Create template') }}</button><button class="btn sec" id="cancel-template-edit" type="button" hidden>{{ t('Cancel edit') }}</button><span id="note-template-result" class="sub"></span></div>
     </form>
+    </details>
   </div>
   </section>
   <section class="sf-settings-group sf-prefs" id="group-preferences" data-sf-group="preferences" data-sf-phone-only aria-labelledby="group-preferences-title">
@@ -290,7 +294,7 @@
           <div class="sub" style="font-size:12px">{{ t(c.execution_target) }} · {% if c.data_egress %}{{ t('data egress allowed') }}{% else %}{{ t('no data egress') }}{% endif %}{% if c.secret_ref %} · {{ t('secret configured') }}{% endif %}</div>
         </div>
         <div class="settings-actions">
-          <span id="health-{{ c.id }}" class="st {{ c.health.status or 'unknown' }}" title="{{ c.health.detail or '' }}">{{ t(c.health.status or 'unknown') }}</span>
+          <span id="health-{{ c.id }}" class="st {{ c.health.status or 'unknown' }}" title="{{ c.health.detail or '' }}">{{ t({'unknown': 'not checked'}.get(c.health.status|default('unknown', true), c.health.status)) }}</span>
           <button class="btn sec btn-sm" onclick="testHealth({{ c.id }})">{{ t('Test') }}</button>
           <button class="btn sec btn-sm" onclick="editConnection({{ c.id }})">{{ t('Edit') }}</button>
           <button class="btn btn-danger btn-sm" onclick="removeItem('connections',{{ c.id }})">{{ t('Delete') }}</button>
@@ -308,7 +312,7 @@
         <div class="sub settings-wrap" style="font-size:12px;margin-top:3px">{{ m.connection_key }} · <code>{{ m.model_key }}</code></div>
         <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:8px">{% for capability in m.capabilities.stages or [] %}<span class="chip">{{ t(capability.stage) }}</span>{% endfor %}</div>
         {% set pricing=(m.capabilities.metadata or {}).pricing or {} %}{% if pricing %}<div class="sub" style="font-size:12px;margin-top:6px">{{ t('Pricing') }} · {% if pricing.free %}{{ t('explicitly free') }}{% else %}{{ t('input') }} {{ pricing.input_per_million_tokens_usd or 0 }}/M · {{ t('output') }} {{ pricing.output_per_million_tokens_usd or 0 }}/M · {{ t('audio') }} {{ pricing.audio_per_minute_usd or 0 }}/min{% endif %}</div>{% endif %}
-        <div id="model-health-{{ m.id }}" class="sub" style="font-size:12px;margin-top:7px">{{ t((m.capabilities.health or {}).status or 'not tested') }}</div>
+        <div id="model-health-{{ m.id }}" class="sub" style="font-size:12px;margin-top:7px">{{ t({'unknown': 'not checked'}.get((m.capabilities.health or {}).status|default('unknown', true), (m.capabilities.health or {}).status)) }}</div>
         <div class="settings-actions settings-model-actions"><button class="btn sec btn-sm" onclick="testModel({{ m.id }})">{{ t('Test') }}</button><button class="btn sec btn-sm" onclick="editModel({{ m.id }})">{{ t('Edit') }}</button><button class="btn btn-danger btn-sm" onclick="removeItem('models',{{ m.id }})">{{ t('Delete') }}</button></div>
       </div>
       {% endfor %}
@@ -320,7 +324,7 @@
       {% for p in profiles %}
       <details class="settings-profile" {% if p.is_system_default %}open{% endif %}>
         <summary class="settings-profile-summary">
-          <span class="settings-row-main"><strong>{{ p.name }}</strong> <code>{{ p.key }}@{{ p.version }}</code></span>
+          <span class="settings-row-main"><strong>{{ t(p.name) }}</strong> <code>{{ p.key }}@{{ p.version }}</code></span>
           <span class="settings-actions">{% if p.is_system_default %}<span class="chip on">{{ t('Default') }}</span>{% endif %} <span class="chip">{{ t('Local only') if p.policy.no_egress else t('Egress allowed') }}</span>{% if p.policy.cost_ceiling is not none %} <span class="chip">{{ t('Cost ceiling') }} · US${{ '%.2f'|format(p.policy.cost_ceiling) }}</span>{% endif %}</span>
         </summary>
         <div class="settings-actions settings-profile-actions"><button class="btn sec btn-sm" type="button" onclick="newProfileVersion({{ p.id }})">{{ t('New version') }}</button>{% if not p.is_system_default %}<button class="btn btn-danger btn-sm" type="button" onclick="removeItem('profiles',{{ p.id }})">{{ t('Delete') }}</button>{% endif %}</div>
@@ -338,7 +342,7 @@
     <div><strong>{{ t('Folder execution profiles') }}</strong><div class="sub" style="font-size:12px">{{ t('Recordings inherit this profile unless an AutoFlow, template, or recording override is more specific.') }}</div></div>
     <div style="display:grid;gap:9px;margin-top:12px">
       {% for folder in organization.folders %}
-      <label class="folder-profile-row"><span>{{ folder.name }}</span><select class="search-input select folder-profile-select" data-folder-id="{{ folder.id }}"><option value="">{{ t('Automatic') }}</option>{% for profile in profiles %}<option value="{{ profile.id }}" {% if folder.execution_profile_id==profile.id %}selected{% endif %}>{{ profile.name }} · v{{ profile.version }}</option>{% endfor %}</select></label>
+      <label class="folder-profile-row"><span>{{ folder.name }}</span><select class="search-input select folder-profile-select" data-folder-id="{{ folder.id }}"><option value="">{{ t('Automatic') }}</option>{% for profile in profiles %}<option value="{{ profile.id }}" {% if folder.execution_profile_id==profile.id %}selected{% endif %}>{{ t(profile.name) }} · v{{ profile.version }}</option>{% endfor %}</select></label>
       {% else %}<div class="sub">{{ t('No folders yet.') }}</div>{% endfor %}
     </div>
     <div id="folder-profile-result" class="sub" style="font-size:12px;margin-top:8px"></div>
@@ -354,7 +358,9 @@
     <div id="resolution-preview-result" class="resolution-preview-result" aria-live="polite"><p class="sub">{{ t('No preview yet. Pick a scope and press Preview.') }}</p></div>
   </div>
   <div class="panel sf-settings-panel" id="create-connection">
-    <strong>{{ t('Create provider connection') }}</strong>
+    <strong>{{ t('Add your own') }}</strong>
+    <p class="sub" style="font-size:12px;margin:4px 0 0">{{ t('Connect another provider, add a model to it, then use it in an execution profile.') }}</p>
+    <details class="settings-create" data-settings-create><summary class="btn sec btn-sm">{{ icon('plus', 'xs') }}{{ t('Create provider connection') }}</summary>
     <form id="connection-form" class="settings-form">
       <label class="sub settings-field">{{ t('Display name') }}<input class="search-input" name="name" required></label>
       <label class="sub settings-field">{{ t('Unique key, e.g. llm:studio') }}<input class="search-input" name="key" required></label>
@@ -364,9 +370,9 @@
       <label class="sub settings-check"><input type="checkbox" name="data_egress"> {{ t('Data may leave this host') }}</label>
       <div class="settings-form-actions"><button class="btn" type="submit">{{ t('Create connection') }}</button><span id="connection-result" class="sub"></span></div>
     </form>
-  </div>
-  <div class="panel sf-settings-panel" id="create-model">
-    <strong>{{ t('Add model') }}</strong>
+    </details>
+    <div id="create-model">
+    <details class="settings-create" data-settings-create><summary class="btn sec btn-sm">{{ icon('plus', 'xs') }}{{ t('Add model') }}</summary>
     <form id="model-form" class="settings-form">
       <label class="sub settings-field">{{ t('Provider connection') }}<select class="search-input select" name="connection_id" required>{% for c in connections %}<option value="{{ c.id }}" data-target="{{ c.execution_target }}" data-egress="{{ 'true' if c.data_egress else 'false' }}">{{ c.name }}</option>{% endfor %}</select></label>
       <label class="sub settings-field">{{ t('Model identifier') }}<input class="search-input" name="model_key" required></label>
@@ -378,19 +384,19 @@
       <label class="sub settings-check"><input type="checkbox" name="free_pricing"> {{ t('Explicitly free / no provider charge') }}</label>
       <div class="settings-form-actions"><button class="btn" type="submit">{{ t('Add model') }}</button><span id="model-result" class="sub"></span></div>
     </form>
-  </div>
-  <div class="panel sf-settings-panel" id="create-profile">
-    <strong>{{ t('Create execution profile') }}</strong>
-    <p class="sub" style="margin:4px 0 12px">{{ t('Each stage is explicit. Unsupported model/stage combinations are rejected before saving.') }}</p>
+    </details>
+    </div>
+    <div id="create-profile">
+    <details class="settings-create" data-settings-create><summary class="btn sec btn-sm">{{ icon('plus', 'xs') }}{{ t('Create execution profile') }}</summary>
     <form id="profile-form" class="settings-form">
       <label class="sub settings-field">{{ t('Profile name') }}<input class="search-input" name="name" required></label>
       <label class="sub settings-field">{{ t('Stable key, e.g. apple-local') }}<input class="search-input" name="key" required></label>
       {% for stage in provider_stages %}
       <label class="sub settings-field">{{ t(stage) }} · {{ t('primary') }}
-        <select class="search-input select" name="stage-{{ stage }}" required><option value="">{{ t('Choose model…') }}</option>{% for m in models %}<option value="{{ m.connection_key }}|||{{ m.model_key }}">{{ m.display_name }} · {{ m.connection_key }}</option>{% endfor %}</select>
+        <select class="search-input select" name="stage-{{ stage }}" required><option value="">{{ t('Choose model…') }}</option>{% for m in models if stage in (m.capabilities.stages or [])|map(attribute="stage") %}<option value="{{ m.connection_key }}|||{{ m.model_key }}">{{ m.display_name }} · {{ m.connection_key }}</option>{% endfor %}</select>
       </label>
       <label class="sub settings-field">{{ t(stage) }} · {{ t('first fallback') }}
-        <select class="search-input select" name="fallback-{{ stage }}"><option value="">{{ t('No fallback') }}</option>{% for m in models %}<option value="{{ m.connection_key }}|||{{ m.model_key }}">{{ m.display_name }} · {{ m.connection_key }}</option>{% endfor %}</select>
+        <select class="search-input select" name="fallback-{{ stage }}"><option value="">{{ t('No fallback') }}</option>{% for m in models if stage in (m.capabilities.stages or [])|map(attribute="stage") %}<option value="{{ m.connection_key }}|||{{ m.model_key }}">{{ m.display_name }} · {{ m.connection_key }}</option>{% endfor %}</select>
       </label>
       {% endfor %}
       <label class="sub settings-check"><input type="checkbox" name="no_egress" checked> {{ t('Local only / no egress') }}</label>
@@ -398,6 +404,8 @@
       <label class="sub settings-field">{{ t('Cost ceiling') }} <input class="search-input" type="number" step="0.01" min="0" name="cost_ceiling" placeholder="{{ t('Optional') }}"></label>
       <div class="settings-form-actions"><button class="btn" type="submit">{{ t('Create profile') }}</button><span id="profile-result" class="sub"></span></div>
     </form>
+    </details>
+  </div>
   </div>
   <div class="panel sf-settings-panel" id="remote-workers">
     <strong>{{ t('Remote workers') }}</strong>
@@ -407,7 +415,7 @@
       <div class="worker-entry">
       <div class="settings-row settings-row-plain">
         <div class="settings-row-main"><strong>{{ worker.name }}</strong> <code>{{ worker.key }}</code><div class="sub" style="font-size:12px">{{ t('protocol') }} {{ worker.protocol_version or t('not checked') }} · {{ worker.token_env }}</div></div>
-        <div class="settings-actions"><span id="worker-health-{{ worker.id }}" class="st {{ worker.health.status or 'unknown' }}">{{ t(worker.health.status or 'unknown') }}</span> <button class="btn sec btn-sm" onclick="testWorker({{ worker.id }})">{{ t('Test') }}</button> <button class="btn btn-danger btn-sm" onclick="removeItem('workers',{{ worker.id }})">{{ t('Delete') }}</button></div>
+        <div class="settings-actions"><span id="worker-health-{{ worker.id }}" class="st {{ worker.health.status or 'unknown' }}">{{ t({'unknown': 'not checked'}.get(worker.health.status|default('unknown', true), worker.health.status)) }}</span> <button class="btn sec btn-sm" onclick="testWorker({{ worker.id }})">{{ t('Test') }}</button> <button class="btn btn-danger btn-sm" onclick="removeItem('workers',{{ worker.id }})">{{ t('Delete') }}</button></div>
       </div>
       {% set runtime = worker.health.runtime or {} %}
       <dl class="worker-facts">
@@ -416,12 +424,13 @@
         <div><dt>{{ t('Device') }}</dt><dd>{{ runtime.device or t('not reported') }}</dd></div>
         <div><dt>{{ t('Memory') }}</dt><dd>{% if runtime.memory_total_mb %}{{ '%.1f'|format(runtime.memory_total_mb / 1024) }} GB{% if runtime.memory_available_mb is not none %} · {{ '%.1f'|format(runtime.memory_available_mb / 1024) }} GB {{ t('available') }}{% endif %}{% else %}{{ t('not reported') }}{% endif %}</dd></div>
         <div><dt>{{ t('Queue') }}</dt><dd>{% if runtime.queued_jobs is not none %}{{ runtime.queued_jobs }} {{ t('queued') }} · {{ runtime.running_jobs or 0 }} {{ t('running') }}{% else %}{{ t('not reported') }}{% endif %}</dd></div>
-        <div><dt>{{ t('Last health check') }}</dt><dd id="worker-checked-{{ worker.id }}">{% if worker.health.checked_at %}<time datetime="{{ worker.health.checked_at }}">{{ worker.health.checked_at[:16]|replace('T',' · ') }} UTC</time>{% else %}{{ t('never') }}{% endif %}</dd></div>
+        <div><dt>{{ t('Last health check') }}</dt><dd id="worker-checked-{{ worker.id }}">{% if worker.health.checked_at %}<time datetime="{{ worker.health.checked_at }}">{{ worker.health.checked_at | iso_ms | dt }}</time>{% else %}{{ t('never') }}{% endif %}</dd></div>
         <div><dt>{{ t('Worker version') }}</dt><dd>{{ runtime.software_version or t('not reported') }}</dd></div>
       </dl>
       </div>
       {% endfor %}
     </div>
+    <details class="settings-create" data-settings-create><summary class="btn sec btn-sm">{{ icon('plus', 'xs') }}{{ t('Register worker') }}</summary>
     <form id="worker-form" class="settings-form">
       <label class="sub settings-field">{{ t('Worker name') }}<input class="search-input" name="name" required></label>
       <label class="sub settings-field">{{ t('Stable key, e.g. cclab-gpu') }}<input class="search-input" name="key" required></label>
@@ -429,6 +438,7 @@
       <label class="sub settings-field">{{ t('Token environment variable') }}<input class="search-input" name="token_env" value="LOCALPLAUD_WORKER_TOKEN" required></label>
       <div class="settings-form-actions"><button class="btn" type="submit">{{ t('Register worker') }}</button><span id="worker-result" class="sub"></span></div>
     </form>
+    </details>
   </div>
   </section>
   <section class="sf-settings-group" id="group-data" data-sf-group="data" aria-labelledby="group-data-title">
@@ -441,13 +451,15 @@
     <div style="display:grid;gap:8px;margin-top:13px" id="backup-list">
       {% for backup in workspace_backups %}
       <div class="settings-row">
-        <div class="settings-row-main"><strong>{{ backup.name }}</strong>{% if backup.status=='ready' %}<div class="sub" style="font-size:12px">{{ backup.created_at[:16]|replace('T',' · ') }} · {{ (backup.size_bytes / 1048576)|round(1) }} MB · {% if backup.media.included %}{{ t('database') }} + {{ backup.media.files }} {{ t('media files') }}{% else %}{{ t('database only') }}{% endif %}</div><div class="sub" style="font-size:12px;overflow-wrap:anywhere">SHA-256 {{ backup.sha256 }}</div>{% else %}<div class="sub" style="font-size:12px;color:var(--red)">{{ t('Invalid or incomplete archive') }}</div>{% endif %}</div>
+        <div class="settings-row-main"><strong>{{ backup.name }}</strong>{% if backup.status=='ready' %}<div class="sub" style="font-size:12px">{{ backup.created_at | iso_ms | dt }} · {{ (backup.size_bytes / 1048576)|round(1) }} MB · {% if backup.media.included %}{{ t('database') }} + {{ backup.media.files }} {{ t('media files') }}{% else %}{{ t('database only') }}{% endif %}</div><div class="sub" style="font-size:12px;overflow-wrap:anywhere">SHA-256 {{ backup.sha256 }}</div>{% else %}<div class="sub" style="font-size:12px;color:var(--red)">{{ t('Invalid or incomplete archive') }}</div>{% endif %}</div>
         <div class="settings-actions">{% if backup.status=='ready' %}{% if enabled_backup_destinations %}<select class="search-input select backup-destination" aria-label="{{ t('Sync destination for') }} {{ backup.name }}" data-size="sm">{% for destination in enabled_backup_destinations %}<option value="{{ destination.id }}">{{ destination.name }}</option>{% endfor %}</select><button class="btn sec btn-sm backup-sync" data-name="{{ backup.name }}" type="button">{{ t('Upload') }}</button>{% endif %}<a class="btn sec btn-sm" href="/api/backups/{{ backup.name }}/download">{{ t('Download') }}</a>{% endif %}<button class="btn btn-danger btn-sm backup-delete" data-name="{{ backup.name }}" type="button">{{ t('Delete') }}</button></div>
       </div>
       {% else %}<div class="sub">{{ t('No workspace backups yet.') }}</div>{% endfor %}
     </div>{% endif %}
-    {% if not backup_error %}<div style="border-top:1px solid var(--border);margin-top:16px;padding-top:14px"><strong>{{ t('Authorized backup destinations') }}</strong><p class="sub" style="font-size:12px;margin:4px 0 10px">{{ t('Uploads use an idempotent HTTP PUT. Public destinations require HTTPS; bearer tokens remain environment-only references.') }}</p><div style="display:grid;gap:8px">{% for destination in backup_destinations %}<div class="settings-row settings-row-plain"><div class="settings-row-main"><strong>{{ destination.name }}</strong> <span class="chip">{{ t('enabled') if destination.enabled else t('disabled') }}</span><div class="sub" style="font-size:12px;overflow-wrap:anywhere">{{ destination.url }}{% if destination.last_used_at %} · {{ t('used') }} {{ destination.last_used_at[:16]|replace('T',' · ') }}{% endif %}</div></div><div class="settings-actions"><span id="backup-destination-health-{{ destination.id }}" class="st {{ destination.health.status or 'unknown' }}" title="{{ destination.health.detail or '' }}">{{ t(destination.health.status or 'unknown') }}</span> <button class="btn sec btn-sm backup-destination-test" data-id="{{ destination.id }}" type="button">{{ t('Test') }}</button> <button class="btn btn-danger btn-sm backup-destination-delete" data-id="{{ destination.id }}" type="button">{{ t('Revoke') }}</button></div></div>{% else %}<div class="sub">{{ t('No remote backup destination authorized.') }}</div>{% endfor %}</div>
+    {% if not backup_error %}<div style="border-top:1px solid var(--border);margin-top:16px;padding-top:14px"><strong>{{ t('Authorized backup destinations') }}</strong><p class="sub" style="font-size:12px;margin:4px 0 10px">{{ t('Uploads use an idempotent HTTP PUT. Public destinations require HTTPS; bearer tokens remain environment-only references.') }}</p><div style="display:grid;gap:8px">{% for destination in backup_destinations %}<div class="settings-row settings-row-plain"><div class="settings-row-main"><strong>{{ destination.name }}</strong> <span class="chip">{{ t('enabled') if destination.enabled else t('disabled') }}</span><div class="sub" style="font-size:12px;overflow-wrap:anywhere">{{ destination.url }}{% if destination.last_used_at %} · {{ t('used') }} {{ destination.last_used_at | iso_ms | dt }}{% endif %}</div></div><div class="settings-actions"><span id="backup-destination-health-{{ destination.id }}" class="st {{ destination.health.status or 'unknown' }}" title="{{ destination.health.detail or '' }}">{{ t(destination.health.status or 'unknown') }}</span> <button class="btn sec btn-sm backup-destination-test" data-id="{{ destination.id }}" type="button">{{ t('Test') }}</button> <button class="btn btn-danger btn-sm backup-destination-delete" data-id="{{ destination.id }}" type="button">{{ t('Revoke') }}</button></div></div>{% else %}<div class="sub">{{ t('No remote backup destination authorized.') }}</div>{% endfor %}</div>
+    <details class="settings-create" data-settings-create><summary class="btn sec btn-sm">{{ icon('plus', 'xs') }}{{ t('Authorize destination') }}</summary>
     <form id="backup-destination-form" class="settings-form"><label class="sub settings-field">{{ t('Destination name') }}<input class="search-input" name="name" maxlength="120" required></label><label class="sub settings-field">{{ t('Destination URL') }}<input class="search-input" name="url" type="url" maxlength="2048" placeholder="https://backup.example/webdav/localplaud" required></label><label class="sub settings-field">{{ t('Bearer secret ref, e.g. env:BACKUP_TOKEN') }}<input class="search-input" name="secret_ref" maxlength="256"></label><label class="sub settings-check"><input type="checkbox" name="allow_private_network"> {{ t('Explicitly allow private/LAN destination and HTTP') }}</label><label class="sub settings-check"><input type="checkbox" name="enabled" checked> {{ t('Enabled') }}</label><div class="settings-form-actions"><button class="btn" type="submit">{{ t('Authorize destination') }}</button><span id="backup-destination-result" class="sub"></span></div></form>
+    </details>
     {% if backup_sync_deliveries %}<div style="margin-top:14px"><strong>{{ t('Sync history') }}</strong><div style="display:grid;gap:7px;margin-top:8px">{% for delivery in backup_sync_deliveries %}<div style="display:flex;justify-content:space-between;gap:10px;align-items:center;font-size:12px"><span style="min-width:0;overflow-wrap:anywhere">{{ delivery.backup_name }} → {{ delivery.destination_name or t('revoked destination') }}</span><span class="settings-actions"><span class="st {{ 'done' if delivery.status=='completed' else 'error' }}">{{ t(delivery.status) }}</span>{% if delivery.status!='completed' %} <button class="btn sec btn-sm backup-sync-retry" data-id="{{ delivery.id }}" type="button">{{ t('Retry') }}</button>{% endif %}</span></div>{% endfor %}</div></div>{% endif %}</div>{% endif %}
   </div>
   <div class="panel sf-settings-panel" id="storage">
@@ -506,11 +518,12 @@
     <div style="display:grid;gap:9px">
       {% for integration in webhook_integrations %}
       <div class="settings-row"{% if not integration.enabled %} data-disabled{% endif %}>
-        <div class="settings-row-main"><strong>{{ integration.name }}</strong> <span class="chip">{{ integration.scopes|join(', ') }}</span><div class="sub" style="font-size:12px;overflow-wrap:anywhere">{{ integration.url }} · {{ t('private/LAN allowed') if integration.allow_private_network else t('public HTTPS only') }}{% if integration.last_used_at %} · {{ t('used') }} {{ integration.last_used_at[:16]|replace('T',' · ') }}{% endif %}</div></div>
-        <div class="settings-actions"><span id="webhook-health-{{ integration.id }}" class="st {{ integration.health.status or 'unknown' }}" title="{{ integration.health.detail or '' }}">{{ t(integration.health.status or 'unknown') }}</span> <button class="btn sec btn-sm" type="button" onclick="testWebhook({{ integration.id }})">{{ t('Test') }}</button> <button class="btn btn-danger btn-sm" type="button" onclick="deleteWebhook({{ integration.id }})">{{ t('Delete') }}</button></div>
+        <div class="settings-row-main"><strong>{{ integration.name }}</strong> <span class="chip">{{ integration.scopes|join(', ') }}</span><div class="sub" style="font-size:12px;overflow-wrap:anywhere">{{ integration.url }} · {{ t('private/LAN allowed') if integration.allow_private_network else t('public HTTPS only') }}{% if integration.last_used_at %} · {{ t('used') }} {{ integration.last_used_at | iso_ms | dt }}{% endif %}</div></div>
+        <div class="settings-actions"><span id="webhook-health-{{ integration.id }}" class="st {{ integration.health.status or 'unknown' }}" title="{{ integration.health.detail or '' }}">{{ t({'unknown': 'not checked'}.get(integration.health.status|default('unknown', true), integration.health.status)) }}</span> <button class="btn sec btn-sm" type="button" onclick="testWebhook({{ integration.id }})">{{ t('Test') }}</button> <button class="btn btn-danger btn-sm" type="button" onclick="deleteWebhook({{ integration.id }})">{{ t('Delete') }}</button></div>
       </div>
       {% else %}<div class="sub">{{ t('No webhook destinations authorized.') }}</div>{% endfor %}
     </div>
+    <details class="settings-create" data-settings-create><summary class="btn sec btn-sm">{{ icon('plus', 'xs') }}{{ t('Authorize webhook') }}</summary>
     <form id="webhook-form" class="settings-form">
       <label class="sub settings-field">{{ t('Webhook name') }}<input class="search-input" name="name" maxlength="120" required></label>
       <label class="sub settings-field">{{ t('Webhook URL') }}<input class="search-input" name="url" type="url" maxlength="2048" placeholder="https://example.com/webhook" required></label>
@@ -520,6 +533,7 @@
       <label class="sub settings-check"><input type="checkbox" name="enabled" checked> {{ t('Enabled') }}</label>
       <div class="settings-form-actions"><button class="btn" type="submit">{{ t('Authorize webhook') }}</button><span id="webhook-result" class="sub"></span></div>
     </form>
+    </details>
   </div>
   <div class="panel sf-settings-panel" id="email-integrations">
     <strong>{{ t('Authorized email') }}</strong>
@@ -527,11 +541,12 @@
     <div style="display:grid;gap:9px">
       {% for integration in email_integrations %}
       <div class="settings-row"{% if not integration.enabled %} data-disabled{% endif %}>
-        <div class="settings-row-main"><strong>{{ integration.name }}</strong> <span class="chip">{{ integration.scopes|join(', ') }}</span><div class="sub" style="font-size:12px;overflow-wrap:anywhere">{{ integration.smtp_host }}:{{ integration.smtp_port }} · {{ integration.security }} · {{ t('to') }} {{ integration.to_addresses|join(', ') }}{% if integration.last_used_at %} · {{ t('used') }} {{ integration.last_used_at[:16]|replace('T',' · ') }}{% endif %}</div></div>
-        <div class="settings-actions"><span id="email-health-{{ integration.id }}" class="st {{ integration.health.status or 'unknown' }}" title="{{ integration.health.detail or '' }}">{{ t(integration.health.status or 'unknown') }}</span> <button class="btn sec btn-sm" type="button" onclick="testEmail({{ integration.id }})">{{ t('Test') }}</button> <button class="btn btn-danger btn-sm" type="button" onclick="deleteEmail({{ integration.id }})">{{ t('Delete') }}</button></div>
+        <div class="settings-row-main"><strong>{{ integration.name }}</strong> <span class="chip">{{ integration.scopes|join(', ') }}</span><div class="sub" style="font-size:12px;overflow-wrap:anywhere">{{ integration.smtp_host }}:{{ integration.smtp_port }} · {{ integration.security }} · {{ t('to') }} {{ integration.to_addresses|join(', ') }}{% if integration.last_used_at %} · {{ t('used') }} {{ integration.last_used_at | iso_ms | dt }}{% endif %}</div></div>
+        <div class="settings-actions"><span id="email-health-{{ integration.id }}" class="st {{ integration.health.status or 'unknown' }}" title="{{ integration.health.detail or '' }}">{{ t({'unknown': 'not checked'}.get(integration.health.status|default('unknown', true), integration.health.status)) }}</span> <button class="btn sec btn-sm" type="button" onclick="testEmail({{ integration.id }})">{{ t('Test') }}</button> <button class="btn btn-danger btn-sm" type="button" onclick="deleteEmail({{ integration.id }})">{{ t('Delete') }}</button></div>
       </div>
       {% else %}<div class="sub">{{ t('No email destinations authorized.') }}</div>{% endfor %}
     </div>
+    <details class="settings-create" data-settings-create><summary class="btn sec btn-sm">{{ icon('plus', 'xs') }}{{ t('Authorize email') }}</summary>
     <form id="email-form" class="settings-form">
       <label class="sub settings-field">{{ t('Email destination name') }}<input class="search-input" name="name" maxlength="120" required></label>
       <label class="sub settings-field">{{ t('SMTP host') }}<input class="search-input" name="smtp_host" maxlength="255" required></label>
@@ -547,6 +562,7 @@
       <label class="sub settings-check"><input type="checkbox" name="enabled" checked> {{ t('Enabled') }}</label>
       <div class="settings-form-actions"><button class="btn" type="submit">{{ t('Authorize email') }}</button><span id="email-result" class="sub"></span></div>
     </form>
+    </details>
   </div>
   <div class="panel sf-settings-panel" id="automation">
     <strong>{{ t('Automation') }}</strong>
@@ -635,19 +651,20 @@ document.querySelectorAll('.backup-destination-test').forEach(button=>button.add
 document.querySelectorAll('.backup-destination-delete').forEach(button=>button.addEventListener('click',async()=>{if(!confirm(tr('Revoke this backup destination? Upload history is preserved.')))return;button.disabled=true;const response=await fetch(`/api/backups/destinations/${button.dataset.id}`,{method:'DELETE'});if(response.ok)location.reload();else button.disabled=false;}));
 document.querySelectorAll('.backup-sync-retry').forEach(button=>button.addEventListener('click',async()=>{button.disabled=true;const response=await fetch(`/api/backups/sync-deliveries/${button.dataset.id}/retry`,{method:'POST'});if(response.ok)location.reload();else button.disabled=false;}));
 document.querySelectorAll('.hardware-install').forEach(button=>button.addEventListener('click',async()=>{const out=document.getElementById('hardware-result');button.disabled=true;out.textContent=tr('Creating a verified profile…');const response=await fetch(`/api/providers/hardware-recommendations/${button.dataset.key}/install`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({make_default:button.dataset.default==='true'})}),result=await response.json();if(response.ok){out.textContent=`${tr('Created')} ${result.name}. ${tr('Reloading…')}`;location.reload();}else{button.disabled=false;out.textContent=result.detail||tr('Could not create profile');}}));
+function openForm(form){const box=form.closest('details');if(box)box.open=true;}
 function resetVocabulary(){editingVocabulary=null;const form=document.getElementById('vocabulary-form');form.reset();form.elements.enabled.checked=true;form.querySelector('[type=submit]').textContent=tr('Add correction');document.getElementById('cancel-vocabulary').hidden=true;}
-function editVocabulary(id){const term=VOCABULARY.find(item=>item.id===id),form=document.getElementById('vocabulary-form');editingVocabulary=id;for(const key of ['source_text','replacement_text','language'])form.elements[key].value=term[key]||'';form.elements.case_sensitive.checked=term.case_sensitive;form.elements.enabled.checked=term.enabled;form.querySelector('[type=submit]').textContent=tr('Save correction');document.getElementById('cancel-vocabulary').hidden=false;form.scrollIntoView({behavior:'smooth'});}
+function editVocabulary(id){const term=VOCABULARY.find(item=>item.id===id),form=document.getElementById('vocabulary-form');editingVocabulary=id;openForm(form);for(const key of ['source_text','replacement_text','language'])form.elements[key].value=term[key]||'';form.elements.case_sensitive.checked=term.case_sensitive;form.elements.enabled.checked=term.enabled;form.querySelector('[type=submit]').textContent=tr('Save correction');document.getElementById('cancel-vocabulary').hidden=false;form.scrollIntoView({behavior:'smooth'});}
 async function deleteVocabulary(id){if(!confirm(tr('Delete this correction rule? Existing transcript revisions remain unchanged.')))return;const response=await fetch(`/api/vocabulary/${id}`,{method:'DELETE'});if(response.ok)location.reload();else{const data=await response.json();alert(data.detail||tr('Delete failed'));}}
 document.getElementById('cancel-vocabulary').addEventListener('click',resetVocabulary);
 document.getElementById('vocabulary-form').addEventListener('submit',async event=>{event.preventDefault();const form=event.target,data=new FormData(form),body={source_text:data.get('source_text'),replacement_text:data.get('replacement_text'),language:data.get('language')||null,case_sensitive:data.get('case_sensitive')==='on',enabled:data.get('enabled')==='on'};const response=await fetch(editingVocabulary?`/api/vocabulary/${editingVocabulary}`:'/api/vocabulary',{method:editingVocabulary?'PUT':'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)}),result=await response.json(),out=document.getElementById('vocabulary-result');if(response.ok){out.textContent=tr('Saved. Reloading…');location.reload();}else out.textContent=tr(result.detail?.[0]?.msg||result.detail||'Could not save correction');});
 document.getElementById('apply-vocabulary').addEventListener('click',async event=>{if(!confirm(tr('Apply enabled corrections to existing local transcripts? Changed summaries and indexes will be marked for regeneration.')))return;event.target.disabled=true;const out=document.getElementById('vocabulary-result');out.textContent=tr('Applying corrections…');const response=await fetch('/api/vocabulary/apply-library',{method:'POST'}),result=await response.json();if(response.ok){out.textContent=`${tr('Updated')} ${result.changed} ${tr('recordings')} · ${result.replacements} ${tr('replacements')}`;setTimeout(()=>location.reload(),900);}else{event.target.disabled=false;out.textContent=tr(result.detail||'Could not apply corrections');}});
 function editNoteTemplate(key){
   const t=NOTE_TEMPLATES.find(x=>x.key===key),form=document.getElementById('note-template-form');
-  editingNoteTemplate=key;form.elements.name.value=t.name;form.elements.key.value=t.key;form.elements.key.disabled=true;
+  openForm(form);editingNoteTemplate=key;form.elements.name.value=t.name;form.elements.key.value=t.key;form.elements.key.disabled=true;
   form.elements.system_prompt.value=t.system_prompt;form.elements.instructions.value=t.instructions;
   form.elements.execution_profile_id.value=t.execution_profile_id??'';
   form.querySelector('button[type=submit]').textContent=tr('Create new version');document.getElementById('cancel-template-edit').hidden=false;
-  form.scrollIntoView({behavior:'smooth'});
+  form.closest('details').open=true;form.scrollIntoView({behavior:'smooth',block:'nearest'});
 }
 function resetNoteTemplateForm(){
   const form=document.getElementById('note-template-form');editingNoteTemplate=null;form.reset();form.elements.key.disabled=false;
@@ -678,21 +695,30 @@ async function removeItem(kind,id){
   const r=await fetch(`/api/providers/${kind}/${id}`,{method:'DELETE'});
   if(r.ok)location.reload();else{const data=await r.json();alert(tr(data.detail||'Delete failed'));}
 }
-async function editConnection(id){
-  const c=CONNECTIONS.find(x=>x.id===id);const name=prompt(tr('Display name'),c.name);if(name===null)return;
-  const secret=prompt(tr('Secret reference (env:VARIABLE or blank)'),c.secret_ref||'');if(secret===null)return;
-  const body={key:c.key,name,provider_type:c.provider_type,execution_target:c.execution_target,data_egress:c.data_egress,secret_ref:secret||null,config:c.config||{}};
-  const r=await fetch(`/api/providers/connections/${id}`,{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify(body)});if(r.ok)location.reload();else{const d=await r.json();alert(tr(d.detail||'Update failed'));}
+/* Editing reuses the creation form: only what can change stays enabled. */
+function beginEdit(formId,id,values,editable){
+  const form=document.getElementById(formId),submit=form.querySelector('[type=submit]'),box=form.closest('details');
+  form.reset();form.dataset.editing=id;submit.dataset.createLabel??=submit.textContent;submit.textContent=tr('Save changes');
+  for(const field of form.elements){if(!field.name)continue;if(field.name in values){if(field.type==='checkbox')field.checked=Boolean(values[field.name]);else field.value=values[field.name]??'';}field.disabled=!editable.includes(field.name);}
+  box.open=true;form.scrollIntoView({behavior:'smooth',block:'nearest'});form.elements[editable[0]].focus({preventScroll:true});
+  box.addEventListener('toggle',function done(){if(box.open)return;box.removeEventListener('toggle',done);delete form.dataset.editing;form.reset();for(const field of form.elements)field.disabled=false;submit.textContent=submit.dataset.createLabel;});
 }
-async function editModel(id){
-  const m=MODELS.find(x=>x.id===id);const name=prompt(tr('Display name'),m.display_name);if(name===null)return;const key=prompt(tr('Model identifier'),m.model_key);if(key===null)return;
-  const body={connection_id:m.connection_id,model_key:key,display_name:name,capabilities:m.capabilities,enabled:m.enabled};
-  const r=await fetch(`/api/providers/models/${id}`,{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify(body)});if(r.ok)location.reload();else{const d=await r.json();alert(tr(d.detail||'Update failed'));}
+async function saveEdit(url,body,out){
+  const r=await fetch(url,{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+  if(r.ok){out.textContent=tr('Saved');location.reload();}else{const d=await r.json().catch(()=>({}));out.textContent=tr(typeof d.detail==='string'?d.detail:'Update failed');}
+}
+function editConnection(id){
+  const c=CONNECTIONS.find(x=>x.id===id);
+  beginEdit('connection-form',id,{name:c.name,key:c.key,provider_type:c.provider_type,execution_target:c.execution_target,secret_ref:c.secret_ref,data_egress:c.data_egress},['name','secret_ref']);
+}
+function editModel(id){
+  const m=MODELS.find(x=>x.id===id);
+  beginEdit('model-form',id,{connection_id:m.connection_id,model_key:m.model_key,display_name:m.display_name},['display_name','model_key']);
 }
 function newProfileVersion(id){
   const p=PROFILES.find(x=>x.id===id),form=document.getElementById('profile-form');form.reset();form.elements.name.value=p.name;form.elements.key.value=p.key;form.elements.no_egress.checked=p.policy.no_egress;form.elements.is_system_default.checked=p.is_system_default;form.elements.cost_ceiling.value=p.policy.cost_ceiling??'';
   for(const [stage,s] of Object.entries(p.stages)){const el=form.elements[`stage-${stage}`];if(el)el.value=`${s.connection}|||${s.model}`;}for(const [stage,candidates] of Object.entries(p.policy.fallback_policy?.stages||{})){const el=form.elements[`fallback-${stage}`],candidate=candidates[0];if(el&&candidate)el.value=`${candidate.connection}|||${candidate.model}`;}
-  form.scrollIntoView({behavior:'smooth'});document.getElementById('profile-result').textContent=`${tr('Creating the next version of')} ${p.key}`;
+  form.closest('details').open=true;form.scrollIntoView({behavior:'smooth',block:'nearest'});document.getElementById('profile-result').textContent=`${tr('Creating the next version of')} ${p.key}`;
 }
 async function testHealth(id){
   const badge=document.getElementById(`health-${id}`); badge.textContent=tr('checking');
@@ -711,13 +737,18 @@ async function testWorker(id){
 }
 document.getElementById('connection-form').addEventListener('submit',async e=>{
   e.preventDefault(); const f=new FormData(e.target);
+  const edited=CONNECTIONS.find(x=>String(x.id)===e.target.dataset.editing);
+  if(edited)return saveEdit(`/api/providers/connections/${edited.id}`,{key:edited.key,name:f.get('name'),provider_type:edited.provider_type,execution_target:edited.execution_target,data_egress:edited.data_egress,secret_ref:f.get('secret_ref')||null,config:edited.config||{}},document.getElementById('connection-result'));
   const body={name:f.get('name'),key:f.get('key'),provider_type:f.get('provider_type'),execution_target:f.get('execution_target'),data_egress:f.get('data_egress')==='on',secret_ref:f.get('secret_ref')||null,config:{}};
   const r=await fetch('/api/providers/connections',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
   const out=document.getElementById('connection-result');
   if(r.ok){out.textContent=tr('Created. Reloading…');location.reload();}else{const data=await r.json();out.textContent=data.detail||tr('Could not create connection');}
 });
 document.getElementById('model-form').addEventListener('submit',async e=>{
-  e.preventDefault();const f=new FormData(e.target);const select=e.target.elements.connection_id;const option=select.options[select.selectedIndex];
+  e.preventDefault();const f=new FormData(e.target);
+  const edited=MODELS.find(x=>String(x.id)===e.target.dataset.editing);
+  if(edited)return saveEdit(`/api/providers/models/${edited.id}`,{connection_id:edited.connection_id,model_key:f.get('model_key'),display_name:f.get('display_name'),capabilities:edited.capabilities,enabled:edited.enabled},document.getElementById('model-result'));
+  const select=e.target.elements.connection_id;const option=select.options[select.selectedIndex];
   const stages=f.getAll('capability').map(stage=>({stage,languages:['*'],timestamps:stage==='transcribe'||stage==='align'?'word':'none',speaker_output:stage==='diarize',batch:true,streaming:false}));
   const pricing={input_per_million_tokens_usd:Number(f.get('input_price')||0),output_per_million_tokens_usd:Number(f.get('output_price')||0),audio_per_minute_usd:Number(f.get('audio_price')||0)};for(const key of Object.keys(pricing))if(!pricing[key])delete pricing[key];if(f.get('free_pricing')==='on')pricing.free=true;
   const body={connection_id:Number(f.get('connection_id')),model_key:f.get('model_key'),display_name:f.get('display_name'),enabled:true,capabilities:{execution_target:option.dataset.target,data_egress:option.dataset.egress==='true',health:{status:'unknown'},stages,metadata:{pricing}}};

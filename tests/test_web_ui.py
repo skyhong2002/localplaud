@@ -916,7 +916,7 @@ def test_sidebar_ops_card_summarizes_workspace(monkeypatch, tmp_path):
     r = c.get("/")
     r_assets = with_assets(c, r)
     assert "Workspace status" in r_assets
-    card = r.text.split('data-testid="ops-card"', 1)[1].split("</div>", 1)[0]
+    card = r.text.split('data-testid="ops-card"', 1)[1].split("</details>", 1)[0]
     # Each count is an individually reachable link into the Library filters,
     # plus a single System status destination.
     assert '<a class="ops-stat" href="/?state=active"><strong>1</strong> generating</a>' in card
@@ -955,7 +955,7 @@ def test_sidebar_ops_card_all_caught_up(monkeypatch, tmp_path):
     _seed(str(audio))  # only r1, status done
 
     r = c.get("/")
-    card = r.text.split('data-testid="ops-card"', 1)[1].split("</div>", 1)[0]
+    card = r.text.split('data-testid="ops-card"', 1)[1].split("</details>", 1)[0]
     assert "All caught up" in card
     assert "generating" not in card and "need attention" not in card and "in cloud" not in card
 
@@ -1948,7 +1948,7 @@ def test_home_modules_use_shell_language_and_direct_routes(monkeypatch, tmp_path
     assert "Needs attention" in r.text
     assert 'class="home-card" href="/?state=attention"' in r.text
     row_err = r.text.split('data-file-id="h-err"', 1)[1].split("</li>", 1)[0]
-    assert '<span class="state state-attention">Needs attention</span>' in row_err
+    assert '<span class="state state-attention">Processing failed</span>' in row_err
 
 
 def test_search_results_are_title_first_with_quiet_kind_labels(monkeypatch, tmp_path):

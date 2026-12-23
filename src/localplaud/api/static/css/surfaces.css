@@ -633,6 +633,11 @@ a.sf-app-card:hover { border-color:var(--c-border-strong,var(--border2)); }
 .settings-appearance>* { flex:1;justify-content:center;gap:6px; }
 .settings-check { display:flex;align-items:center;gap:8px;min-height:36px;line-height:1.35; }
 .settings-check>input,.settings-checks input { flex:none;margin:0;width:16px;height:16px;accent-color:var(--c-primary); }
+.settings-create { margin-top:12px; }
+.settings-create>summary { width:max-content;max-width:100%;display:inline-flex;align-items:center;gap:6px;list-style:none;cursor:pointer; }
+.settings-create>summary::-webkit-details-marker { display:none; }
+.settings-create[open]>summary { margin-bottom:4px; }
+@media (max-width:820px) { .settings-create>summary { min-height:44px; } }
 .settings-check-text { display:grid;gap:2px; }
 .settings-check:has(.settings-check-text) { align-items:flex-start; }
 .settings-check:has(.settings-check-text)>input { margin-top:2px; }

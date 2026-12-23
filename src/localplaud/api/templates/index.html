@@ -186,12 +186,12 @@
 
   {% if filter_count and files %}
   <ul class="active-filters" aria-label="{{ t('Active filters') }}">
-    {% if q %}<li><a class="chip" href="{{ liburl() | replace('&amp;q=' ~ (q | urlencode), '') }}">{{ t('Search') }}: {{ q }} {{ icon('x', 'xs') }}</a></li>{% endif %}
-    {% if lib.state %}<li><a class="chip" href="{{ liburl(state='') }}">{{ t('State') }}: {{ t('Needs attention') if lib.state == 'attention' else t(lib.state) }} {{ icon('x', 'xs') }}</a></li>{% endif %}
-    {% if active_scene %}<li><a class="chip" href="{{ liburl(scene='') }}">{{ t('Source') }}: {{ t(active_scene.label) }} {{ icon('x', 'xs') }}</a></li>{% endif %}
-    {% if active_folder %}<li><a class="chip" href="{{ liburl(folder='') }}">{{ t('Folder') }}: {{ active_folder.name }} {{ icon('x', 'xs') }}</a></li>{% endif %}
-    {% if active_tag %}<li><a class="chip" href="{{ liburl(tag='') }}">{{ t('Tag') }}: {{ active_tag.name }} {{ icon('x', 'xs') }}</a></li>{% endif %}
-    {% if active_origin %}<li><a class="chip" href="{{ liburl(origin='') }}">{{ t('Comes from') }}: {{ t(active_origin.label) }} {{ icon('x', 'xs') }}</a></li>{% endif %}
+    {% if q %}<li><a class="chip" href="{{ liburl() | replace('&amp;q=' ~ (q | urlencode), '') }}">{{ t('Search') }} · {{ q }} {{ icon('x', 'xs') }}</a></li>{% endif %}
+    {% if lib.state %}<li><a class="chip" href="{{ liburl(state='') }}">{{ t('State') }} · {{ t('Needs attention') if lib.state == 'attention' else t(lib.state) }} {{ icon('x', 'xs') }}</a></li>{% endif %}
+    {% if active_scene %}<li><a class="chip" href="{{ liburl(scene='') }}">{{ t('Source') }} · {{ t(active_scene.label) }} {{ icon('x', 'xs') }}</a></li>{% endif %}
+    {% if active_folder %}<li><a class="chip" href="{{ liburl(folder='') }}">{{ t('Folder') }} · {{ active_folder.name }} {{ icon('x', 'xs') }}</a></li>{% endif %}
+    {% if active_tag %}<li><a class="chip" href="{{ liburl(tag='') }}">{{ t('Tag') }} · {{ active_tag.name }} {{ icon('x', 'xs') }}</a></li>{% endif %}
+    {% if active_origin %}<li><a class="chip" href="{{ liburl(origin='') }}">{{ t('Comes from') }} · {{ t(active_origin.label) }} {{ icon('x', 'xs') }}</a></li>{% endif %}
     {% if lib.date_from or lib.date_to or lib.min_duration_minutes is not none or lib.max_duration_minutes is not none %}<li><a class="chip" href="{{ liburl(ranges=false) }}">{% if lib.date_from or lib.date_to %}{{ lib.date_from or '…' }} – {{ lib.date_to or '…' }}{% endif %}{% if lib.min_duration_minutes is not none or lib.max_duration_minutes is not none %} · {{ lib.min_duration_minutes if lib.min_duration_minutes is not none else 0 }}–{{ lib.max_duration_minutes if lib.max_duration_minutes is not none else '∞' }} {{ t('minutes') }}{% endif %} {{ icon('x', 'xs') }}</a></li>{% endif %}
     <li><a class="text-btn" href="/?sort={{ lib.sort }}&amp;dir={{ lib.dir }}&amp;view={{ lib.view }}">{{ t('Clear all filters') }}</a></li>
   </ul>
@@ -217,17 +217,17 @@
       {{ icon('filter') }}<p class="empty-title filtered-empty-title">{{ t('No recordings match these filters.') }}</p>
       {% if lib.view == 'uncategorized' and not filter_count %}<p class="empty-body">{{ t('Every recording is in a folder or tagged.') }}</p>{% endif %}
       <ul class="active-filter-list" aria-label="{{ t('Active filters') }}">
-        {% if q %}<li>{{ t('Search') }}: {{ q }}</li>{% endif %}
-        {% if lib.state %}<li>{{ t('State') }}: {{ t('Needs attention') if lib.state == 'attention' else t(lib.state) }}</li>{% endif %}
-        {% if active_scene %}<li>{{ t('Source') }}: {{ t(active_scene.label) }}</li>{% endif %}
-        {% if active_folder %}<li>{{ t('Folder') }}: {{ active_folder.name }}</li>{% endif %}
-        {% if active_tag %}<li>{{ t('Tag') }}: {{ active_tag.name }}</li>{% endif %}
-        {% if active_origin %}<li>{{ t('Comes from') }}: {{ t(active_origin.label) }}</li>{% endif %}
-        {% if lib.view == 'uncategorized' %}<li>{{ t('View') }}: {{ t('Unfiled') }}</li>{% endif %}
-        {% if lib.date_from %}<li>{{ t('From') }}: {{ lib.date_from }}</li>{% endif %}
-        {% if lib.date_to %}<li>{{ t('To') }}: {{ lib.date_to }}</li>{% endif %}
-        {% if lib.min_duration_minutes is not none %}<li>{{ t('Minimum') }}: {{ lib.min_duration_minutes }} {{ t('minutes') }}</li>{% endif %}
-        {% if lib.max_duration_minutes is not none %}<li>{{ t('Maximum') }}: {{ lib.max_duration_minutes }} {{ t('minutes') }}</li>{% endif %}
+        {% if q %}<li>{{ t('Search') }} · {{ q }}</li>{% endif %}
+        {% if lib.state %}<li>{{ t('State') }} · {{ t('Needs attention') if lib.state == 'attention' else t(lib.state) }}</li>{% endif %}
+        {% if active_scene %}<li>{{ t('Source') }} · {{ t(active_scene.label) }}</li>{% endif %}
+        {% if active_folder %}<li>{{ t('Folder') }} · {{ active_folder.name }}</li>{% endif %}
+        {% if active_tag %}<li>{{ t('Tag') }} · {{ active_tag.name }}</li>{% endif %}
+        {% if active_origin %}<li>{{ t('Comes from') }} · {{ t(active_origin.label) }}</li>{% endif %}
+        {% if lib.view == 'uncategorized' %}<li>{{ t('View') }} · {{ t('Unfiled') }}</li>{% endif %}
+        {% if lib.date_from %}<li>{{ t('From') }} · {{ lib.date_from }}</li>{% endif %}
+        {% if lib.date_to %}<li>{{ t('To') }} · {{ lib.date_to }}</li>{% endif %}
+        {% if lib.min_duration_minutes is not none %}<li>{{ t('Minimum') }} · {{ lib.min_duration_minutes }} {{ t('minutes') }}</li>{% endif %}
+        {% if lib.max_duration_minutes is not none %}<li>{{ t('Maximum') }} · {{ lib.max_duration_minutes }} {{ t('minutes') }}</li>{% endif %}
       </ul>
       <div class="empty-actions"><a class="btn sec filtered-empty-reset" href="/?sort={{ lib.sort }}&amp;dir={{ lib.dir }}&amp;view={{ lib.view if lib.view in ('recordings', 'imports') else 'all' }}">{{ icon('undo', 'sm') }}{{ t('Clear all filters') }}</a></div>
     {% elif lib.view in ('recordings', 'imports') %}

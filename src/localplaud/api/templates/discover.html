@@ -57,8 +57,8 @@
         <h3 class="sf-rule-name">{{ rule.name }}</h3>
         <p class="sf-rule-sentence" title="{{ rule.sentence }}">{{ rule.sentence }}</p>
         <div class="sf-rule-meta">
-          <span class="sf-badge">{% if rule.owner_type == 'local' %}{{ t('Local') }}{% else %}{{ t('External') }}{% endif %}</span>
-          <span>{{ owner }} · {{ t('editable') if rule.editable else t('read-only') }}</span>
+          <span class="sf-badge">{% if rule.owner_type == 'local' %}{{ owner }}{% else %}{{ t('External') }}{% endif %}</span>
+          <span>{% if rule.owner_type != 'local' %}{{ owner }} · {% endif %}{{ t('editable') if rule.editable else t('read-only') }}</span>
           <span data-sf-priority>{{ t('priority') }} {{ rule.priority }} · v{{ rule.version }}</span>
           {% if not rule.editable %}<span>{{ t('enabled') if rule.enabled else t('disabled') }}</span>{% endif %}
         </div>
@@ -131,7 +131,7 @@
     <p class="sf-wt-lede">{{ t('Transcribe and summarize with these choices, then organize the recording.') }}</p>
     <div class="autoflow-action-grid">
     <label>{{ t('Note template') }}<select class="search-input select" name="note_template_key"><option value="">{{ t('Use smart template (default)') }}</option><option value="auto">{{ t('Auto') }}</option>{% for template in note_templates %}<option value="{{ template.key }}" {% if template.key == default_automation_template_key %}selected{% endif %}>{{ template.name }} · v{{ template.version }}</option>{% endfor %}</select></label>
-    <label>{{ t('Execution profile') }}<select class="search-input select" name="profile_id"><option value="">{{ t('No change') }}</option>{% for profile in profiles %}<option value="{{ profile.id }}">{{ profile.name }} · v{{ profile.version }}</option>{% endfor %}</select></label>
+    <label>{{ t('Execution profile') }}<select class="search-input select" name="profile_id"><option value="">{{ t('No change') }}</option>{% for profile in profiles %}<option value="{{ profile.id }}">{{ t(profile.name) }} · v{{ profile.version }}</option>{% endfor %}</select></label>
     <label>{{ t('Move to folder') }}<select class="search-input select" name="action_folder_id"><option value="">{{ t('No change') }}</option>{% for folder in organization.folders %}<option value="{{ folder.id }}">{{ folder.name }}</option>{% endfor %}</select></label>
     <label>{{ t('Add tag') }}<select class="search-input select" name="add_tag_id"><option value="">{{ t('No change') }}</option>{% for tag in organization.tags %}<option value="{{ tag.id }}">{{ tag.name }}</option>{% endfor %}</select></label>
     <label>{{ t('Send webhook') }}<select class="search-input select" name="webhook_integration_id"><option value="">{{ t('No delivery') }}</option>{% for integration in webhook_integrations %}<option value="{{ integration.id }}">{{ integration.name }} · {{ integration.scopes|join(', ') }}</option>{% endfor %}</select></label>

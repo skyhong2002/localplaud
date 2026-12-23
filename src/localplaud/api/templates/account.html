@@ -12,7 +12,7 @@
 <section class="panel"><h2>登入方式</h2><dl class="identity"><div><dt>帳號名稱</dt><dd>{{ account_user.username }}</dd></div><div><dt>Email</dt><dd>{{ account_user.email }}</dd></div><div><dt>Google</dt><dd>{{ '已連結' if google_linked else '尚未連結' }}</dd></div><div><dt>本地密碼</dt><dd>{{ '已設定' if has_password else '尚未設定' }}</dd></div></dl>
 {% if google_enabled and not google_linked %}<a class="btn sec" href="/auth/google?link=1">連結 Google 帳號</a><p class="field-help">請使用相同 Email 的 Google 帳號。連結前可能需要重新登入。</p>{% endif %}
 </section>
-<section class="panel"><h2>{{ '變更密碼' if has_password else '設定本地密碼' }}</h2><p class="sub small">{{ '變更後，其他裝置會被登出。' if has_password else '設定後，就能不透過 Google 登入。' }}</p>
+<section class="panel"><h2>{{ '變更密碼' if has_password else '設定本地密碼' }}</h2>{% if not has_password %}<p class="sub small">設定後，就能不透過 Google 登入。</p>{% endif %}
 <form action="/account/password" method="post" class="stack" data-submit-label="儲存中…">
 {% if has_password %}<div><label for="current_password">目前密碼</label><input class="input" id="current_password" name="current_password" type="password" autocomplete="current-password" maxlength="256"></div>{% endif %}
 <div><label for="password">新密碼</label><input class="input" id="password" name="password" type="password" autocomplete="new-password" minlength="12" maxlength="256" required aria-describedby="new-password-help"><p id="new-password-help" class="field-help">至少 12 個字元。變更密碼後，其他裝置將被登出。</p></div>

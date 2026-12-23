@@ -77,7 +77,7 @@
     </a>
     {% endif %}
     {% endfor %}
-    {% if g.hits|length > 5 %}<a class="sf-search-more" href="/file/{{ g.file_id }}">{{ g.hits|length - 5 }} {{ t('more matches in this recording') }}</a>{% endif %}
+    {% if g.hits|length > 5 %}<a class="sf-search-more" href="/file/{{ g.file_id }}">{{ t('{count} more matches in this recording').replace('{count}', (g.hits|length - 5)|string) }}</a>{% endif %}
   </div>
   {% endfor %}
 </div>

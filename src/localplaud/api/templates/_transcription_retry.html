@@ -37,7 +37,7 @@
   {% endif %}
   {% if retry.status == 'queued' and retry.pipeline_error and not retry.problem %}
   <p class="sub">{% if retry.speech_failed %}{{ t('The accepted retry is saved.') }}{% elif retry.retry_scheduled %}{{ t('Preparation failed. Another attempt is scheduled.') }}{% else %}{{ t('Preparation failed. The accepted retry is saved.') }}{% endif %}</p>
-  {% elif retry.failed and not retry.waiting and retry.pipeline_error %}
+  {% elif retry.failed and retry.status != 'interrupted' and not retry.waiting and (retry.pipeline_error or retry.error) %}
   {% set reason = failure_reason(retry.error, retry.pipeline_error) %}
   <p class="sub">{{ t(reason) if reason else t('The retry could not finish. Review the details and try again.') }}</p>
   {% endif %}
@@ -74,8 +74,8 @@
   {# A model that ran out of memory or is missing: choosing another model is
      the first step offered, before retrying with the same one. #}
   {% set model_reason = failure_reason(retry.error, retry.pipeline_error) or '' %}
-  {% set change_model = 'Settings → Speech' in model_reason %}
   {% set out_of_memory = 'out of memory' in model_reason %}
+  {% set change_model = out_of_memory or 'Settings → Speech' in model_reason %}
   {% if retry.token %}
   <form class="transcription-retry-form" method="post" action="/file/{{ file_id }}/transcription-retry" data-retry-form>
     <input type="hidden" name="selection" value="{{ retry.token }}">
@@ -86,9 +86,17 @@
       {% if not change_model %}<p class="sub">{{ t('Runs speech recognition again, then resumes dependent processing. Saved corrections are kept.') }}</p>{% endif %}
     </div>
     {# Two plain choices: pick another model in Settings, or retry as is. #}
-    {% if change_model %}<a id="retry-choose-model" class="btn" href="/settings#group-processing">{{ t('Choose a smaller speech model') if out_of_memory else t('Choose another speech model') }}</a>{% endif %}
-    <button id="retry-start" type="submit" class="{{ 'btn sec' if change_model else 'btn' }}" aria-describedby="transcription-retry-selection">{{ t('Retry with the same model') if change_model else (t('Start new transcription retry') if retry.intent_id else t('Retry transcription')) }}</button>
-    {% if change_model %}<p class="sub retry-model-scope">{{ t('The speech model is chosen in Settings, so a change applies to this retry and to later recordings.') }}</p>{% endif %}
+    {% set smaller = retry.smaller_models if out_of_memory and retry.smaller_models else [] %}
+    {% if smaller %}
+    <fieldset class="retry-models">
+      <legend>{{ t('Retry with a smaller model') }}</legend>
+      {% for model in smaller %}<label><input type="radio" name="model" value="{{ model }}"{% if loop.first %} checked{% endif %}><span><strong>{{ model.split('/')[-1] }}</strong> <span class="sub">{{ t('Needs about a third of the memory; slightly less accurate') if loop.first and smaller|length > 1 else t('Needs the least memory; clearly less accurate') }}</span></span></label>{% endfor %}
+      <p class="sub">{{ t('Only this retry uses it. The first use downloads the model, and you can transcribe again later with the original one.') }}</p>
+    </fieldset>
+    <button id="retry-smaller" type="submit" class="btn">{{ t('Retry with the smaller model') }}</button>
+    {% elif change_model %}<a id="retry-choose-model" class="btn" href="/settings#{{ 'hardware-profiles' if 'not installed on this machine' in model_reason else 'model-catalog' }}">{{ t('Show the install command') if 'not installed on this machine' in model_reason else t('Choose another speech model') }}</a>{% endif %}
+    <button id="retry-start" type="submit" name="model" value="" class="{{ 'btn sec' if change_model else 'btn' }}" aria-describedby="transcription-retry-selection">{{ t('Retry with the same model') if change_model else (t('Start new transcription retry') if retry.intent_id else t('Retry transcription')) }}</button>
+    {% if change_model and not smaller %}<p class="sub retry-model-scope">{{ t('The speech model is chosen in Settings, so a change applies to this retry and to later recordings.') }}</p>{% endif %}
   </form>
   {% endif %}
   {% endif %}

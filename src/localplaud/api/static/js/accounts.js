@@ -4,7 +4,8 @@ if (document.body.classList.contains('auth-shell')) {
   try { localStorage.removeItem('htmx-history-cache'); sessionStorage.clear(); } catch (_) {}
 }
 const localTime = new Intl.DateTimeFormat('zh-TW', {
-  dateStyle: 'medium', timeStyle: 'short'
+  dateStyle: 'medium', timeStyle: 'short',
+  hourCycle: document.documentElement.dataset.hourCycle === '12' ? 'h12' : 'h23'
 });
 document.querySelectorAll('.session-detail time').forEach(time => {
   time.textContent = localTime.format(new Date(time.dateTime));

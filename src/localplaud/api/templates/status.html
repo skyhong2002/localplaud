@@ -14,11 +14,11 @@
 
 {% if stage_issues %}
 <section class="panel status-panel" aria-labelledby="status-issues-title">
-  <h2 class="status-title" id="status-issues-title">{{ t('Needs attention') }}</h2>
+  <div class="status-issue-head"><h2 class="status-title" id="status-issues-title">{{ t('Needs attention') }} · {{ sidebar.ops.attention }}</h2><a class="view-all" href="/?state=attention">{{ t('View all') }}{{ icon('chevron-right') }}</a></div>
   <ul class="status-issues">
     {% for issue in stage_issues %}
     <li>
-      <div class="status-issue-head"><a href="/file/{{ issue.file_id }}">{{ issue.filename }}</a><span class="st {{ issue.status }}">{{ t(issue.stage) }} · {{ t(issue.status) }}</span></div>
+      <div class="status-issue-head"><a href="/file/{{ issue.file_id }}">{{ issue.filename }}</a><span class="st {{ issue.status }}">{{ t('May have stopped') if issue.status == 'stalled' else t(stage_issue(issue.stage)) }}</span></div>
       {% if issue.error %}<details class="status-detail"><summary>{{ t('Technical details') }}</summary><p>{{ issue.error }}</p></details>{% endif %}
     </li>
     {% endfor %}

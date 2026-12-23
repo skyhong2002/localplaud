@@ -129,9 +129,9 @@
       <p class="transcription-retry-feedback" role="status" aria-atomic="true" data-retry-feedback></p>
     </section>
     {% endif %}
-    {% set show_processing_error = f.error and not retry.intent_id and (not retry.failed or retry.pipeline_error) %}
+    {% set show_processing_error = f.error and not retry.intent_id and not (retry.failed and retry.token) and (not retry.failed or retry.pipeline_error) %}
     {% if show_processing_error and (notes or retry) %}<details class="recording-recovery" style="margin-block:8px;color:var(--muted);font-size:12px"><summary style="cursor:pointer">{{ t('Processing details') }} · {{ t('Processing paused') }}</summary>{% endif %}
-    {% if show_processing_error %}<div class="recording-alert ws-status" data-tier="attention">{{ icon('alert') }}<div class="recording-alert-body"><strong>{{ t('Processing paused') }}</strong>{% set paused_reason = failure_reason(f.error) %}{% if paused_reason %}<div class="sub">{{ t(paused_reason) }}</div>{% endif %}<div class="sub" style="font-size:12px;margin-top:3px">{% if f.retry.exhausted %}{{ t('Resume with the active AI profile and a fresh retry budget.') }}{% elif f.retry.next_at %}{{ t('Automatic retry scheduled for') }} {{ f.retry.next_at }}.{% else %}{{ t('Resume the missing or failed stages when ready.') }}{% endif %}</div><details class="technical-error"><summary>{{ t('Technical details') }}</summary><div>{{ f.error }}</div></details></div>{% if f.has_audio %}<div class="recording-alert-actions"><button class="icon-action" hx-post="/file/{{ f.id }}/reprocess" hx-target="#reprocess-msg" hx-swap="innerHTML">{{ t('Resume') }}</button></div>{% endif %}</div>{% endif %}
+    {% if show_processing_error %}<div class="recording-alert ws-status" data-tier="attention">{{ icon('alert') }}<div class="recording-alert-body"><strong>{{ t('Processing paused') }}</strong>{% set paused_reason = failure_reason(f.error) %}{% if paused_reason %}<div class="sub">{{ t(paused_reason) }}</div>{% endif %}<div class="sub" style="font-size:12px;margin-top:3px">{% if f.retry.exhausted %}{{ t('Resume with the active AI profile and a fresh retry budget.') }}{% elif f.retry.next_at %}{{ t('Automatic retry scheduled for') }} {{ f.retry.next_at | dt }}{% else %}{{ t('Resume the missing or failed stages when ready.') }}{% endif %}</div><details class="technical-error"><summary>{{ t('Technical details') }}</summary><div>{{ f.error }}</div></details></div>{% if f.has_audio %}<div class="recording-alert-actions"><button class="icon-action" hx-post="/file/{{ f.id }}/reprocess" hx-target="#reprocess-msg" hx-swap="innerHTML">{{ t('Resume') }}</button></div>{% endif %}</div>{% endif %}
     {% if show_processing_error and (notes or retry) %}</details>{% endif %}
 
     <div class="tabpanel" id="recording-panel-transcript" role="tabpanel" aria-labelledby="recording-tab-transcript" data-panel="transcript" {% if active_tab != 'transcript' %}hidden{% endif %}>
@@ -1314,13 +1314,15 @@
       pending = true;
       statusRequest++;
       clearTimeout(timer);
-      const button = form.querySelector('button');
+      const button = event.submitter || form.querySelector('button');
       const resume = form.hasAttribute('data-retry-resume');
+      const data = new FormData(form);
+      if (button.name) data.set(button.name, button.value);
       button.setAttribute('aria-disabled', 'true');
       retryPanel.querySelector('h2').focus({preventScroll:true});
       notice(tr(resume ? 'Resuming processing…' : 'Starting transcription retry…'));
       try {
-        const response = await fetch(form.action, {method:'POST', body:new FormData(form), signal});
+        const response = await fetch(form.action, {method:'POST', body:data, signal});
         if (response.redirected || (resume ? !response.ok : response.status !== 202)) {
           const data = await response.json().catch(() => ({}));
           button.removeAttribute('aria-disabled');

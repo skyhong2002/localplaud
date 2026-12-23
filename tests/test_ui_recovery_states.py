@@ -121,3 +121,74 @@ def test_missing_speech_runtime_names_the_command():
     assert _install_commands(["faster_whisper", "ctranslate2_cuda"], "Linux") == [
         "uv sync --inexact --extra cuda"
     ]
+
+
+def test_smaller_speech_model_applies_to_this_retry_only():
+    from localplaud.api.app import _smaller_speech_models, _with_speech_model
+
+    stage = {"connection": "asr:faster-whisper", "model": "large-v3-turbo",
+             "provider_type": "faster-whisper", "execution_target": "local"}
+    assert _smaller_speech_models(stage) == ["small", "base"]
+    assert _smaller_speech_models(stage | {"model": "small"}) == ["base"]
+    assert _smaller_speech_models(stage | {"execution_target": "remote_worker"}) == []
+    assert _smaller_speech_models({"provider_type": "openai", "execution_target": "cloud"}) == []
+    snapshot = {"stages": {"transcribe": dict(stage), "align": dict(stage),
+                           "diarize": {"model": "pyannote"}}}
+    chosen = _with_speech_model(snapshot, "small")
+    assert chosen["stages"]["transcribe"]["model"] == "small"
+    # Provider word timestamps come from the same run, so their provenance follows.
+    assert chosen["stages"]["align"]["model"] == "small"
+    assert chosen["stages"]["diarize"] == {"model": "pyannote"}
+    assert snapshot["stages"]["transcribe"]["model"] == "large-v3-turbo"
+
+
+def test_retry_is_called_scheduled_only_when_something_will_run_it(monkeypatch, tmp_path):
+    from datetime import UTC, datetime, timedelta
+
+    from localplaud.db.models import FileStatus, PlaudFile, StageName, StageRun, StageStatus
+    from localplaud.db.session import session_scope
+
+    client = _client(monkeypatch, tmp_path)
+    with session_scope() as session:
+        session.add(
+            PlaudFile(
+                id="broken", filename="Broken", status=FileStatus.error, duration_ms=60_000,
+                pipeline_retry_count=1,
+                pipeline_next_retry_at=datetime.now(UTC) + timedelta(minutes=20),
+            )
+        )
+        session.flush()
+        session.add(
+            StageRun(file_id="broken", stage=StageName.transcribe, status=StageStatus.failed)
+        )
+    assert "Transcription failed · retry scheduled" in client.get("/").text
+    preferences = client.get("/api/preferences/workspace").json()
+    client.put(
+        "/api/preferences/workspace", json=preferences | {"auto_process_new_recordings": False}
+    )
+    library = client.get("/").text
+    assert "Transcription failed" in library and "retry scheduled" not in library
+    # The same words on Status, Home and the recording itself.
+    for path in ("/status", "/home", "/file/broken"):
+        assert "Transcription failed" in client.get(path).text, path
+
+
+def test_status_lists_every_recording_the_sidebar_counts(monkeypatch, tmp_path):
+    from localplaud.db.session import session_scope
+
+    client = _client(monkeypatch, tmp_path)
+    with session_scope() as session:
+        _library(session, stuck=("processing", 600))
+    page = client.get("/status").text
+    assert "Needs attention · 1" in page and 'href="/file/stuck"' in page
+    assert 'href="/?state=attention"' in page
+
+
+def test_execution_profile_form_offers_only_models_that_run_the_stage(monkeypatch, tmp_path):
+    import re
+
+    client = _client(monkeypatch, tmp_path)
+    page = client.get("/settings").text
+    transcribe = re.search(r'name="stage-transcribe".*?</select>', page, re.S).group(0)
+    assert "asr:faster-whisper|||" in transcribe
+    assert "pyannote" not in transcribe and "embeddings:" not in transcribe
