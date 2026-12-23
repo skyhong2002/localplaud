@@ -69,15 +69,15 @@
 <section class="panel status-panel" aria-labelledby="status-config-title">
   <h2 class="status-title" id="status-config-title">{{ t('Configuration') }}</h2>
   <div class="status-config">
-    <div><span class="sub">ASR</span><br><code>{{ cfg.asr }}</code></div>
-    <div><span class="sub">LLM</span><br><code>{{ cfg.llm }}</code></div>
+    <div><span class="sub">{{ t('asr') if t('asr') != 'asr' else 'Speech recognition' }}</span><br><code>{{ cfg.asr }}</code></div>
+    <div><span class="sub">{{ t('llm') if t('llm') != 'llm' else 'Language model' }}</span><br><code>{{ cfg.llm }}</code></div>
     <div><span class="sub">{{ t('Automatic processing') }}</span><br><code>{{ t(cfg.auto_process) }}</code></div>
     <div><span class="sub">{{ t('Embeddings') }}</span><br><code>{{ cfg.embeddings }}</code></div>
     <div><span class="sub">{{ t('Diarize') }}</span><br><code>{{ cfg.diarize }}</code></div>
     <div><span class="sub">{{ t('Summary template') }}</span><br><code>{{ t('Auto') if cfg.summary_template == 'auto' else cfg.summary_template }}</code></div>
     <div><span class="sub">{{ t('Files per cycle') }}</span><br><code>{{ cfg.files_per_cycle }}</code></div>
-    <div><span class="sub">{{ t('Retry policy') }}</span><br><code>{{ cfg.retry_policy }}</code></div>
-    <div><span class="sub">{{ t('Poll interval') }}</span><br><code>{{ cfg.poll_interval }}s</code></div>
+    <div><span class="sub">{{ t('Retry policy') }}</span><br><code>{{ t('Up to {count} times').replace('{count}', cfg.retry_attempts|string) }} · {{ cfg.retry_window }}</code></div>
+    <div><span class="sub">{{ t('Poll interval') }}</span><br><code>{{ cfg.poll_interval }}</code></div>
   </div>
 </section>
 </div></div>

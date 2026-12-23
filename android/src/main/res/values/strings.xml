@@ -15,6 +15,7 @@
     <string name="plaud_usb_no_device">USB: no peripheral detected. This only checks accessories plugged into this phone, not its cable to a computer.</string>
     <string name="plaud_usb_other">USB: a peripheral is visible, but it did not expose a mass-storage interface.</string>
     <string name="plaud_usb_storage">USB: a mass-storage interface is visible. Check the Android Files app to see whether it is mounted and contains recordings from your Note.</string>
+    <string name="sync_open_bluetooth_settings">Open Bluetooth settings</string>
     <string name="plaud_scan">Check nearby Bluetooth</string>
     <string name="plaud_scan_idle">Bluetooth: keep the phone unlocked, wake the recorder, and scan for nearby advertisements.</string>
     <string name="plaud_scan_android_version">Bluetooth: this check requires Android 12 or newer.</string>
@@ -31,7 +32,7 @@
     <string name="plaud_scan_no_match">Bluetooth: nearby devices were seen, but none advertised a Plaud name or service. The recorder may be asleep or already connected.</string>
     <string name="plaud_scan_no_advertisements">Bluetooth: no nearby advertisements were delivered. Keep the phone unlocked, wake the recorder and try again.</string>
     <string name="plaud_scan_failed">Bluetooth: the scan could not run. Check Bluetooth and Nearby devices permission, then retry.</string>
-    <string name="plaud_connection_unavailable">Direct connection unavailable: Localplaud does not have supported recorder authorization.</string>
+    <string name="plaud_connection_unavailable">Direct connection unavailable: localplaud does not have supported recorder authorization.</string>
     <string name="plaud_connection_bluetooth_off">Bluetooth is off. No direct connection.</string>
     <string name="plaud_connection_bluetooth_permission_denied">Android denied Bluetooth access. Check Nearby devices permission, then authorize a new connection.</string>
     <string name="plaud_connection_waiting">Waiting for the recorder…</string>

@@ -1,4 +1,6 @@
-{%- set show_tabbar = active in ('home', 'recordings', 'discover', 'explore') and request.url.path in ('/', '/home', '/discover', '/explore') -%}
+{#- Every top-level page keeps the phone tab bar. Settings and recordings are
+    pushed screens with their own Back; Ask keeps its composer at the bottom. -#}
+{%- set show_tabbar = active in ('home', 'recordings', 'discover', 'explore', 'search', 'templates', 'notes', 'notifications', 'status') and request.url.path in ('/', '/home', '/calendar', '/discover', '/explore', '/search', '/templates', '/notes', '/notifications', '/status') -%}
 {% if not partial_response %}
 <!doctype html>
 <html lang="{{ workspace_preferences.locale }}" data-density="{{ workspace_preferences.density }}" data-theme="light">
@@ -120,7 +122,7 @@
         <li><a class="nav-item {% if active=='home' %}on{% endif %}" href="/home">{{ icon('home') }}<span class="nav-label">{{ t('Home') }}</span></a></li>
         {% if ask_enabled|default(false) %}<li><a class="nav-item {% if active=='ask' %}on{% endif %}" href="/ask">{{ icon('sparkles') }}<span class="nav-label">{{ t('Ask') }}</span></a></li>{% endif %}
         <li><a class="nav-item {% if active=='templates' %}on{% endif %}" href="/templates">{{ icon('template') }}<span class="nav-label">{{ t('Templates') }}</span></a></li>
-        <li><a class="nav-item {% if active=='discover' %}on{% endif %}" href="/discover">{{ icon('grid') }}<span class="nav-label">{{ t('Discover') }}</span></a></li>
+        <li><a class="nav-item {% if active=='discover' %}on{% endif %}" href="/discover">{{ icon('zap') }}<span class="nav-label">{{ t('Automation') }}</span></a></li>
       </ul></nav>
       <div class="sidebar-divider" style="margin:16px 0"></div>
       <nav aria-label="{{ t('Library') }}"><ul class="nav-list">
@@ -161,10 +163,10 @@
       {%- set ops = sidebar.ops -%}
       {%- set ops_total = ops.ready + ops.processing + ops.attention + ops.queued + ops.cloud -%}
       <div class="status-card ops-card" data-testid="ops-card">
-        <a class="status-card-top" href="/status"><span class="status-pulse{% if ops.attention %} attn{% elif ops.processing %} busy{% endif %}" aria-hidden="true"></span><span class="ops-title">{{ t('Workspace status') }}</span>{{ icon('chevron-right') }}</a>
+        <a class="status-card-top" href="/status"><span class="status-pulse{% if ops.attention %} attn{% elif ops.processing %} busy{% elif ops.empty %} {{ 'idle' if ops.plaud_connected else 'setup' }}{% endif %}" aria-hidden="true"></span><span class="ops-title">{{ t('Workspace status') }}</span>{{ icon('chevron-right') }}</a>
         {% if ops_total %}<span class="status-meter" aria-hidden="true"><span class="m-ready" style="width:{{ (ops.ready * 100 / ops_total) | round(1) }}%"></span><span class="m-processing" style="width:{{ (ops.processing * 100 / ops_total) | round(1) }}%"></span><span class="m-attention" style="width:{{ (ops.attention * 100 / ops_total) | round(1) }}%"></span><span class="m-other" style="width:{{ ((ops.queued + ops.cloud) * 100 / ops_total) | round(1) }}%"></span></span>{% endif %}
-        <span class="status-line ops-line">{% if ops.processing %}<a class="ops-stat" href="/?state=active"><strong>{{ ops.processing }}</strong> {{ t('generating') }}</a>{% endif %}{% if ops.queued %}<a class="ops-stat" href="/?state=queued"><strong>{{ ops.queued }}</strong> {{ t('awaiting processing') }}</a>{% endif %}{% if ops.attention %}<a class="ops-stat" href="/?state=attention"><strong class="ops-attn">{{ ops.attention }}</strong> {{ t('need attention') }}</a>{% endif %}{% if ops.cloud %}<a class="ops-stat" href="/?state=cloud"><strong>{{ ops.cloud }}</strong> {{ t('in cloud') }}</a>{% endif %}<a class="ops-stat" href="/?state=done"><strong>{{ ops.ready }}</strong> {{ t('ready') }}</a></span>
-        <a class="ops-sub" href="/status">{% if ops.attention or ops.processing or ops.queued %}{{ t('View system status') }}{% elif ops.cloud %}{{ t('Cloud-only recordings await import') }}{% else %}{{ t('All caught up') }}{% endif %}</a>
+        <span class="status-line ops-line"{% if ops.empty %} hidden{% endif %}>{% if ops.processing %}<a class="ops-stat" href="/?state=active"><strong>{{ ops.processing }}</strong> {{ t('generating') }}</a>{% endif %}{% if ops.queued %}<a class="ops-stat" href="/?state=queued"><strong>{{ ops.queued }}</strong> {{ t('awaiting processing') }}</a>{% endif %}{% if ops.attention %}<a class="ops-stat" href="/?state=attention"><strong class="ops-attn">{{ ops.attention }}</strong> {{ t('need attention') }}</a>{% endif %}{% if ops.cloud %}<a class="ops-stat" href="/?state=cloud"><strong>{{ ops.cloud }}</strong> {{ t('in cloud') }}</a>{% endif %}<a class="ops-stat" href="/?state=done"><strong>{{ ops.ready }}</strong> {{ t('ready') }}</a></span>
+        {% if ops.empty and not ops.plaud_connected %}<a class="ops-sub" href="/settings#plaud-account">{{ t('Plaud is not connected yet') }}</a>{% else %}<a class="ops-sub" href="/status">{% if ops.attention or ops.processing or ops.queued %}{{ t('View system status') }}{% elif ops.cloud %}{{ t('Cloud-only recordings await import') }}{% elif ops.empty %}{{ t('No recordings yet') }}{% else %}{{ t('All caught up') }}{% endif %}</a>{% endif %}
       </div>
       <a class="nav-item {% if active=='notifications' %}on{% endif %}" href="/notifications">{{ icon('bell') }}<span class="nav-label">{{ t('Notifications') }}</span>{% if unread_notifications %}<span class="badge">{{ unread_notifications if unread_notifications < 100 else '99+' }}</span>{% endif %}</a>
       <a class="nav-item {% if active=='settings' %}on{% endif %}" href="/settings">{{ icon('settings') }}<span class="nav-label">{{ t('Settings') }}</span></a>

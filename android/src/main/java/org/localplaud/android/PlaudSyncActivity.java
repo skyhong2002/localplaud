@@ -71,6 +71,9 @@ public final class PlaudSyncActivity extends Activity {
     private TextView bluetoothStatus;
     private Button scanButton;
     private Button rescanButton;
+    private Button bluetoothSettingsButton;
+    private Button usbButton;
+    private boolean adapterSupported;
     private TextView connectionStatus;
     private TextView uploadStatus;
     private TextView uploadNetworkStatus;
@@ -121,6 +124,7 @@ public final class PlaudSyncActivity extends Activity {
         bluetoothStatus = text(bluetooth, R.string.plaud_scan_idle, 16);
         bluetoothStatus.setAccessibilityLiveRegion(TextView.ACCESSIBILITY_LIVE_REGION_POLITE);
         scanButton = button(bluetooth, R.string.plaud_scan, this::requestScan);
+        bluetoothSettingsButton = button(bluetooth, R.string.sync_open_bluetooth_settings, this::openBluetoothSettings);
         connectionStatus = text(bluetooth, R.string.plaud_connection_unavailable, 16);
         connectionStatus.setAccessibilityLiveRegion(TextView.ACCESSIBILITY_LIVE_REGION_POLITE);
         rescanButton = button(bluetooth, R.string.plaud_rescan, this::requestRescan);
@@ -132,7 +136,7 @@ public final class PlaudSyncActivity extends Activity {
         LinearLayout usb = section(content, R.string.sync_usb);
         usbStatus = text(usb, R.string.plaud_usb_unavailable, 16);
         usbStatus.setAccessibilityLiveRegion(TextView.ACCESSIBILITY_LIVE_REGION_POLITE);
-        button(usb, R.string.plaud_check_usb, this::refreshUsb);
+        usbButton = button(usb, R.string.plaud_check_usb, this::refreshUsb);
         bleFixture = BleDeviceTestFixture.install(this, content, handler, retainedLab);
         if (BuildConfig.DEBUG) {
             LinearLayout upload = section(content, R.string.sync_upload_test);
@@ -395,6 +399,7 @@ public final class PlaudSyncActivity extends Activity {
         UsbManager usb = getSystemService(UsbManager.class);
         if (usb == null || !getPackageManager().hasSystemFeature(PackageManager.FEATURE_USB_HOST)) {
             usbStatus.setText(R.string.plaud_usb_unavailable);
+            usbButton.setVisibility(Button.GONE);
             return;
         }
         boolean peripheralFound = false;
@@ -563,7 +568,10 @@ public final class PlaudSyncActivity extends Activity {
         boolean manualRescan = state == BleConnectionManager.State.RESCAN_COOLDOWN
                 || state == BleConnectionManager.State.RESCAN_READY || otherCandidate;
         boolean canScan = screenStarted && adapterEnabled && discovery == null;
-        scanButton.setVisibility(manualRescan ? Button.GONE : Button.VISIBLE);
+        // With Bluetooth off, offer the way to turn it on instead of a dead scan button.
+        boolean needsBluetooth = screenStarted && adapterSupported && !adapterEnabled;
+        bluetoothSettingsButton.setVisibility(needsBluetooth ? Button.VISIBLE : Button.GONE);
+        scanButton.setVisibility(manualRescan || needsBluetooth ? Button.GONE : Button.VISIBLE);
         scanButton.setEnabled(canScan && !managedRescanPending());
         rescanButton.setVisibility(manualRescan ? Button.VISIBLE : Button.GONE);
         rescanButton.setText(otherCandidate ? R.string.plaud_refresh_scan_budget : R.string.plaud_rescan);
@@ -610,6 +618,7 @@ public final class PlaudSyncActivity extends Activity {
     private void adapterChanged(boolean supported, boolean enabled) {
         boolean wasEnabled = adapterEnabled;
         adapterEnabled = enabled;
+        adapterSupported = supported;
         if (enabled && !wasEnabled) {
             bluetoothStatus.setText(R.string.plaud_scan_idle);
         }
@@ -661,6 +670,14 @@ public final class PlaudSyncActivity extends Activity {
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         bluetoothStatus.setText(status);
         refreshScanButtons();
+    }
+
+    private void openBluetoothSettings() {
+        try {
+            startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS));
+        } catch (ActivityNotFoundException error) {
+            bluetoothStatus.setText(R.string.plaud_scan_unavailable);
+        }
     }
 
     private void openPlaud() {

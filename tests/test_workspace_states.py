@@ -252,7 +252,7 @@ def test_recording_list_says_may_have_stopped_like_the_header(monkeypatch, tmp_p
     stuck = next(item for item in files if item["id"] == "stuck")
     # The API keeps the stored status; the judgement is a separate field.
     assert stuck["status"] == "processing" and stuck["stalled_stage"] == "notes"
-    assert recording_state(stuck) == {"kind": "attention", "label": "May have stopped"}
+    assert recording_state(stuck) == {"kind": "degraded", "label": "May have stopped"}
 
 
 def test_ask_says_when_this_recordings_index_failed(monkeypatch, tmp_path):

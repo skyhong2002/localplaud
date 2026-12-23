@@ -7,12 +7,12 @@
           <input class="search-input" id="ask-history-search" type="search" placeholder="{{ t('Search conversations…') }}" autocomplete="off">
           <button class="btn sec" type="submit" aria-label="{{ t('Search') }}"><span class="nav-icon" style="--nav-icon:url('/static/lucide/search.svg')"></span></button>
         </form>
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:10px"><span class="sub" id="ask-history-count" role="status" aria-live="polite" style="font-size:11px"></span><a class="btn sec" id="ask-history-new" href="{{ ask_history_open_url }}" style="padding:6px 9px"><span class="nav-icon" style="--nav-icon:url('/static/lucide/plus.svg')"></span>{{ t('New conversation') }}</a></div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:10px"><span class="sub" id="ask-history-count" role="status" aria-live="polite" style="font-size:12px"></span><a class="btn sec" id="ask-history-new" href="{{ ask_history_open_url }}" style="padding:6px 9px"><span class="nav-icon" style="--nav-icon:url('/static/lucide/plus.svg')"></span>{{ t('New conversation') }}</a></div>
       </div>
       <div class="ask-history-list" id="ask-history-list" aria-live="polite"></div>
       <div class="ask-history-footer">
         <button class="btn sec" id="ask-history-previous" type="button" style="padding:6px 9px">{{ t('Previous') }}</button>
-        <span class="sub" id="ask-history-page" style="font-size:11px"></span>
+        <span class="sub" id="ask-history-page" style="font-size:12px"></span>
         <button class="btn sec" id="ask-history-next" type="button" style="padding:6px 9px">{{ t('Next') }}</button>
       </div>
     </div>

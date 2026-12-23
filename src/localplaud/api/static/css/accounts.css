@@ -23,7 +23,7 @@
 .auth-shell .help { margin-top:20px; color:var(--c-text-2); font-size:12px; }
 .auth-shell .help summary { cursor:pointer; width:fit-content; }
 .auth-shell .account-footer { padding:20px; text-align:center; color:var(--c-text-2); font-size:12px; }
-.auth-shell .account-footer span { display:block; font-size:11px; margin-top:4px; }
+.auth-shell .account-footer span { display:block; font-size:12px; margin-top:4px; }
 .auth-shell .account-main { width:100%; max-width:960px; margin:24px auto; padding:0 32px; flex:1; }
 
 /* Only account content is scoped here; the workspace shell remains shared. */

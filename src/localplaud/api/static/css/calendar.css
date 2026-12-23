@@ -41,7 +41,7 @@ a.cal-day:focus-visible { outline: 2px solid var(--c-focus); outline-offset: 2px
   .calendar-page .cal-crumb a, .cal-summary > a { min-height: 44px; }
   .cal-grid { border-spacing: 3px; margin: 0 -3px; width: calc(100% + 6px); }
   .cal-day { min-height: 52px; padding: 5px 4px; align-items: center; border-radius: var(--radius); }
-  .cal-count { align-self: center; min-width: 18px; padding: 0 5px; font-size: 11px; line-height: 16px; }
+  .cal-count { align-self: center; min-width: 18px; padding: 0 5px; font-size: 12px; line-height: 16px; }
   .cal-summary .cal-tz { margin-left: 0; }
   .cal-head .page-title { font-size: clamp(24px, 7.2vw, 30px); }
 }

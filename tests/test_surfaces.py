@@ -321,7 +321,7 @@ def test_templates_page_shows_recent_usage_personal_and_catalog(monkeypatch, tmp
     assert 'data-sf-template-create' in html
     explore = client.get("/templates?tab=explore")
     assert "Most used in this workspace" not in explore.text  # no built-in usage yet
-    assert "Discover lists the templates bundled with this workspace" in explore.text
+    assert "The library lists the templates bundled with this workspace" in explore.text
     assert "Add to My templates" in explore.text
     category = client.get("/templates?tab=explore&category=Work")
     assert 'aria-current="true"' in category.text

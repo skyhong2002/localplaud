@@ -41,7 +41,7 @@
 <div class="empty generate-empty">
   {{ icon('search', cls='empty-icon') }}
   <strong class="empty-title">{{ t('No matches for “{q}”').replace('{q}', q) }}</strong>
-  <span class="sub empty-sub">{{ t('No title, transcript, or note matches within these filters.') }}</span>
+  <span class="sub empty-sub">{% if filter_count %}{{ t('No title, transcript, or note matches within these filters.') }}{% else %}{{ t('Try fewer or different words. Search covers titles, transcripts, and notes.') }}{% endif %}</span>
   <div class="search-empty-actions">
     <a class="btn sec" href="/">{{ t('All files') }}</a>
     {% if ask_enabled|default(false) %}<a class="btn sec" href="/ask?q={{ q|urlencode }}">{{ t('Ask the library') }}</a>{% endif %}

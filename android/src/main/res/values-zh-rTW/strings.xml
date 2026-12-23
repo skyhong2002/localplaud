@@ -14,6 +14,7 @@
     <string name="plaud_usb_no_device">USB：未偵測到周邊裝置。這項檢查只看接到手機的周邊，不包含手機連到電腦的線。</string>
     <string name="plaud_usb_other">USB：偵測到周邊裝置，但沒有提供大量儲存介面。</string>
     <string name="plaud_usb_storage">USB：偵測到大量儲存介面。請在 Android 的「檔案」App 確認能否開啟及看到 Plaud Note 的錄音。</string>
+    <string name="sync_open_bluetooth_settings">開啟藍牙設定</string>
     <string name="plaud_scan">檢查附近的藍牙</string>
     <string name="plaud_scan_idle">藍牙：保持手機解鎖，喚醒錄音筆，再掃描附近廣播。</string>
     <string name="plaud_scan_android_version">藍牙：這項檢查需要 Android 12 以上。</string>
@@ -30,7 +31,7 @@
     <string name="plaud_scan_no_match">藍牙：有掃到附近裝置，但沒有 Plaud 名稱或服務。錄音筆可能在休眠或已連線。</string>
     <string name="plaud_scan_no_advertisements">藍牙：沒有收到附近裝置的廣播。請保持手機解鎖、喚醒錄音筆後再試。</string>
     <string name="plaud_scan_failed">藍牙：無法掃描。請檢查藍牙與附近裝置權限後再試。</string>
-    <string name="plaud_connection_unavailable">無法直接連線：Localplaud 尚未取得錄音筆支援的裝置授權。</string>
+    <string name="plaud_connection_unavailable">無法直接連線：localplaud 尚未取得錄音筆支援的裝置授權。</string>
     <string name="plaud_connection_bluetooth_permission_denied">Android 拒絕存取藍牙。請檢查「鄰近裝置」權限，再重新授權連線。</string>
     <string name="plaud_connection_bluetooth_off">藍牙已關閉，目前未直接連線。</string>
     <string name="plaud_connection_waiting">等待錄音筆出現…</string>

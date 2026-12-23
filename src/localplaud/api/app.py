@@ -113,6 +113,7 @@ from .static_assets import (
 )
 from .storage import router as storage_router
 from .system import router as system_router
+from .ui import dur_short
 from .ui import register as register_ui_helpers
 from .upload_limits import UploadBodyLimitMiddleware
 from .vocabulary import router as vocabulary_router
@@ -684,6 +685,38 @@ def _stalled_stage(
     return None
 
 
+def _stalled_ids(session) -> frozenset[str]:
+    """Visible recordings that `_stalled_stage` judges to have stopped.
+
+    Counts and filters use it so the sidebar, Home and the attention list
+    agree with the badge on the recording itself.
+    """
+    started: dict[str, dict[StageName, int | None]] = {}
+    durations: dict[str, int | None] = {}
+    for file_id, duration_ms, stage, started_at in session.execute(
+        select(PlaudFile.id, PlaudFile.duration_ms, StageRun.stage, StageRun.started_at)
+        .join(StageRun, StageRun.file_id == PlaudFile.id)
+        .where(
+            PlaudFile.is_trash.is_(False),
+            PlaudFile.status == FileStatus.processing,
+            StageRun.status == StageStatus.running,
+            StageRun.stage.in_((StageName.transcribe, StageName.summarize)),
+        )
+    ):
+        durations[file_id] = duration_ms
+        started.setdefault(file_id, {})[stage] = _epoch_ms(started_at)
+    return frozenset(
+        file_id
+        for file_id, stages in started.items()
+        if _stalled_stage(
+            FileStatus.processing.value,
+            durations[file_id],
+            stages.get(StageName.transcribe),
+            stages.get(StageName.summarize),
+        )
+    )
+
+
 # Revisions a person makes on top of a correction: speaker merges/renames, text
 # edits, find-and-replace and restores (the last two carry no kind), and a
 # vocabulary applied by hand.
@@ -981,14 +1014,17 @@ def _base_ctx(request: Request, active: str) -> dict:
                 .group_by(PlaudFile.status)
             ).all()
         )
+        stalled = len(_stalled_ids(session))
         sidebar_ops = {
             "ready": status_counts.get(FileStatus.done, 0),
             "attention": status_counts.get(FileStatus.error, 0)
-            + status_counts.get(FileStatus.partial, 0),
+            + status_counts.get(FileStatus.partial, 0)
+            + stalled,
             # Only work that is actually running counts as "generating";
             # a downloaded backlog with automatic processing off is not.
             "processing": status_counts.get(FileStatus.processing, 0)
-            + status_counts.get(FileStatus.downloading, 0),
+            + status_counts.get(FileStatus.downloading, 0)
+            - stalled,
             # Audio on disk (or queued for automatic download) awaiting an
             # explicit Resume or the automatic pipeline.
             "queued": status_counts.get(FileStatus.downloaded, 0)
@@ -998,6 +1034,12 @@ def _base_ctx(request: Request, active: str) -> dict:
             # import.
             "cloud": status_counts.get(FileStatus.metadata_only, 0),
         }
+        # "All caught up" is not true of a library that has nothing in it yet.
+        sidebar_ops["empty"] = not any(sidebar_ops.values())
+        if sidebar_ops["empty"]:
+            from ..plaud.connections import connection_status
+
+            sidebar_ops["plaud_connected"] = connection_status(session, get_settings())["ok"]
         sidebar_counts = {
             "all": session.scalar(select(func.count()).select_from(PlaudFile).where(visible_filter))
             or 0,
@@ -1470,7 +1512,9 @@ def _library_date_ms(value: str, timezone_name: str, *, exclusive_end: bool = Fa
     return calendar_date_ms(value, timezone_name, exclusive_end=exclusive_end)
 
 
-def _library_query(params: dict, timezone_name: str = "UTC"):
+def _library_query(
+    params: dict, timezone_name: str = "UTC", stalled: frozenset[str] = frozenset()
+):
     """Build a PlaudFile select from normalized library params."""
     column = _SORT_COLUMNS[params["sort"]]
     order = column.asc() if params["dir"] == "asc" else column.desc()
@@ -1486,7 +1530,12 @@ def _library_query(params: dict, timezone_name: str = "UTC"):
     if params["state"] is not None:
         alias_states = _STATE_ALIASES.get(params["state"])
         if alias_states is not None:
-            stmt = stmt.where(PlaudFile.status.in_(alias_states))
+            matches = PlaudFile.status.in_(alias_states)
+            if params["state"] == "attention" and stalled:
+                matches = or_(matches, PlaudFile.id.in_(stalled))
+            elif params["state"] in {"active", "generating"} and stalled:
+                matches = matches & PlaudFile.id.not_in(stalled)
+            stmt = stmt.where(matches)
         else:
             stmt = stmt.where(PlaudFile.status == params["state"])
     if params["scene"] is not None:
@@ -1642,7 +1691,7 @@ def api_files(
     )
     with session_scope() as session:
         timezone_name = get_workspace_preferences(session)["timezone"]
-        rows = list(session.scalars(_library_query(params, timezone_name)))
+        rows = list(session.scalars(_library_query(params, timezone_name, _stalled_ids(session))))
         data = _file_summaries(session, rows)
     return JSONResponse({"files": data})
 
@@ -2356,7 +2405,11 @@ def _stats(session) -> dict:
             .select_from(PlaudFile)
             # Same pending bucket as the Workspace-status card and the
             # state=generating alias.
-            .where(visible, PlaudFile.status.in_(_STATE_ALIASES["generating"]))
+            .where(
+                visible,
+                PlaudFile.status.in_(_STATE_ALIASES["generating"]),
+                PlaudFile.id.not_in(_stalled_ids(session)),
+            )
         )
         or 0
     )
@@ -2375,6 +2428,7 @@ def _stats(session) -> dict:
 @app.get("/home", response_class=HTMLResponse)
 def home(request: Request):
     with session_scope() as session:
+        stalled = _stalled_ids(session)
         recent_rows = list(
             session.scalars(
                 select(PlaudFile)
@@ -2388,7 +2442,10 @@ def home(request: Request):
                 select(PlaudFile)
                 .where(
                     PlaudFile.is_trash.is_(False),
-                    PlaudFile.status.in_([FileStatus.error, FileStatus.partial]),
+                    or_(
+                        PlaudFile.status.in_(_STATE_ALIASES["attention"]),
+                        PlaudFile.id.in_(stalled),
+                    ),
                 )
                 .order_by(PlaudFile.updated_at.desc())
                 .limit(6)
@@ -2420,6 +2477,7 @@ def home(request: Request):
                     .where(
                         PlaudFile.is_trash.is_(False),
                         PlaudFile.status.in_(_STATE_ALIASES["generating"]),
+                        PlaudFile.id.not_in(stalled),
                     )
                     .order_by(PlaudFile.updated_at.desc())
                     .limit(3)
@@ -2559,7 +2617,8 @@ def index(
     )
     with session_scope() as session:
         timezone_name = get_workspace_preferences(session)["timezone"]
-        library_query = _library_query(params, timezone_name)
+        stalled = _stalled_ids(session)
+        library_query = _library_query(params, timezone_name, stalled)
         total = (
             session.scalar(
                 select(func.count()).select_from(library_query.order_by(None).subquery())
@@ -2604,6 +2663,8 @@ def index(
         "organization": organization,
         "states": [s.value for s in FileStatus],
         "attention_states": _ATTENTION_STATES,
+        # Each stopped recording offers its own retry; the bulk one resumes the rest.
+        "attention_retry_total": total - (len(stalled) if params["state"] == "attention" else 0),
         "ask_threads": [{"id": row.id, "title": row.title} for row in recent_ask_threads],
         "selected_ask_thread": selected_ask_thread_data,
         "ask_skills": list_ask_skills("library"),
@@ -4278,11 +4339,9 @@ def file_detail(
         f["budget"] = cost_budget_status(session, file_id, profile_resolution)
         f["note_templates"] = [
             {
-                "key": item.key,
-                "name": item.name,
-                "version": item.version,
-                "description": item.description,
-                "category": item.category or item.scenario,
+                key: value
+                for key, value in note_template_item(item).items()
+                if key in {"key", "name", "version", "description", "category"}
             }
             for item in session.scalars(
                 select(NoteTemplate)
@@ -4308,7 +4367,7 @@ def file_detail(
         )
         organization = _organization_summary(session)
         timezone_name = get_workspace_preferences(session)["timezone"]
-        filelist_query = _library_query(filelist_params, timezone_name)
+        filelist_query = _library_query(filelist_params, timezone_name, _stalled_ids(session))
         filelist_total = (
             session.scalar(
                 select(func.count()).select_from(filelist_query.order_by(None).subquery())
@@ -4462,11 +4521,13 @@ def status_page(request: Request):
         "diarize": settings.diarize.provider,
         "summary_template": settings.pipeline.summary_template,
         "files_per_cycle": settings.pipeline.files_per_cycle,
-        "retry_policy": (
-            f"{settings.pipeline.retry_max_attempts} cycles · "
-            f"{settings.pipeline.retry_base_seconds}s–{settings.pipeline.retry_max_seconds}s"
+        "retry_attempts": settings.pipeline.retry_max_attempts,
+        "retry_window": (
+            dur_short(settings.pipeline.retry_base_seconds * 1000)
+            + "–"
+            + dur_short(settings.pipeline.retry_max_seconds * 1000)
         ),
-        "poll_interval": settings.poller.interval_seconds,
+        "poll_interval": dur_short(settings.poller.interval_seconds * 1000),
         "auto_process": "enabled" if auto_process_new_recordings else "paused",
     }
     ctx = _base_ctx(request, "status") | {

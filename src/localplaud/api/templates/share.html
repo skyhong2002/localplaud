@@ -40,7 +40,7 @@
     #panel-transcript{display:flex;flex-direction:column;overflow:hidden}
     .transcript-scroll{flex:1;min-height:0;overflow-y:auto}
 
-    .import-badge{display:inline-block;padding:2px 9px;border:1px solid var(--line);border-radius:999px;background:var(--soft-3);color:var(--tab-off);font-size:11px;font-weight:600;white-space:nowrap;vertical-align:middle}
+    .import-badge{display:inline-block;padding:2px 9px;border:1px solid var(--line);border-radius:999px;background:var(--soft-3);color:var(--tab-off);font-size:12px;font-weight:600;white-space:nowrap;vertical-align:middle}
     h2 .import-badge,h1 .import-badge{margin-left:10px;vertical-align:4px}
 
     .player{flex:none;padding:6px 0 4px}
@@ -141,7 +141,7 @@
     <span class="divider"></span>
     <div class="head-text">
       <h1 class="head-title">{{ recording.title }}</h1>
-      <div class="head-meta">{% if recording.recorded_at %}<span>{{ recording.recorded_at }}</span><span class="divider"></span>{% endif %}<span>{{ recording.duration_human }}</span></div>
+      <div class="head-meta">{% if recording.recorded_at %}<span>{{ recording.recorded_at }}</span><span class="divider"></span>{% endif %}<span>{{ recording.duration }}</span></div>
     </div>
   </header>
 
@@ -159,7 +159,7 @@
 
   {% if recording.has_audio %}
   <div class="column player" id="player-bar">
-    <div class="player-time"><span id="player-position">00:00:00</span> / {{ recording.duration_clock }}</div>
+    <div class="player-time"><span id="player-position">0:00</span> / {{ recording.duration }}</div>
     <div class="player-controls">
       <button class="play-btn" id="play-toggle" type="button" aria-label="{{ t('Play') }}">
         <svg id="play-icon" width="14" height="16" viewBox="0 0 14 16" aria-hidden="true"><path d="M1.5 1.6v12.8L12.6 8Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
@@ -352,7 +352,7 @@
         const play=()=>audio.play().catch(()=>{if(audio.error)updateAvailability();});
         const scrubber=document.getElementById('scrubber'),position=document.getElementById('player-position'),speedToggle=document.getElementById('speed-toggle');
         const speeds=[1,1.25,1.5,2,0.5];let speedIndex=0,scrubbing=false;
-        const clock=value=>{const total=Math.max(0,Math.floor(value||0));return [Math.floor(total/3600),Math.floor(total/60)%60,total%60].map(part=>String(part).padStart(2,'0')).join(':');};
+        const clock=value=>{const total=Math.max(0,Math.floor(value||0));const h=Math.floor(total/3600),m=Math.floor(total/60)%60,s=String(total%60).padStart(2,'0');return h?`${h}:${String(m).padStart(2,'0')}:${s}`:`${m}:${s}`;};
         const paint=()=>{const duration=audio.duration||0;position.textContent=clock(audio.currentTime);scrubber.setAttribute('aria-valuetext',position.textContent);const played=duration?audio.currentTime/duration*100:0;scrubber.style.setProperty('--played',`${played}%`);if(!scrubbing)scrubber.value=String(Math.round(duration?audio.currentTime/duration*1000:0));};
         playToggle.addEventListener('click',()=>{if(audio.paused)play();else audio.pause();});
         audio.addEventListener('play',()=>{playToggle.classList.add('playing');playToggle.setAttribute('aria-label',{{ t('Pause')|tojson }});});

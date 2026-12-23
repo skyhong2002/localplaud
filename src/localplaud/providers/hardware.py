@@ -108,6 +108,21 @@ def detect_local_hardware(settings: Settings | None = None) -> dict:
     }
 
 
+_INSTALL = {
+    "mlx_whisper": "uv sync --inexact --extra mlx",
+    "faster_whisper": "uv sync --inexact --extra faster-whisper",
+    "ctranslate2_cuda": "uv sync --inexact --extra cuda",
+}
+
+
+def _install_commands(missing: list[str], system: str) -> list[str]:
+    """Commands from the setup guide for what a profile lacks, each once."""
+    ffmpeg = "brew install ffmpeg" if system == "Darwin" else "sudo apt install ffmpeg"
+    # The CUDA extra already contains faster-whisper.
+    names = [n for n in missing if not (n == "faster_whisper" and "ctranslate2_cuda" in missing)]
+    return [_INSTALL.get(name, ffmpeg) for name in names]
+
+
 def hardware_recommendations(settings: Settings | None = None) -> dict:
     settings = settings or get_settings()
     host = detect_local_hardware(settings)
@@ -132,6 +147,7 @@ def hardware_recommendations(settings: Settings | None = None) -> dict:
                     else f"Install: {', '.join(missing)}"
                 ),
                 "missing": missing,
+                "install": _install_commands(missing, host["system"]),
             }
         )
 
@@ -156,6 +172,7 @@ def hardware_recommendations(settings: Settings | None = None) -> dict:
                     else f"Install: {', '.join(missing)}"
                 ),
                 "missing": missing,
+                "install": _install_commands(missing, host["system"]),
             }
         )
 
@@ -176,6 +193,7 @@ def hardware_recommendations(settings: Settings | None = None) -> dict:
                 else f"Install: {', '.join(cpu_missing)}"
             ),
             "missing": cpu_missing,
+            "install": _install_commands(cpu_missing, host["system"]),
         }
     )
     recommendations.sort(key=lambda item: (item["rank"], not item["ready"], item["key"]))

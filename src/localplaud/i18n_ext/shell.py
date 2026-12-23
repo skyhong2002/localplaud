@@ -102,7 +102,7 @@ ZH_HANT_TW = {
     "summarize": "筆記",
     "mind_map": "心智圖",
     "index": "索引",
-    "degraded": "降級",
+    "degraded": "結果不完整",
     # phone selection card
     "Selected recordings actions": "所選錄音的操作",
     "Select recordings first": "請先選取錄音",

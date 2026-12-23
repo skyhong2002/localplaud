@@ -50,7 +50,7 @@
   .ask-scope-details>summary:focus-visible { outline:2px solid var(--blue);outline-offset:-2px;border-radius:8px; }
   .ask-scope-details[open]>summary { border-bottom:1px solid var(--border); }
   .ask-scope-details .ask-scope { border:0;margin:0;background:none; }
-  .ask-row-label { font-size:11px;font-weight:700;margin-bottom:6px; }
+  .ask-row-label { font-size:12px;font-weight:700;margin-bottom:6px; }
 </style>
 {% endif %}
 <div class="library-page"><div class="page-frame">
@@ -61,18 +61,18 @@
       <summary>
         <span class="nav-icon" style="--nav-icon:url('/static/lucide/list-filter.svg');width:12px;height:12px"></span>
         <span>{{ t('Scope') }} · <strong id="library-ask-scope-summary">{{ t('Entire library') }}</strong></span>
-        <span class="sub" style="font-size:11px">{{ t('folder, tag, speaker, dates, or specific recordings') }}</span>
+        <span class="sub" style="font-size:12px">{{ t('folder, tag, speaker, dates, or specific recordings') }}</span>
       </summary>
     <fieldset class="ask-scope" id="library-ask-scope">
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px">
-        <label class="sub" style="font-size:11px">{{ t('Folder') }}<select class="search-input" name="ask_folder_id" style="width:100%;margin-top:3px;padding:7px 9px"><option value="">{{ t('Any folder') }}</option>{% for folder in organization.folders %}<option value="{{ folder.id }}">{{ folder.name }}</option>{% endfor %}</select></label>
-        <label class="sub" style="font-size:11px">{{ t('Tag') }}<select class="search-input" name="ask_tag_id" style="width:100%;margin-top:3px;padding:7px 9px"><option value="">{{ t('Any tag') }}</option>{% for tag in organization.tags %}<option value="{{ tag.id }}">{{ tag.name }}</option>{% endfor %}</select></label>
-        <label class="sub" style="font-size:11px">{{ t('Source') }}<select class="search-input" name="ask_origin" style="width:100%;margin-top:3px;padding:7px 9px"><option value="">{{ t('Any source') }}</option><option value="plaud">Plaud</option><option value="local">{{ t('Local') }}</option></select></label>
-        <label class="sub" style="font-size:11px">{{ t('Named speaker') }}<select class="search-input" name="ask_speaker_name" style="width:100%;margin-top:3px;padding:7px 9px"><option value="">{{ t('Any named speaker') }}</option>{% for speaker in named_speakers %}<option value="{{ speaker.name }}">{{ speaker.name }} · {{ speaker.recording_count }}</option>{% endfor %}</select></label>
-        <div class="sub" style="font-size:11px;grid-column:1/-1;margin-bottom:-3px">{{ t('Recorded date') }} · {{ workspace_preferences.timezone }}</div>
-        <label class="sub" style="font-size:11px">{{ t('From') }}<input class="search-input" type="date" name="ask_date_from" style="width:100%;margin-top:3px;padding:7px 9px"></label>
-        <label class="sub" style="font-size:11px">{{ t('To') }}<input class="search-input" type="date" name="ask_date_to" style="width:100%;margin-top:3px;padding:7px 9px"></label>
-        <label class="sub" style="font-size:11px;grid-column:1/-1">{{ t('Recordings (optional)') }}<select class="search-input" name="ask_file_ids" multiple size="5" style="width:100%;margin-top:3px;padding:7px 9px">{% for file in files %}<option value="{{ file.id }}">{{ file.filename }} · {{ file.start_time_ms | dt }}</option>{% endfor %}</select></label>
+        <label class="sub" style="font-size:12px">{{ t('Folder') }}<select class="search-input" name="ask_folder_id" style="width:100%;margin-top:3px;padding:7px 9px"><option value="">{{ t('Any folder') }}</option>{% for folder in organization.folders %}<option value="{{ folder.id }}">{{ folder.name }}</option>{% endfor %}</select></label>
+        <label class="sub" style="font-size:12px">{{ t('Tag') }}<select class="search-input" name="ask_tag_id" style="width:100%;margin-top:3px;padding:7px 9px"><option value="">{{ t('Any tag') }}</option>{% for tag in organization.tags %}<option value="{{ tag.id }}">{{ tag.name }}</option>{% endfor %}</select></label>
+        <label class="sub" style="font-size:12px">{{ t('Source') }}<select class="search-input" name="ask_origin" style="width:100%;margin-top:3px;padding:7px 9px"><option value="">{{ t('Any source') }}</option><option value="plaud">Plaud</option><option value="local">{{ t('Local') }}</option></select></label>
+        <label class="sub" style="font-size:12px">{{ t('Named speaker') }}<select class="search-input" name="ask_speaker_name" style="width:100%;margin-top:3px;padding:7px 9px"><option value="">{{ t('Any named speaker') }}</option>{% for speaker in named_speakers %}<option value="{{ speaker.name }}">{{ speaker.name }} · {{ speaker.recording_count }}</option>{% endfor %}</select></label>
+        <div class="sub" style="font-size:12px;grid-column:1/-1;margin-bottom:-3px">{{ t('Recorded date') }} · {{ workspace_preferences.timezone }}</div>
+        <label class="sub" style="font-size:12px">{{ t('From') }}<input class="search-input" type="date" name="ask_date_from" style="width:100%;margin-top:3px;padding:7px 9px"></label>
+        <label class="sub" style="font-size:12px">{{ t('To') }}<input class="search-input" type="date" name="ask_date_to" style="width:100%;margin-top:3px;padding:7px 9px"></label>
+        <label class="sub" style="font-size:12px;grid-column:1/-1">{{ t('Recordings (optional)') }}<select class="search-input" name="ask_file_ids" multiple size="5" style="width:100%;margin-top:3px;padding:7px 9px">{% for file in files %}<option value="{{ file.id }}">{{ file.filename }} · {{ file.start_time_ms | dt }}</option>{% endfor %}</select></label>
       </div>
     </fieldset>
     </details>
@@ -83,7 +83,7 @@
     <form class="ask" data-ask-request data-ask-status="library-ask-status" hx-post="/ask" hx-target="#answer" hx-sync="#answer:drop" hx-swap="innerHTML" hx-indicator="#spin" hx-include="#library-ask-scope"><label class="sf-decision-toggle"><input type="checkbox" name="decision_tracking" value="true">{{ t('Decision tracking') }}</label><input id="library-ask-q" data-ask-question name="q" placeholder="{{ t('Ask anything about your recordings…') }}" autocomplete="off" required><button class="btn" type="submit">{{ t('Ask') }}</button></form>
     <div id="spin" class="htmx-indicator sub" style="margin:-6px 2px 8px">{{ t('thinking…') }}</div>
     <div id="library-ask-status" class="ask-request-status" role="status" aria-live="polite"></div>
-    {% if ask_threads %}<div style="display:flex;gap:6px;flex-wrap:wrap;margin:-5px 0 10px"><span class="sub" style="font-size:11px">{{ t('Recent Ask') }}</span>{% for thread in ask_threads %}<a class="chip {% if selected_ask_thread and selected_ask_thread.thread_id == thread.id %}on{% endif %}" href="/?ask=true&amp;ask_thread={{ thread.id }}#library-ask">{{ thread.title | truncate(38) }}</a>{% endfor %}</div>{% endif %}
+    {% if ask_threads %}<div style="display:flex;gap:6px;flex-wrap:wrap;margin:-5px 0 10px"><span class="sub" style="font-size:12px">{{ t('Recent Ask') }}</span>{% for thread in ask_threads %}<a class="chip {% if selected_ask_thread and selected_ask_thread.thread_id == thread.id %}on{% endif %}" href="/?ask=true&amp;ask_thread={{ thread.id }}#library-ask">{{ thread.title | truncate(38) }}</a>{% endfor %}</div>{% endif %}
     <div id="answer" role="region" aria-label="{{ t('Answer') }}">{% if selected_ask_thread %}{% set thread=selected_ask_thread %}{% set file_id=None %}{% set target='answer' %}{% include '_ask_thread.html' %}{% endif %}</div>
   </section>
   {% else %}
@@ -200,8 +200,8 @@
   {# Recordings stop here once automatic retries run out; offer one obvious way
      to resume them all. Only on the bare state view, so the count is exact. #}
   {% set retry_statuses = ['error', 'partial'] if lib.state == 'attention' else ([lib.state] if lib.state in attention_states else []) %}
-  {% if retry_statuses and files and lib.view == 'all' and filter_count == 1 %}
-  <div class="library-banner attention-retry" id="attention-retry">{{ icon('alert') }}<span class="attention-retry-copy"><strong>{{ pagination.total }} {{ t('recordings did not finish processing') }}</strong> {{ t('Reprocessing reruns only the failed or unfinished steps; finished speech recognition is not redone.') }}<span class="attention-retry-status" id="attention-retry-status" role="status" aria-live="polite"></span></span><button class="btn btn-sm" type="button" id="attention-retry-button" data-statuses="{{ retry_statuses | join(',') }}">{{ icon('refresh', 'sm') }}{{ t('Reprocess all') }}</button></div>
+  {% if retry_statuses and attention_retry_total > 0 and lib.view == 'all' and filter_count == 1 %}
+  <div class="library-banner attention-retry" id="attention-retry">{{ icon('alert') }}<span class="attention-retry-copy"><strong>{{ attention_retry_total }} {{ t('recordings did not finish processing') }}</strong> {{ t('Reprocessing reruns only the failed or unfinished steps; finished speech recognition is not redone.') }}<span class="attention-retry-status" id="attention-retry-status" role="status" aria-live="polite"></span></span><button class="btn btn-sm" type="button" id="attention-retry-button" data-statuses="{{ retry_statuses | join(',') }}">{{ icon('refresh', 'sm') }}{{ t('Reprocess all') }}</button></div>
   {% endif %}
 
   {% if lib.view == 'trash' %}

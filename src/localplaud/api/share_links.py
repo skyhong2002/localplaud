@@ -6,7 +6,6 @@ import secrets
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse
@@ -110,34 +109,6 @@ def _link_payload(request: Request, link: ShareLink | None) -> dict:
     }
 
 
-def _recorded_at(start_time_ms: int | None, preferences: dict) -> str:
-    """Plaud's share header shows a plain `YYYY-MM-DD HH:MM:SS` stamp."""
-    if not start_time_ms:
-        return ""
-    value = datetime.fromtimestamp(start_time_ms / 1000, tz=UTC).astimezone(
-        ZoneInfo(preferences["timezone"])
-    )
-    return value.strftime("%Y-%m-%d %H:%M:%S")
-
-
-def _duration_human(duration_ms: int | None, locale: str) -> str:
-    seconds = int((duration_ms or 0) // 1000)
-    hours, remainder = divmod(seconds, 3600)
-    minutes, seconds = divmod(remainder, 60)
-    if locale == "zh-Hant-TW":
-        parts = [f"{hours}小時"] if hours else []
-        return " ".join(parts + [f"{minutes}分鐘", f"{seconds}秒"])
-    parts = [f"{hours} hr"] if hours else []
-    return " ".join(parts + [f"{minutes} min", f"{seconds} sec"])
-
-
-def _duration_clock(duration_ms: int | None) -> str:
-    seconds = int((duration_ms or 0) // 1000)
-    hours, remainder = divmod(seconds, 3600)
-    minutes, seconds = divmod(remainder, 60)
-    return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
-
-
 @router.post("/api/files/{file_id}/share-link")
 def create_share_link(
     request: Request, file_id: str, payload: ShareLinkUpdate | None = None
@@ -177,6 +148,8 @@ def revoke_share_link(file_id: str) -> dict:
 
 @router.api_route("/share/{token}", methods=["GET", "HEAD"], response_class=HTMLResponse)
 def public_share(request: Request, token: str):
+    from .app import _fmt_dt, _fmt_dur
+
     with session_scope() as session:
         link = _public_link(session, token)
         recording = link.file
@@ -244,11 +217,10 @@ def public_share(request: Request, token: str):
         context = {
             "recording": {
                 "title": recording.display_title,
-                "recorded_at": _recorded_at(recording.start_time_ms, preferences),
-                "duration_human": _duration_human(
-                    recording.duration_ms, preferences["locale"]
+                "recorded_at": _fmt_dt(
+                    {"workspace_preferences": preferences}, recording.start_time_ms
                 ),
-                "duration_clock": _duration_clock(recording.duration_ms),
+                "duration": _fmt_dur(recording.duration_ms),
                 "has_audio": options.audio
                 and (
                     bool(recording.audio_path and Path(recording.audio_path).exists())

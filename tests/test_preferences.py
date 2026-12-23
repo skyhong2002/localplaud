@@ -248,7 +248,7 @@ def test_interface_locale_translates_shell_and_primary_pages(monkeypatch, tmp_pa
         for path, text in (
             ("/home", "最近的檔案"),
             ("/templates", "結構化筆記"),
-            ("/discover", "本機自動化"),
+            ("/discover", "規則都在這台主機執行"),
             ("/notifications", "目前沒有通知"),
                 ("/", "名稱"),
             ("/search", "搜尋整個錄音庫"),
