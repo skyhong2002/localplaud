@@ -95,7 +95,7 @@
     </fieldset>
     <button id="retry-smaller" type="submit" class="btn">{{ t('Retry with the smaller model') }}</button>
     {% elif change_model %}<a id="retry-choose-model" class="btn" href="/settings#{{ 'hardware-profiles' if 'not installed on this machine' in model_reason else 'model-catalog' }}">{{ t('Show the install command') if 'not installed on this machine' in model_reason else t('Choose another speech model') }}</a>{% endif %}
-    <button id="retry-start" type="submit" name="model" value="" class="{{ 'btn sec' if change_model else 'btn' }}" aria-describedby="transcription-retry-selection">{{ t('Retry with the same model') if change_model else (t('Start new transcription retry') if retry.intent_id else t('Retry transcription')) }}</button>
+    <button id="retry-start" type="submit" name="model" value="" class="{{ 'btn sec' if change_model else 'btn' }}" aria-describedby="transcription-retry-selection">{{ (t('Retry with the same model') if retry.model == retry.selection.model else t('Retry with {model}').replace('{model}', retry.selection.model.split('/')[-1])) if change_model else (t('Start new transcription retry') if retry.intent_id else t('Retry transcription')) }}</button>
     {% if change_model and not smaller %}<p class="sub retry-model-scope">{{ t('The speech model is chosen in Settings, so a change applies to this retry and to later recordings.') }}</p>{% endif %}
   </form>
   {% endif %}

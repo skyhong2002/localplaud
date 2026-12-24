@@ -33,7 +33,7 @@ from fastapi.templating import Jinja2Templates
 from jinja2 import pass_context
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import delete, func, or_, select, update
-from sqlalchemy.orm import aliased, lazyload
+from sqlalchemy.orm import aliased, lazyload, selectinload
 from starlette.background import BackgroundTask
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -620,8 +620,10 @@ def _mmss(seconds) -> str:
 # Plain-language causes for common stage failures. The raw error stays in the
 # technical details; this only names what the reader can act on.
 _FAILURE_REASONS = (
-    (re.compile(r"out of memory|\bOOM\b|cannot allocate|CUDA error: out", re.I),
-     "The speech model ran out of memory on this machine. A smaller model needs less memory; you can pick one for this retry."),
+    (re.compile(
+        r"out ?of ?memory|insufficient memory|\bOOM\b|cannot allocate|failed to allocate|"
+        r"attempting to allocate|bad_alloc|CUDA error: out", re.I),
+     "The speech model ran out of memory on this machine. A smaller model needs less memory."),
     (re.compile(r"(faster-whisper|mlx-whisper|mlx_whisper)( package)? (is not installed|unavailable)", re.I),
      "The speech engine is not installed on this machine. Settings → Speech shows the command to install it."),
     (re.compile(r"model[^.]*(not found|could not be found|missing|not installed)|no such model", re.I),
@@ -887,10 +889,36 @@ def _retries_run_automatically(session) -> bool:
 def _retry_will_run(row, automatic: bool) -> bool:
     """A stored retry time is a promise only while something will act on it.
 
-    With automatic processing off the worker takes explicit transcription
-    retries only, so an old deadline must not read as "retry scheduled".
+    Ask the worker's own admission check, as of the moment the retry is due.
+    With automatic processing off it takes explicit transcription retries only.
     """
-    return bool(row.pipeline_next_retry_at) and (automatic or row.transcription_retry is not None)
+    from ..worker.pipeline import _pending_scope
+
+    due = row.pipeline_next_retry_at
+    if due is None or not (automatic or row.transcription_retry is not None):
+        return False
+    return _pending_scope(row, get_settings(), _aware(due)) is not None
+
+
+def _retries_that_will_run(session, rows, automatic: bool) -> frozenset[str]:
+    """`_retry_will_run` for a page of rows, without a query per recording."""
+    ids = [
+        row.id
+        for row in rows
+        if row.pipeline_next_retry_at is not None
+        and row.status in (FileStatus.error, FileStatus.downloaded)
+    ]
+    if not ids:
+        return frozenset()
+    loaded = session.scalars(
+        select(PlaudFile)
+        .where(PlaudFile.id.in_(ids))
+        .options(
+            selectinload(PlaudFile.stage_runs),
+            selectinload(PlaudFile.transcripts).load_only(Transcript.source),
+        )
+    )
+    return frozenset(row.id for row in loaded if _retry_will_run(row, automatic))
 
 
 def _file_summaries(session, rows: list[PlaudFile]) -> list[dict]:
@@ -947,7 +975,7 @@ def _file_summaries(session, rows: list[PlaudFile]) -> list[dict]:
         ):
             failed_stages.setdefault(file_id, stage.value)
     settings = get_settings()
-    automatic = _retries_run_automatically(session)
+    will_retry = _retries_that_will_run(session, rows, _retries_run_automatically(session))
     independent = settings.pipeline.artifact_mode == "independent"
     result = []
     for row in rows:
@@ -995,7 +1023,7 @@ def _file_summaries(session, rows: list[PlaudFile]) -> list[dict]:
                         if row.pipeline_next_retry_at
                         else None
                     ),
-                    "scheduled": _retry_will_run(row, automatic),
+                    "scheduled": row.id in will_retry,
                     "exhausted": (
                         row.status.value in _ATTENTION_STATES
                         and (row.pipeline_retry_count or 0) >= settings.pipeline.retry_max_attempts
@@ -1727,6 +1755,10 @@ def api_files(
         timezone_name = get_workspace_preferences(session)["timezone"]
         rows = list(session.scalars(_library_query(params, timezone_name, _stalled_ids(session))))
         data = _file_summaries(session, rows)
+    for item in data:  # labels for the pages; the published API keeps its fields
+        del item["failed_stage"], item["retry"]["scheduled"]
+        if not item["stalled_stage"]:
+            item["status_label"] = None
     return JSONResponse({"files": data})
 
 
@@ -3608,14 +3640,20 @@ _SMALLER_SPEECH_MODELS = {
 }
 
 
-def _smaller_speech_models(selection: dict | None) -> list[str]:
-    """Local models a person may pick for one retry after running out of memory."""
+def _smaller_speech_models(selection: dict | None, failed_model: str | None = None) -> list[str]:
+    """Local models a person may pick for one retry after running out of memory.
+
+    Only sizes below the one that just failed: offering it again cannot help.
+    """
     selection = selection or {}
     if selection.get("execution_target", "local") != "local":
         return []
     models = _SMALLER_SPEECH_MODELS.get(selection.get("provider_type") or "", ())
-    current = selection.get("model")
-    return list(models[models.index(current) + 1 :] if current in models else models)
+    for current in (failed_model, selection.get("model")):
+        for index, size in enumerate(("small", "base")):
+            if re.search(rf"\b{size}\b", current or ""):
+                return list(models[index + 1 :])
+    return list(models)
 
 
 def _with_speech_model(snapshot: dict, model: str) -> dict:
@@ -3808,7 +3846,9 @@ def _transcription_retry_state(
             else None
         ),
         "selection": selection,
-        "smaller_models": _smaller_speech_models(selection) if token else [],
+        "smaller_models": _smaller_speech_models(selection, attempt.model if attempt else None)
+        if token
+        else [],
         "fallbacks": fallbacks,
         "token": token,
         "problem": problem,
@@ -4555,15 +4595,6 @@ def status_page(request: Request):
                 .order_by(StageRun.stage, StageRun.status)
             ).all()
         )
-        recent_stage_issues = list(
-            session.execute(
-                select(StageRun, PlaudFile)
-                .join(PlaudFile, PlaudFile.id == StageRun.file_id)
-                .where(visible, StageRun.status.in_([StageStatus.degraded, StageStatus.failed]))
-                .order_by(StageRun.updated_at.desc())
-                .limit(20)
-            ).all()
-        )
         usage_totals = session.execute(
             select(
                 func.coalesce(func.sum(StageAttempt.estimated_cost_usd), 0),
@@ -4571,32 +4602,39 @@ def status_page(request: Request):
                 func.count(StageAttempt.id),
             )
         ).one()
-        stopped = session.scalars(
-            select(PlaudFile)
-            .where(PlaudFile.id.in_(_stalled_ids(session)))
-            .order_by(PlaudFile.start_time_ms.desc())
+        stopped = _stalled_ids(session)
+        limited = select(StageRun.file_id).where(
+            StageRun.status.in_([StageStatus.degraded, StageStatus.failed])
         )
-        stage_issues = [
-            {
-                "file_id": recording.id,
-                "filename": recording.display_title,
-                "stage": None,
-                "status": "stalled",
-                "blocking": False,
-                "error": None,
-            }
-            for recording in stopped
-        ] + [
-            {
-                "file_id": run.file_id,
-                "filename": recording.display_title,
-                "stage": run.stage.value,
-                "status": run.status.value,
-                "blocking": recording.status == FileStatus.error,
-                "error": run.error,
-            }
-            for run, recording in recent_stage_issues
-        ]
+
+        def issues(*conditions) -> list[dict]:
+            rows = session.scalars(
+                select(PlaudFile)
+                .where(visible, *conditions)
+                .options(selectinload(PlaudFile.stage_runs))
+                .order_by(PlaudFile.updated_at.desc(), PlaudFile.id)
+                .limit(20)
+            )
+            return [
+                {
+                    "file_id": row.id,
+                    "filename": row.display_title,
+                    "stalled": row.id in stopped,
+                    "blocking": row.status == FileStatus.error,
+                    "stages": [] if row.id in stopped else [
+                        {"stage": run.stage.value, "error": run.error}
+                        for run in row.stage_runs
+                        if run.status in (StageStatus.degraded, StageStatus.failed)
+                    ],
+                }
+                for row in rows
+            ]
+
+        # The same recordings the sidebar counts, then finished ones with a limit.
+        stage_issues = issues(
+            or_(PlaudFile.status.in_(_STATE_ALIASES["attention"]), PlaudFile.id.in_(stopped))
+        )
+        finished_issues = issues(PlaudFile.status == FileStatus.done, PlaudFile.id.in_(limited))
         summary_template_name = session.scalar(
             select(NoteTemplate.name).where(
                 NoteTemplate.key == settings.pipeline.summary_template,
@@ -4606,7 +4644,7 @@ def status_page(request: Request):
         auto_process_new_recordings = get_workspace_preferences(session)[
             "auto_process_new_recordings"
         ]
-    stopped_count = sum(issue["status"] == "stalled" for issue in stage_issues)
+    stopped_count = len(stopped)
     if stopped_count:
         counts[FileStatus.processing] = counts.get(FileStatus.processing, 0) - stopped_count
     status_rows = [(st.value, counts.get(st, 0)) for st in FileStatus]
@@ -4635,6 +4673,7 @@ def status_page(request: Request):
         "cfg": cfg,
         "stage_rows": [(stage.value, state.value, count) for stage, state, count in stage_counts],
         "stage_issues": stage_issues,
+        "finished_issues": finished_issues,
         "usage_totals": {
             "estimated_cost_usd": round(float(usage_totals[0]), 4),
             "latency_hours": round(float(usage_totals[1]) / 3_600_000, 2),
@@ -4652,7 +4691,7 @@ def settings_page(request: Request):
     from ..integrations import list_webhook_integrations
     from ..plaud.connections import connection_status, tokens_path
     from ..providers.contracts import ProviderStage
-    from ..providers.hardware import hardware_recommendations
+    from ..providers.hardware import hardware_recommendations, install_commands
     from ..providers.service import list_connections, list_models, list_profiles
     from ..providers.starting_profiles import STARTING_PROFILES
     from ..remote.registry import list_workers
@@ -4660,6 +4699,9 @@ def settings_page(request: Request):
     from ..system_info import about_info
     from .accounts import _device_label
 
+    hardware = hardware_recommendations()
+    for item in hardware["recommendations"]:
+        item["install"] = install_commands(item["missing"], hardware["host"]["system"])
     settings = get_settings()
     with session_scope() as session:
         plaud_auth = connection_status(session, settings)
@@ -4728,7 +4770,7 @@ def settings_page(request: Request):
                     )
                 )
             ],
-            "hardware_recommendations": hardware_recommendations(),
+            "hardware_recommendations": hardware,
             "plaud_auth": plaud_auth,
             "plaud_provider": plaud_auth["provider"],
             "workspace_backups": workspace_backups,
@@ -5671,7 +5713,9 @@ def start_transcription_retry(
             ):
                 raise HTTPException(409, "The retry selection changed. Refresh to review it.")
             if model:
-                if model not in _smaller_speech_models(snapshot["stages"]["transcribe"]):
+                if model not in _smaller_speech_models(
+                    snapshot["stages"]["transcribe"], attempt.model
+                ):
                     raise HTTPException(422, "Choose one of the offered speech models.")
                 snapshot = _with_speech_model(snapshot, model)
             intent = {"id": secrets.token_hex(16), "snapshot": snapshot}

@@ -75,7 +75,7 @@ ZH_HANT_TW = {
     "Speaker for this paragraph": "這段的講者",
     "Transcribing…": "正在轉錄…",
     "Notes are generated automatically once the transcript is ready. This page updates by itself.": "逐字稿完成後會自動生成筆記，此頁面會自行更新。",
-    "The speech model ran out of memory on this machine. A smaller model needs less memory; you can pick one for this retry.": "語音模型在這台機器上記憶體不足。較小的模型需要的記憶體較少，可以直接在這裡選一個重試。",
+    "The speech model ran out of memory on this machine. A smaller model needs less memory.": "語音模型在這台機器上記憶體不足。較小的模型需要的記憶體較少。",
     "The selected model is not installed. Install it or choose another model in Settings → Speech.": "選用的模型尚未安裝。請先安裝，或到「設定 → 語音」改選其他模型。",
     "The audio file could not be read. Check the original recording, then try again.": "無法讀取音訊檔。請確認原始錄音後再試一次。",
     "The processing service could not be reached. Check that it is running, then try again.": "無法連線到處理服務。請確認服務正在執行後再試一次。",

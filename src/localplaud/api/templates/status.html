@@ -12,17 +12,26 @@
 </div>
 <div class="sub status-usage">{{ usage_totals.attempts }} {{ t('recorded stage attempts') }} · {{ usage_totals.latency_hours }} {{ t('execution hours') }}{% if usage_totals.estimated_cost_usd %} · {{ t('estimated provider cost') }} ${{ usage_totals.estimated_cost_usd }}{% else %} · {{ t('no priced provider usage recorded') }}{% endif %}</div>
 
-{% if stage_issues %}
-<section class="panel status-panel" aria-labelledby="status-issues-title">
-  <div class="status-issue-head"><h2 class="status-title" id="status-issues-title">{{ t('Needs attention') }} · {{ sidebar.ops.attention }}</h2><a class="view-all" href="/?state=attention">{{ t('View all') }}{{ icon('chevron-right') }}</a></div>
+{% macro issue_list(issues) %}
   <ul class="status-issues">
-    {% for issue in stage_issues %}
+    {% for issue in issues %}
     <li>
-      <div class="status-issue-head"><a href="/file/{{ issue.file_id }}">{{ issue.filename }}</a><span class="st {{ 'failed' if issue.blocking else 'degraded' }}">{{ t('May have stopped') if issue.status == 'stalled' else t(stage_issue(issue.stage)) }}</span></div>
-      {% if issue.error %}<details class="status-detail"><summary>{{ t('Technical details') }}</summary><p>{{ issue.error }}</p></details>{% endif %}
+      <div class="status-issue-head"><a href="/file/{{ issue.file_id }}">{{ issue.filename }}</a><span class="status-stage-states">{% if issue.stalled %}<span class="st degraded">{{ t('May have stopped') }}</span>{% endif %}{% for run in issue.stages %}<span class="st {{ 'failed' if issue.blocking else 'degraded' }}">{{ t(stage_issue(run.stage)) }}</span>{% else %}{% if not issue.stalled %}<span class="st {{ 'failed' if issue.blocking else 'degraded' }}">{{ t('Processing failed') if issue.blocking else t('Partly ready') }}</span>{% endif %}{% endfor %}</span></div>
+      {% if issue.stages | selectattr('error') | list %}<details class="status-detail"><summary>{{ t('Technical details') }}</summary>{% for run in issue.stages if run.error %}<p>{{ run.error }}</p>{% endfor %}</details>{% endif %}
     </li>
     {% endfor %}
   </ul>
+{% endmacro %}
+{% if stage_issues %}
+<section class="panel status-panel" aria-labelledby="status-issues-title">
+  <div class="status-issue-head"><h2 class="status-title" id="status-issues-title">{{ t('Needs attention') }} · {{ sidebar.ops.attention }}</h2><a class="view-all" href="/?state=attention">{{ t('View all') }}{{ icon('chevron-right') }}</a></div>
+  {{ issue_list(stage_issues) }}
+</section>
+{% endif %}
+{% if finished_issues %}
+<section class="panel status-panel" aria-labelledby="status-limits-title">
+  <h2 class="status-title" id="status-limits-title">{{ t('Finished, with limits') }}</h2>
+  {{ issue_list(finished_issues) }}
 </section>
 {% endif %}
 

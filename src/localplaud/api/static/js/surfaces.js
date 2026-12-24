@@ -980,6 +980,8 @@
     const body = $(dialog, '.sf-palette-body');
     let timer = null, controller = null;
 
+    /* Note excerpts are Markdown; show the words without its markers (same as the Search page). */
+    const plainSnippet = (text) => text.replaceAll('**', '').replace(/(^|\s)(?:#{1,6}|[-*+])\s+/g, '$1· ').replace(/^(?:· )+|(?:· )+(?=· )/g, '');
     const row = ({ href, icon, title, snippet, meta = [], query = '' }) => {
       const link = document.createElement('a');
       link.className = 'sf-palette-row'; link.href = href; link.setAttribute('role', 'option');
@@ -1032,7 +1034,7 @@
           }
           data.results.forEach((item) => {
             const stamp = item.start != null ? `${Math.floor(item.start / 60)}:${String(Math.floor(item.start % 60)).padStart(2, '0')} · ` : '';
-            body.append(row({ href: item.href, icon: item.start != null ? 'play' : 'file-text', title: item.title, snippet: item.snippet ? `${stamp}${item.speaker ? `${item.speaker}: ` : ''}${item.snippet}` : '', meta: [formatWhen(item.start_time_ms), item.kind], query: value }));
+            body.append(row({ href: item.href, icon: item.start != null ? 'play' : 'file-text', title: item.title, snippet: item.snippet ? `${stamp}${item.speaker ? `${item.speaker}: ` : ''}${item.start == null ? plainSnippet(item.snippet) : item.snippet}` : '', meta: [formatWhen(item.start_time_ms), item.kind], query: value }));
           });
           const first = $(body, '.sf-palette-row'); first?.classList.add('sf-active');
         } catch (error) {

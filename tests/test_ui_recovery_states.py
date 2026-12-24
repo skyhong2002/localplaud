@@ -112,13 +112,13 @@ def test_search_without_filters_does_not_blame_them(monkeypatch, tmp_path):
 
 
 def test_missing_speech_runtime_names_the_command():
-    from localplaud.providers.hardware import _install_commands
+    from localplaud.providers.hardware import install_commands
 
-    assert _install_commands(["ffmpeg", "mlx_whisper"], "Darwin") == [
+    assert install_commands(["ffmpeg", "mlx_whisper"], "Darwin") == [
         "brew install ffmpeg",
         "uv sync --inexact --extra mlx",
     ]
-    assert _install_commands(["faster_whisper", "ctranslate2_cuda"], "Linux") == [
+    assert install_commands(["faster_whisper", "ctranslate2_cuda"], "Linux") == [
         "uv sync --inexact --extra cuda"
     ]
 
@@ -130,6 +130,10 @@ def test_smaller_speech_model_applies_to_this_retry_only():
              "provider_type": "faster-whisper", "execution_target": "local"}
     assert _smaller_speech_models(stage) == ["small", "base"]
     assert _smaller_speech_models(stage | {"model": "small"}) == ["base"]
+    # What just failed is never offered again, whichever engine ran it.
+    assert _smaller_speech_models(stage, "small") == ["base"]
+    assert _smaller_speech_models(stage, "mlx-community/whisper-small-mlx") == ["base"]
+    assert _smaller_speech_models(stage, "base") == []
     assert _smaller_speech_models(stage | {"execution_target": "remote_worker"}) == []
     assert _smaller_speech_models({"provider_type": "openai", "execution_target": "cloud"}) == []
     snapshot = {"stages": {"transcribe": dict(stage), "align": dict(stage),
@@ -149,10 +153,13 @@ def test_retry_is_called_scheduled_only_when_something_will_run_it(monkeypatch, 
     from localplaud.db.session import session_scope
 
     client = _client(monkeypatch, tmp_path)
+    audio = tmp_path / "a.opus"
+    audio.write_bytes(b"synthetic")
     with session_scope() as session:
         session.add(
             PlaudFile(
                 id="broken", filename="Broken", status=FileStatus.error, duration_ms=60_000,
+                audio_path=str(audio),
                 pipeline_retry_count=1,
                 pipeline_next_retry_at=datetime.now(UTC) + timedelta(minutes=20),
             )
@@ -173,15 +180,27 @@ def test_retry_is_called_scheduled_only_when_something_will_run_it(monkeypatch, 
         assert "Transcription failed" in client.get(path).text, path
 
 
-def test_status_lists_every_recording_the_sidebar_counts(monkeypatch, tmp_path):
+def test_status_lists_exactly_the_recordings_the_sidebar_counts(monkeypatch, tmp_path):
+    from localplaud.db.models import StageName, StageRun, StageStatus
     from localplaud.db.session import session_scope
 
     client = _client(monkeypatch, tmp_path)
     with session_scope() as session:
-        _library(session, stuck=("processing", 600))
+        _library(
+            session, stuck=("processing", 600), bare=("error", None), limited=("done", None)
+        )
+        session.add(
+            StageRun(file_id="limited", stage=StageName.align, status=StageStatus.degraded)
+        )
     page = client.get("/status").text
-    assert "Needs attention · 1" in page and 'href="/file/stuck"' in page
-    assert 'href="/?state=attention"' in page
+    attention, finished = page.split('id="status-issues-title"')[1].split(
+        'id="status-limits-title"'
+    )
+    assert "Needs attention · 2" in attention and 'href="/?state=attention"' in attention
+    # One without any stage record still appears; a finished one is not a problem.
+    assert 'href="/file/stuck"' in attention and 'href="/file/bare"' in attention
+    assert 'href="/file/limited"' not in attention
+    assert 'href="/file/limited"' in finished.split("</section>")[0]
 
 
 def test_execution_profile_form_offers_only_models_that_run_the_stage(monkeypatch, tmp_path):
@@ -192,3 +211,107 @@ def test_execution_profile_form_offers_only_models_that_run_the_stage(monkeypatc
     transcribe = re.search(r'name="stage-transcribe".*?</select>', page, re.S).group(0)
     assert "asr:faster-whisper|||" in transcribe
     assert "pyannote" not in transcribe and "embeddings:" not in transcribe
+
+
+def test_retry_is_not_promised_when_the_worker_would_skip_the_recording(monkeypatch, tmp_path):
+    """`auto_process_untranscribed_only` pauses old backfills even when a time is stored."""
+    from datetime import UTC, datetime, timedelta
+
+    from localplaud.db.models import FileStatus, PlaudFile, StageName, StageRun, StageStatus
+    from localplaud.db.session import session_scope
+
+    monkeypatch.setenv("LOCALPLAUD_PIPELINE__AUTO_PROCESS_UNTRANSCRIBED_ONLY", "true")
+    client = _client(monkeypatch, tmp_path)
+    audio = tmp_path / "a.opus"
+    audio.write_bytes(b"synthetic")
+    now = datetime.now(UTC)
+    with session_scope() as session:
+        for file_id, done in (("old", now - timedelta(days=60)), ("new", None)):
+            session.add(
+                PlaudFile(
+                    id=file_id, filename=file_id, status=FileStatus.error, duration_ms=60_000,
+                    audio_path=str(audio), pipeline_retry_count=1,
+                    pipeline_next_retry_at=now + timedelta(minutes=20),
+                )
+            )
+            session.flush()
+            session.add(
+                StageRun(
+                    file_id=file_id, stage=StageName.transcribe, completed_at=done,
+                    status=StageStatus.completed if done else StageStatus.failed,
+                )
+            )
+    page = client.get("/").text
+    labels = {
+        file_id: "retry scheduled" in page.split(f'<li class="file-row attn" data-file-id="{file_id}"')[1].split("</li>")[0]
+        for file_id in ("old", "new")
+    }
+    assert labels == {"old": False, "new": True}
+
+
+def test_files_api_keeps_its_published_fields(monkeypatch, tmp_path):
+    from localplaud.db.session import session_scope
+
+    client = _client(monkeypatch, tmp_path)
+    with session_scope() as session:
+        _library(session, broken=("error", None))
+    item = client.get("/api/files").json()["files"][0]
+    assert item["status_label"] is None and "failed_stage" not in item
+    assert set(item["retry"]) == {"count", "maximum", "next_at", "exhausted"}
+
+
+def test_memory_failures_are_recognised_on_every_engine():
+    from localplaud.api.app import _failure_reason
+
+    for error in (
+        "CUDA out of memory. Tried to allocate 20.00 MiB",
+        "[METAL] Command buffer execution failed: Insufficient Memory (kIOGPUCommandBufferCallbackErrorOutOfMemory)",
+        "[metal::malloc] Attempting to allocate 9000000000 bytes which is greater than the maximum allowed buffer size",
+        "mkl_malloc: failed to allocate memory",
+        "std::bad_alloc",
+    ):
+        assert "ran out of memory" in _failure_reason(error), error
+
+
+def test_posted_smaller_model_is_the_one_that_runs(monkeypatch, tmp_path):
+    import re
+
+    from localplaud.db.models import (
+        FileStatus,
+        PlaudFile,
+        StageAttempt,
+        StageName,
+        StageRun,
+        StageStatus,
+    )
+    from localplaud.db.session import session_scope
+    from localplaud.worker import pipeline
+
+    client = _client(monkeypatch, tmp_path)
+    audio = tmp_path / "a.opus"
+    audio.write_bytes(b"synthetic")
+    error = "CUDA out of memory"
+    with session_scope() as session:
+        session.add(
+            PlaudFile(id="f1", filename="f1", status=FileStatus.error, duration_ms=60_000,
+                      audio_path=str(audio), error=error)
+        )
+        session.flush()
+        session.add(StageRun(file_id="f1", stage=StageName.transcribe, attempts=1,
+                             status=StageStatus.failed, error=error))
+        session.add(StageAttempt(file_id="f1", stage=StageName.transcribe, attempt=1,
+                                 status=StageStatus.failed, model="small", error=error))
+    ran = []
+    monkeypatch.setattr(pipeline, "process_file", lambda *a, **k: ran.append(a))
+    page = client.get("/file/f1").text
+    # "small" just failed: only "base" is left, and the other button names its model.
+    assert 'name="model" value="base" checked' in page and 'value="small"' not in page
+    assert "Retry with large-v3-turbo" in page and "Retry with the same model" not in page
+    token = re.search(r'name="selection" value="([0-9a-f]+)"', page).group(1)
+    url = "/file/f1/transcription-retry"
+    assert client.post(url, data={"selection": token, "model": "small"}).status_code == 422
+    assert client.post(url, data={"selection": token, "model": "base"}).status_code == 202
+    with session_scope() as session:
+        stages = session.get(PlaudFile, "f1").transcription_retry["snapshot"]["stages"]
+        assert stages["transcribe"]["model"] == "base"
+    assert ran

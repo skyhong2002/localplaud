@@ -469,15 +469,7 @@ def search_api(
                 "kind": translate(label),
                 "start": hit.get("start"),
                 "speaker": hit.get("speaker"),
-                "snippet": (
-                    ""
-                    if hit.get("kind") == "title"
-                    else (
-                        hit.get("text") or ""
-                        if hit.get("start") is not None
-                        else plain_snippet(hit.get("text"))
-                    )[:240]
-                ),
+                "snippet": "" if hit.get("kind") == "title" else (hit.get("text") or "")[:240],
                 "start_time_ms": group.get("start_time_ms"),
                 "duration_ms": group.get("duration_ms"),
                 "match_count": len(group["hits"]),

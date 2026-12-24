@@ -115,7 +115,7 @@ _INSTALL = {
 }
 
 
-def _install_commands(missing: list[str], system: str) -> list[str]:
+def install_commands(missing: list[str], system: str) -> list[str]:
     """Commands from the setup guide for what a profile lacks, each once."""
     ffmpeg = "brew install ffmpeg" if system == "Darwin" else "sudo apt install ffmpeg"
     # The CUDA extra already contains faster-whisper.
@@ -147,7 +147,6 @@ def hardware_recommendations(settings: Settings | None = None) -> dict:
                     else f"Install: {', '.join(missing)}"
                 ),
                 "missing": missing,
-                "install": _install_commands(missing, host["system"]),
             }
         )
 
@@ -172,7 +171,6 @@ def hardware_recommendations(settings: Settings | None = None) -> dict:
                     else f"Install: {', '.join(missing)}"
                 ),
                 "missing": missing,
-                "install": _install_commands(missing, host["system"]),
             }
         )
 
@@ -193,7 +191,6 @@ def hardware_recommendations(settings: Settings | None = None) -> dict:
                 else f"Install: {', '.join(cpu_missing)}"
             ),
             "missing": cpu_missing,
-            "install": _install_commands(cpu_missing, host["system"]),
         }
     )
     recommendations.sort(key=lambda item: (item["rank"], not item["ready"], item["key"]))

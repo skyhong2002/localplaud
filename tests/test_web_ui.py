@@ -1479,7 +1479,8 @@ def test_status_page_renders(monkeypatch, tmp_path):
     r = c.get("/status")
     assert r.status_code == 200
     assert "Environment" in r.text and "Pipeline" in r.text and "Configuration" in r.text
-    assert "Needs attention" in r.text and "embedding model unavailable" in r.text
+    # The seeded recording is finished, so its failed index is a limit, not a to-do.
+    assert "Finished, with limits" in r.text and "embedding model unavailable" in r.text
 
 
 def test_settings_editor_renders_models_and_profile_builder(monkeypatch, tmp_path):

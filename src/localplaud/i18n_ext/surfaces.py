@@ -392,4 +392,6 @@ ZH_HANT_TW: dict[str, str] = {
     "Show the install command": "查看安裝指令",
     "Save changes": "儲存變更",
     "Update failed": "更新失敗",
+    "Finished, with limits": "已完成，但有限制",
+    "Retry with {model}": "用 {model} 重試",
 }
