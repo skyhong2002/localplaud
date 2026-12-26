@@ -82,7 +82,7 @@ path = "src/localplaud/__init__.py"
 # deliberately pinned CUDA torch stack (see Dockerfile.cuda).
 constraint-dependencies = [
     "torch>=2.13.0",
-    "transformers>=5.10.0",
+    "transformers>=5.25.0",
 ]
 
 [tool.ruff]
