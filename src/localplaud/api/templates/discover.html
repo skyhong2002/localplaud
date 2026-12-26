@@ -56,8 +56,14 @@
         </div>
         <h3 class="sf-rule-name">{{ rule.name }}</h3>
         <p class="sf-rule-sentence" title="{{ rule.sentence }}">{{ rule.sentence }}</p>
-        {% set rule_profile = profile_by_id.get(template_profile_ids.get(rule.actions.note_template_key) or rule.actions.profile_id) %}
-        {% if rule_profile and not rule_profile.no_egress %}<p class="sf-rule-egress">{{ icon('cloud', 'xs') }}<span>{{ t('Egress allowed') }}{% if rule_profile.sends_to %} · {% for name in rule_profile.sends_to %}{{ t(name) }}{{ ', ' if not loop.last }}{% endfor %}{% endif %}</span></p>{% endif %}
+        {% set template_key = rule.actions.note_template_key or default_automation_template_key %}
+        {% set layers = [default_profile_id, rule.actions.profile_id, template_profile_ids.get(template_key)] %}
+        {% for profile_id in layers | select | unique %}
+          {% set profile = profile_by_id.get(profile_id) %}
+          {% if profile and not profile.no_egress %}
+          <p class="sf-rule-egress">{{ icon('cloud', 'xs') }}<span>{{ t(profile.name) }} · {{ t('Egress allowed') }}{% for name in profile.sends_to %} · {{ t(name) }}{% endfor %}</span></p>
+          {% endif %}
+        {% endfor %}
         <div class="sf-rule-meta">
           <span class="sf-badge">{% if rule.owner_type == 'local' %}{{ owner }}{% else %}{{ t('External') }}{% endif %}</span>
           <span>{% if rule.owner_type != 'local' %}{{ owner }} · {% endif %}{{ t('editable') if rule.editable else t('read-only') }}</span>
@@ -160,8 +166,24 @@ const background=[page,document.querySelector('.sidebar'),document.querySelector
 const ruleModal=window.localplaudModal({backdrop,background,cleanupSignal:cleanupController.signal,dirtyMessage:tr('Discard these AutoFlow changes?')});let editing=null;
 // Say where the chosen profile may send recording data, before the rule is saved.
 const PROFILES={{ profile_by_id|tojson }},DEFAULT_PROFILE={{ default_profile_id|tojson }},TEMPLATE_PROFILES={{ template_profile_ids|tojson }},egressNote=form.querySelector('[data-rule-egress]');
-function egressText(profile){if(!profile)return tr('Where its data goes could not be checked.');if(profile.no_egress)return tr('Local only: no stage may send recording data off this host, including fallbacks.');return profile.sends_to.length?tr('Egress allowed: recording data can be sent to {names}.').replace('{names}',profile.sends_to.map(name=>tr(name)).join(', ')):tr('Egress allowed, but no stage in it is set to a provider outside this host.');}
-function syncEgress(){const own=TEMPLATE_PROFILES[form.elements.note_template_key.value],chosen=own||form.elements.profile_id.value,profile=PROFILES[chosen||DEFAULT_PROFILE],lead=own?tr('The note template brings its own profile, {name}, which takes precedence.').replace('{name}',profile?tr(profile.name):own):chosen?'':tr('Keeps the profile of the recording or its folder, or else the default profile, {name}.').replace('{name}',profile?tr(profile.name):'—');egressNote.textContent=[lead,egressText(profile)].filter(Boolean).join(' ');egressNote.dataset.egress=profile&&profile.no_egress?'local':'allowed';}
+function syncEgress(){
+  const template=form.elements.note_template_key.value||{{ default_automation_template_key|tojson }};
+  const layers=[
+    [tr('Default profile'),DEFAULT_PROFILE],
+    [tr('AutoFlow'),form.elements.profile_id.value],
+    [tr('Note template'),TEMPLATE_PROFILES[template]]
+  ];
+  const lines=[];
+  for(const [label,id] of layers){
+    if(!id)continue;
+    const profile=PROFILES[id];
+    if(!profile){lines.push(tr('Where its data goes could not be checked.'));continue;}
+    const policy=profile.no_egress?tr('Local only'):tr('Egress allowed');
+    lines.push([label,tr(profile.name),policy,...profile.sends_to.map(name=>tr(name))].join(' · '));
+  }
+  lines.push(tr('These policies apply to individual profiles. Stages can be inherited. Folder and recording settings also affect where data may go. Check the resolved profile for each recording.'));
+  egressNote.textContent=lines.join('\n');
+}
 form.addEventListener('change',syncEgress);
 document.addEventListener('htmx:beforeCleanupElement',event=>{if(event.detail.elt===page)cleanupController.abort();},{signal:cleanupController.signal});
 function setField(name,value){const field=form.elements[name];if(field)field.value=value??'';}

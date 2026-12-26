@@ -924,9 +924,12 @@ def _retry_will_run(row, automatic: bool) -> bool:
     from ..worker.pipeline import _pending_scope
 
     due = row.pipeline_next_retry_at
-    if due is None or not (automatic or row.transcription_retry is not None):
+    if not getattr(app.state, "managed_daemon", False) or due is None:
         return False
-    return _pending_scope(row, get_settings(), _aware(due)) is not None
+    if not (automatic or row.transcription_retry is not None):
+        return False
+    scope = _pending_scope(row, get_settings(), _aware(due))
+    return scope is not None and (scope != "full" or Path(row.audio_path).is_file())
 
 
 def _retries_that_will_run(session, rows, automatic: bool) -> frozenset[str]:
@@ -950,7 +953,7 @@ def _retries_that_will_run(session, rows, automatic: bool) -> frozenset[str]:
     return frozenset(row.id for row in loaded if _retry_will_run(row, automatic))
 
 
-def _file_summaries(session, rows: list[PlaudFile]) -> list[dict]:
+def _file_summaries(session, rows: list[PlaudFile], *, for_ui: bool = True) -> list[dict]:
     """Build list rows in bounded queries without loading transcript/summary payloads."""
     if not rows:
         return []
@@ -995,7 +998,7 @@ def _file_summaries(session, rows: list[PlaudFile]) -> list[dict]:
         ):
             running_started.setdefault(file_id, {})[stage] = _epoch_ms(started_at)
     failed_stages: dict[str, str] = {}
-    error_ids = [row.id for row in rows if row.status == FileStatus.error]
+    error_ids = [row.id for row in rows if row.status == FileStatus.error] if for_ui else []
     if error_ids:
         for file_id, stage in session.execute(
             select(StageRun.file_id, StageRun.stage)
@@ -1004,7 +1007,10 @@ def _file_summaries(session, rows: list[PlaudFile]) -> list[dict]:
         ):
             failed_stages.setdefault(file_id, stage.value)
     settings = get_settings()
-    will_retry = _retries_that_will_run(session, rows, _retries_run_automatically(session))
+    will_retry = (
+        _retries_that_will_run(session, rows, _retries_run_automatically(session))
+        if for_ui and getattr(app.state, "managed_daemon", False) else frozenset()
+    )
     independent = settings.pipeline.artifact_mode == "independent"
     result = []
     for row in rows:
@@ -1795,7 +1801,7 @@ def api_files(
     with session_scope() as session:
         timezone_name = get_workspace_preferences(session)["timezone"]
         rows = list(session.scalars(_library_query(params, timezone_name, _stalled_ids(session))))
-        data = _file_summaries(session, rows)
+        data = _file_summaries(session, rows, for_ui=False)
     for item in data:  # labels for the pages; the published API keeps its fields
         del item["failed_stage"], item["retry"]["scheduled"]
         if not item["stalled_stage"]:
@@ -1924,6 +1930,7 @@ class ReprocessAllBody(BaseModel):
     limit: int | None = Field(default=None, ge=1)
     dry_run: bool = False
     include_trash: bool = True
+    automatic_only: bool = False
 
 
 class BulkExportBody(BaseModel):
@@ -2369,6 +2376,8 @@ def reprocess_all_files(body: ReprocessAllBody) -> dict:
             limit=body.limit,
             dry_run=body.dry_run,
             include_trash=body.include_trash,
+            managed_resume=getattr(app.state, "managed_daemon", False)
+            if body.automatic_only else None,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -2761,7 +2770,7 @@ def index(
         selected_ask_thread_data = (
             thread_to_dict(selected_ask_thread) if selected_ask_thread is not None else None
         )
-    bulk_retry = {"ready": 0, "stopped": 0, "no_audio": 0, "processing": 0}
+    bulk_retry = None
     if params["state"] == "attention" or params["state"] in _ATTENTION_STATES:
         # Ask the batch itself what it would take, so the banner never promises
         # more. A stopped recording is not in it: each one offers its own retry.
@@ -2771,8 +2780,10 @@ def index(
             statuses=sorted(_ATTENTION_STATES) if params["state"] == "attention" else [params["state"]],
             dry_run=True,
             include_trash=False,
+            managed_resume=getattr(app.state, "managed_daemon", False),
         )
         bulk_retry = {
+            "manual": plan["skipped"],
             "ready": plan["queued"],
             "stopped": len(stalled) if params["state"] == "attention" else 0,
             "no_audio": plan["no_audio"],
@@ -2925,6 +2936,10 @@ def discover_automations(request: Request):
         for run in run_items:
             run["file_title"] = titles.get(run["file_id"], run["file_id"])
             run["rule_name"] = (run.get("detail") or {}).get("rule_name") or rule_names.get(run.get("rule_id"))
+    from ..template_auto import recommend_template
+
+    template_profiles = {row["key"]: row["profile_id"] for row in note_templates}
+    template_profiles["auto"] = template_profiles.get(recommend_template()["key"])
     ctx = _base_ctx(request, "discover")
     for rule in automation_rules:
         rule["sentence"] = rule_sentence(rule, translate=ctx["t"], names=display_names)
@@ -2936,7 +2951,7 @@ def discover_automations(request: Request):
         "profile_by_id": {profile["id"]: profile for profile in profiles},
         "default_profile_id": default_profile_id,
         "note_templates": note_templates,
-        "template_profile_ids": {row["key"]: row["profile_id"] for row in note_templates},
+        "template_profile_ids": template_profiles,
         "default_automation_template_key": DEFAULT_AUTOMATION_TEMPLATE_KEY,
         "webhook_integrations": webhook_integrations,
         "email_integrations": email_integrations,
@@ -3776,7 +3791,10 @@ def _with_speech_model(snapshot: dict, model: str) -> dict:
         transcribe.get("model"),
     ):
         align["model"] = model
+        (align.get("options") or {}).pop("model", None)
     transcribe["model"] = model
+    # Stage options are applied last by the worker. Keep the one-shot model authoritative.
+    (transcribe.get("options") or {}).pop("model", None)
     return chosen
 
 
@@ -4757,6 +4775,8 @@ def status_page(request: Request):
         "summary_template_name": summary_template_name or settings.pipeline.summary_template,
         "files_per_cycle": settings.pipeline.files_per_cycle,
         "retry_attempts": settings.pipeline.retry_max_attempts,
+        "retry_slow": dur_short(settings.pipeline.retry_exhausted_interval_seconds * 1000)
+        if settings.pipeline.retry_exhausted_interval_seconds else None,
         "retry_window": (
             dur_short(settings.pipeline.retry_base_seconds * 1000)
             + "–"

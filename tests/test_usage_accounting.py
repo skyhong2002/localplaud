@@ -1163,6 +1163,10 @@ def test_workspace_retries_actual_asr_without_discarding_saved_transcript(
         if scenario == "backoff":
             from datetime import UTC, datetime, timedelta
 
+            assert "Preparation failed. The accepted retry is saved." in failed
+            assert "Resume accepted retry" in failed
+            monkeypatch.setattr(api.app.state, "managed_daemon", True, raising=False)
+            failed = client.get(retry_path).text
             assert "Preparation failed. Another attempt is scheduled." in failed
             assert 'data-active="false"' in failed and 'data-poll="true"' in failed
             assert "Retry transcription" not in failed

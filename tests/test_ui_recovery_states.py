@@ -75,7 +75,10 @@ def test_a_stopped_recording_is_listed_where_the_user_looks_for_problems(monkeyp
     with session_scope() as session:
         _library(session, stuck=("processing", 600), fresh=("processing", 1), broken=("error", None),
                  bare=("partial", None))
-        session.get(PlaudFile, "broken").audio_path = "/synthetic/broken.wav"
+        audio = tmp_path / "broken.wav"
+        audio.touch()
+        session.get(PlaudFile, "broken").audio_path = str(audio)
+    monkeypatch.setattr(client.app.state, "managed_daemon", True, raising=False)
     attention = client.get("/?state=attention").text
     assert 'data-file-id="stuck"' in attention and 'data-file-id="broken"' in attention
     assert 'data-file-id="fresh"' not in attention
@@ -201,11 +204,20 @@ def test_retry_is_called_scheduled_only_when_something_will_run_it(monkeypatch, 
         session.add(
             StageRun(file_id="broken", stage=StageName.transcribe, status=StageStatus.failed)
         )
+    assert "retry scheduled" not in client.get("/").text
+    assert 'data-retry-scheduled="true"' not in client.get("/file/broken").text
+    assert 'id="attention-retry-button"' not in client.get("/?state=attention").text
+    monkeypatch.setattr(client.app.state, "managed_daemon", True, raising=False)
     assert "Transcription failed · retry scheduled" in client.get("/").text
     preferences = client.get("/api/preferences/workspace").json()
     client.put(
         "/api/preferences/workspace", json=preferences | {"auto_process_new_recordings": False}
     )
+    assert 'id="attention-retry-button"' not in client.get("/?state=attention").text
+    plan = client.post("/api/files/reprocess-all", json={
+        "statuses": ["error"], "include_trash": False, "automatic_only": True,
+    }).json()
+    assert plan["queued"] == 0
     library = client.get("/").text
     assert "Transcription failed" in library and "retry scheduled" not in library
     # The same words on Status, Home and the recording itself.
@@ -274,12 +286,20 @@ def test_retry_is_not_promised_when_the_worker_would_skip_the_recording(monkeypa
                     status=StageStatus.completed if done else StageStatus.failed,
                 )
             )
+    monkeypatch.setattr(client.app.state, "managed_daemon", True, raising=False)
     page = client.get("/").text
     labels = {
         file_id: "retry scheduled" in page.split(f'<li class="file-row attn" data-file-id="{file_id}"')[1].split("</li>")[0]
         for file_id in ("old", "new")
     }
     assert labels == {"old": False, "new": True}
+    assert "1 of 2 recordings can be reprocessed together." in client.get("/?state=attention").text
+    plan = client.post("/api/files/reprocess-all", json={
+        "statuses": ["error"], "include_trash": False, "automatic_only": True,
+    }).json()
+    assert plan["queued_ids"] == ["new"] and plan["skipped"] == 1
+    with session_scope() as session:
+        assert session.get(PlaudFile, "old").status == FileStatus.error
 
 
 def test_files_api_keeps_its_published_fields(monkeypatch, tmp_path):
@@ -308,10 +328,14 @@ def test_memory_failures_are_recognised_on_every_engine():
 
 def test_posted_smaller_model_is_the_one_that_runs(monkeypatch, tmp_path):
     import re
+    from queue import Queue
+
+    import pytest
 
     from localplaud.db.models import (
         FileStatus,
         PlaudFile,
+        ProfileStageSelection,
         StageAttempt,
         StageName,
         StageRun,
@@ -334,8 +358,11 @@ def test_posted_smaller_model_is_the_one_that_runs(monkeypatch, tmp_path):
                              status=StageStatus.failed, error=error))
         session.add(StageAttempt(file_id="f1", stage=StageName.transcribe, attempt=1,
                                  status=StageStatus.failed, model="small", error=error))
-    ran = []
-    monkeypatch.setattr(pipeline, "process_file", lambda *a, **k: ran.append(a))
+        selection = session.query(ProfileStageSelection).filter_by(stage="transcribe").one()
+        selection.options = {"model": "large-v3-turbo"}
+    ran = Queue()
+    process = pipeline.process_file
+    monkeypatch.setattr(pipeline, "process_file", lambda *a, **k: ran.put((a, k)))
     page = client.get("/file/f1").text
     # "small" just failed: only "base" is left, and the other button names its model.
     assert 'name="model" value="base" checked' in page and 'value="small"' not in page
@@ -347,7 +374,23 @@ def test_posted_smaller_model_is_the_one_that_runs(monkeypatch, tmp_path):
     with session_scope() as session:
         stages = session.get(PlaudFile, "f1").transcription_retry["snapshot"]["stages"]
         assert stages["transcribe"]["model"] == "base"
-    assert ran
+        assert session.query(ProfileStageSelection).filter_by(
+            stage="transcribe"
+        ).one().options["model"] == "large-v3-turbo"
+
+    def capture_asr(path, settings):
+        models.append(settings.asr.faster_whisper.model)
+        raise RuntimeError("stop before inference")
+
+    models = []
+    monkeypatch.setattr(pipeline.transcribe, "run_asr", capture_asr)
+    settings = pipeline.get_settings().model_copy(deep=True)
+    settings.pipeline.convert = False
+    args, kwargs = ran.get(timeout=5)
+
+    with pytest.raises(RuntimeError, match="stop before inference"):
+        process(*args, settings=settings, **kwargs)
+    assert models == ["base"]
 
 
 def test_search_clear_follows_the_query_and_the_filter_count_is_always_there(monkeypatch, tmp_path):
@@ -418,3 +461,67 @@ assert.deepEqual(refresh(form(['small', 'base'], 'small'), form(['base'], 'base'
 assert.deepEqual(refresh(form([], null), form(['small', 'base'], 'small')), ['small']);
 """
     )
+
+
+def test_home_and_status_do_not_overstate_success_or_retry_limits(monkeypatch, tmp_path):
+    from localplaud.db.models import StageName, StageRun, StageStatus
+    from localplaud.db.session import session_scope
+
+    client = _client(monkeypatch, tmp_path)
+    with session_scope() as session:
+        _library(session, limited=("done", None))
+        session.add(StageRun(file_id="limited", stage=StageName.align, status=StageStatus.degraded))
+    assert "All recordings processed cleanly." not in client.get("/home").text
+    status = client.get("/status").text
+    assert "After 5 failures" in status and "every 24h" in status
+    from localplaud.config import get_settings
+
+    monkeypatch.setattr(get_settings().pipeline, "retry_exhausted_interval_seconds", 0)
+    assert "manual resume" in client.get("/status").text
+
+
+def test_share_chapter_plays_and_scrolls():
+    page = (STATIC.parent / "templates/share.html").read_text()
+    player = page[page.index("const audio=document.getElementById('shared-audio')"):]
+    player = player[:player.index("const buttons=entries.map")]
+    import re
+
+    _run_node("""
+const audioMock = {addEventListener(){}, play(){played++; return Promise.resolve();}};
+const bodyMock = {querySelectorAll:()=>[{textContent:'0:05 Chapter'}]};
+const document = {getElementById:id=>id==='chapters-body'?bodyMock:audioMock,
+  querySelector:()=>({querySelector:()=>audioMock}), addEventListener(){}};
+
+const segments=[{dataset:{end:'10'},addEventListener(){},scrollIntoView(){scrolled++;}}];
+let played=0, scrolled=0, chaptersHasItems=false;
+const chaptersNav=true, transcriptPanel=null;
+""" + re.sub(r"\{\{.*?\}\}", "'label'", player) + """
+jumpTo(5);
+assert.equal(audioMock.currentTime,5);
+assert.equal(played,1);
+assert.equal(scrolled,1);
+} }
+""")
+
+def test_attention_resume_leaves_missing_audio_failures_intact(monkeypatch, tmp_path):
+    from datetime import UTC, datetime
+
+    from localplaud.db.models import FileStatus, PlaudFile
+    from localplaud.db.session import session_scope
+
+    client = _client(monkeypatch, tmp_path)
+    monkeypatch.setattr(client.app.state, "managed_daemon", True, raising=False)
+    with session_scope() as session:
+        session.add(PlaudFile(
+            id="gone", filename="Gone", status=FileStatus.error, error="keep this failure",
+            audio_path=str(tmp_path / "missing.wav"), pipeline_next_retry_at=datetime.now(UTC),
+        ))
+    for preview in (True, False):
+        plan = client.post("/api/files/reprocess-all", json={
+            "statuses": ["error"], "include_trash": False, "automatic_only": True, "dry_run": preview,
+        }).json()
+        assert plan["queued"] == 0 and plan["no_audio"] == 1
+    with session_scope() as session:
+        recording = session.get(PlaudFile, "gone")
+        assert recording.status == FileStatus.error and recording.error == "keep this failure"
+    assert "retry scheduled" not in client.get("/").text

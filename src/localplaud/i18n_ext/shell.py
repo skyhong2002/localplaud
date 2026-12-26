@@ -67,7 +67,6 @@ ZH_HANT_TW = {
     "Ask your library": "詢問整個錄音庫",
     "Answers grounded in your corrected transcripts, with playable citations.": "依據校正後的逐字稿回答，附可播放的引用片段。",
     "Nothing is processing right now. New Plaud uploads start automatically.": "目前沒有處理中的錄音。新的 Plaud 上傳會自動開始處理。",
-    "All recordings processed cleanly.": "所有錄音都已順利處理完成。",
     "No recording needs a retry or a decision right now.": "目前沒有需要重試或確認的錄音。",
     "{count} of {total} recordings can be reprocessed together.": "{total} 筆中有 {count} 筆可以一起重新處理。",
     "{count} may have stopped: open each one to confirm and retry.": "{count} 筆可能已停止，請逐一開啟確認後重試。",

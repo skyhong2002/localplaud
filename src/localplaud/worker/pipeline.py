@@ -30,6 +30,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import selectinload
 
 from ..asr.base import Segment, Transcript, Word
 from ..config import Settings, VadConfig, get_settings
@@ -1361,6 +1362,7 @@ def queue_library_reprocess(
     limit: int | None = None,
     dry_run: bool = False,
     include_trash: bool = True,
+    managed_resume: bool | None = None,
 ) -> dict:
     """Queue every eligible recording so the background worker loop drains them.
 
@@ -1374,6 +1376,8 @@ def queue_library_reprocess(
     first; ``limit`` caps how many are queued. ``dry_run`` changes nothing.
     ``include_trash=False`` limits the batch to what the library shows.
     """
+    if managed_resume is not None and mode != "resume":
+        raise ValueError("automatic_only requires resume mode")
     if mode not in {"resume", "force", "derived_only"}:
         raise ValueError(f"unknown reprocess mode: {mode}")
     now = datetime.now(UTC)
@@ -1382,6 +1386,18 @@ def queue_library_reprocess(
     queued_ids: list[str] = []
     with session_scope() as session:
         query = select(PlaudFile).order_by(PlaudFile.created_at.desc())
+        # The attention banner promises dispatch by this daemon. Other callers
+        # may queue work for an operator to drain later with localplaud work.
+        if managed_resume is not None:
+            from ..preferences import get_workspace_preferences
+
+            automatic = managed_resume and get_workspace_preferences(session)["auto_process_new_recordings"]
+            settings = get_settings()
+            if automatic:
+                query = query.options(
+                    selectinload(PlaudFile.stage_runs),
+                    selectinload(PlaudFile.transcripts).load_only(TranscriptRow.source),
+                )
         if statuses:
             query = query.where(PlaudFile.status.in_([FileStatus(s) for s in statuses]))
         if not include_trash:
@@ -1395,6 +1411,14 @@ def queue_library_reprocess(
             if processing_claim_active(row):
                 result["processing"] += 1
                 continue
+            if managed_resume is not None:
+                scope = _pending_scope(row, settings, now, resuming=True) if automatic else None
+                if scope is None or row.transcription_retry is not None:
+                    result["skipped"] += 1
+                    continue
+                if scope == "full" and not Path(row.audio_path).is_file():
+                    result["no_audio"] += 1
+                    continue
             if mode == "derived_only" and row.local_transcript is None:
                 # Nothing to regenerate from without a transcript.
                 result["skipped"] += 1
@@ -4651,7 +4675,9 @@ def _recently_transcribed(row: PlaudFile, settings: Settings, now: datetime) -> 
     return False
 
 
-def _pending_scope(row: PlaudFile, settings: Settings, now: datetime) -> str | None:
+def _pending_scope(
+    row: PlaudFile, settings: Settings, now: datetime, *, resuming: bool = False
+) -> str | None:
     """Return the currently eligible processing scope for a queued recording.
 
     The daemon builds a bounded batch before it starts expensive work.  A retry
@@ -4763,7 +4789,8 @@ def _pending_scope(row: PlaudFile, settings: Settings, now: datetime) -> str | N
             scoped_due = _retry_snapshot_datetime(detail.get("mind_map_next_retry_at"))
             if _retry_not_due(scoped_count, scoped_due, settings, now):
                 return None
-        elif _retry_not_due(
+        # A manual batch Resume resets only the general pipeline deadline.
+        elif not resuming and _retry_not_due(
             row.pipeline_retry_count or 0,
             (
                 row.pipeline_next_retry_at.replace(tzinfo=UTC)

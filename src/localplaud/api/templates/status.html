@@ -85,7 +85,7 @@
     <div><span class="sub">{{ t('Diarize') }}</span><br><code>{{ cfg.diarize }}</code></div>
     <div><span class="sub">{{ t('Summary template') }}</span><br><code>{{ cfg.summary_template_name }}</code></div>
     <div><span class="sub">{{ t('Files per cycle') }}</span><br><code>{{ cfg.files_per_cycle }}</code></div>
-    <div><span class="sub">{{ t('Retry policy') }}</span><br><code>{{ t('Up to {count} times').replace('{count}', cfg.retry_attempts|string) }} · {{ cfg.retry_window }}</code></div>
+    <div><span class="sub">{{ t('Retry policy') }}</span><br><code>{% if cfg.retry_attempts > 1 %}{{ cfg.retry_window }} · {{ t('After {count} failures').replace('{count}', cfg.retry_attempts|string) }} · {% endif %}{{ t('every {interval}').replace('{interval}', cfg.retry_slow) if cfg.retry_slow else t('manual resume') }}</code></div>
     <div><span class="sub">{{ t('Poll interval') }}</span><br><code>{{ cfg.poll_interval }}</code></div>
   </div>
 </section>

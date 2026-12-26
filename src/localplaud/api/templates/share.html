@@ -332,6 +332,7 @@
         if(panels.transcript&&!panels.transcript.hidden)minimapNav.classList.add('ready');
       }
       const audio=document.getElementById('shared-audio');
+      let play;
       if(audio){
         const playToggle=document.getElementById('play-toggle');
         const unavailable=document.querySelector('.audio-error');
@@ -349,7 +350,7 @@
         audio.addEventListener('loadedmetadata',updateAvailability);
         retry.addEventListener('click',()=>audio.load());
         updateAvailability();
-        const play=()=>audio.play().catch(()=>{if(audio.error)updateAvailability();});
+        play=()=>audio.play().catch(()=>{if(audio.error)updateAvailability();});
         const scrubber=document.getElementById('scrubber'),position=document.getElementById('player-position'),speedToggle=document.getElementById('speed-toggle');
         const speeds=[1,1.25,1.5,2,0.5];let speedIndex=0,scrubbing=false;
         const clock=value=>{const total=Math.max(0,Math.floor(value||0));const h=Math.floor(total/3600),m=Math.floor(total/60)%60,s=String(total%60).padStart(2,'0');return h?`${h}:${String(m).padStart(2,'0')}:${s}`:`${m}:${s}`;};

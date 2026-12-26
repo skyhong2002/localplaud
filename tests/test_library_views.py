@@ -789,12 +789,15 @@ def test_home_generating_tile_matches_destination_with_trashed_pending_row(monke
 
 def test_attention_view_offers_reprocess_all(monkeypatch, tmp_path):
     c = _client(monkeypatch, tmp_path)
+    monkeypatch.setattr(c.app.state, "managed_daemon", True, raising=False)
+    audio = tmp_path / "synthetic.wav"
+    audio.touch()
     from localplaud.db.models import FileStatus, PlaudFile
     from localplaud.db.session import session_scope
 
     with session_scope() as s:
-        s.add(PlaudFile(id="p1", filename="p1", status=FileStatus.partial, duration_ms=1000, start_time_ms=0, audio_path="/synthetic/p1.wav"))
-        s.add(PlaudFile(id="e1", filename="e1", status=FileStatus.error, duration_ms=1000, start_time_ms=0, audio_path="/synthetic/e1.wav"))
+        s.add(PlaudFile(id="p1", filename="p1", status=FileStatus.partial, duration_ms=1000, start_time_ms=0, audio_path=str(audio)))
+        s.add(PlaudFile(id="e1", filename="e1", status=FileStatus.error, duration_ms=1000, start_time_ms=0, audio_path=str(audio)))
         s.add(PlaudFile(id="d1", filename="d1", status=FileStatus.done, duration_ms=1000, start_time_ms=0))
 
     attention = c.get("/?state=attention").text

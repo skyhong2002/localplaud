@@ -49,7 +49,7 @@
         <span class="home-card-title">{{ t('Needs attention') }}</span>
         {% if attention_files %}<span class="home-card-count"><span class="home-count" data-count>{{ sidebar.ops.attention }}</span> <span class="t-meta">{{ t('recordings') }}</span></span><ul class="mini-list">{% for f in attention_files[:3] %}{% set stage = attention_stages.get(f.id) %}<li><span>{{ f.filename }}</span><span class="state state-{{ 'degraded' if f.status == 'partial' or f.stalled_stage else 'attention' }}">{% if f.stalled_stage %}{{ t(f.status_label) }}{% elif stage %}{{ t(stage_issue(stage.split(':')[0])) }}{% else %}{{ t(f.status_label or f.status) }}{% endif %}</span></li>{% endfor %}</ul>
         <span class="home-card-foot">{% if sidebar.ops.attention > 3 %}{{ t('{count} more. Open one to see what to do.').replace('{count}', (sidebar.ops.attention - 3)|string) }}{% else %}{{ t('Open one to see what to do.') }}{% endif %}</span>
-        {% else %}<span class="home-card-body">{{ t('All recordings processed cleanly.') if stats.total and stats.done == stats.total else t('No recording needs a retry or a decision right now.') if stats.total else t('Recordings that need a retry or a decision will be listed here.') }}</span>{% endif %}
+        {% else %}<span class="home-card-body">{{ t('No recording needs a retry or a decision right now.') if stats.total else t('Recordings that need a retry or a decision will be listed here.') }}</span>{% endif %}
       </a>
       {% if ask_enabled|default(false) %}
       <a class="home-card home-card-ask" href="/ask" data-home-card="ask">

@@ -1053,3 +1053,33 @@ def test_autoflow_says_where_a_profile_may_send_recordings(monkeypatch, tmp_path
     page = client.get("/discover").text
     assert page.count('class="sf-rule-egress"') == 2
     assert "Egress allowed" in page.split(f'<option value="{key}"', 1)[1].split("</option>", 1)[0]
+    with session_scope() as session:
+        template = session.query(NoteTemplate).filter_by(key=key, is_active=True).one()
+        template.execution_profile_id = local["id"]
+        session.query(NoteTemplate).filter_by(
+            key=DEFAULT_AUTOMATION_TEMPLATE_KEY, is_active=True
+        ).one().execution_profile_id = cloud["id"]
+    rule("Both", profile_id=cloud["id"], note_template_key=key)
+    page = client.get("/discover").text
+    assert page.count('class="sf-rule-egress"') == 3
+    rule("Automatic", profile_id=local["id"], note_template_key="auto")
+    assert client.get("/discover").text.count('class="sf-rule-egress"') == 4
+    from tests.test_ui_recovery_states import _run_node
+
+    # Blank means Autopilot. Neither profile should hide the other in the editor.
+    script = page[page.index("const PROFILES="):page.index("form.addEventListener('change',syncEgress)")]
+    _run_node(
+        "const tr=s=>s, note={}, form={querySelector:()=>note, elements:{"
+        f"profile_id:{{value:{local['id']}}},note_template_key:{{value:''}}}}}};"
+        + script
+        + """
+for (const choice of ['', 'auto']) {
+form.elements.note_template_key.value = choice;
+syncEgress();
+assert.match(note.textContent, /OpenAI Cloud .* Egress allowed/);
+assert.match(note.textContent, /Current Settings .* Local only/);
+assert.match(note.textContent, /Stages can be inherited/);
+assert.doesNotMatch(note.textContent, /no stage may send/);
+}
+"""
+    )

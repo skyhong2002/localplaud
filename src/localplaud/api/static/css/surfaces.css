@@ -554,7 +554,7 @@ body.has-mini-player .sf-ask { height:calc(100dvh - 96px); }
 .sf-rule-name { margin:2px 0 0;font-size:15px;font-weight:600;line-height:1.4;overflow-wrap:anywhere; }
 .sf-rule-sentence { margin:0;font-size:13.5px;line-height:1.5;color:var(--c-text-body,var(--fg));display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere; }
 .sf-rule-egress { display:flex;align-items:center;gap:6px;margin:0;font-size:12px;color:var(--c-text,var(--fg)); }
-.sf-help[data-egress="allowed"] { color:var(--c-text,var(--fg)); }
+.sf-help[data-rule-egress] { display:block;white-space:pre-line;overflow-wrap:anywhere;color:var(--c-text,var(--fg)); }
 .sf-rule-meta { display:flex;flex-wrap:wrap;gap:4px 10px;font-size:12px;color:var(--c-text-2,var(--muted));align-items:center; }
 .sf-rule-meta a { display:inline-block;min-height:24px;line-height:24px;text-decoration:underline;text-underline-offset:2px; }
 .sf-next-run { display:flex;align-items:center;gap:6px;margin:0;font-size:12px;color:var(--c-text-body); }
