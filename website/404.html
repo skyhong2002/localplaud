@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>localplaud</title>
+<title>Opening the demo · localplaud</title>
 <meta name="robots" content="noindex">
 <style>
   body{margin:0;min-height:100vh;display:grid;place-items:center;background:linear-gradient(135deg,#EAF3FF,#F1ECFF);
@@ -11,27 +11,44 @@
   .card{text-align:center;padding:32px}
   .spin{width:28px;height:28px;border:3px solid #C7D7FE;border-top-color:#007AFF;border-radius:50%;margin:0 auto 16px;animation:s 1s linear infinite}
   @keyframes s{to{transform:rotate(360deg)}}
-  .err{display:none;color:#B42318;max-width:420px}
+  @media (prefers-reduced-motion:reduce){.spin{animation:none}}
+  .err{display:none;max-width:420px}
+  a{display:inline-block;line-height:44px;color:#064CB3}
+  .card{overflow-wrap:anywhere}
 </style>
 </head>
 <body>
-<div class="card">
+<main class="card" aria-live="polite">
   <div class="spin" aria-hidden="true"></div>
   <p id="msg">Loading the localplaud demo…</p>
-  <p class="err" id="err">This demo needs a browser with Service Worker support (not private browsing in some browsers).
-    You can still <a href="https://github.com/skyhong2002/localplaud">see screenshots on GitHub</a>.</p>
-</div>
+  <div class="err" id="err">
+    <h1>Couldn’t open the demo</h1>
+    <p>Check your connection and try again in a browser that supports service workers.</p>
+    <a href="/localplaud/">Return to localplaud</a> · <a href="https://github.com/skyhong2002/localplaud">View on GitHub</a>
+  </div>
+  <noscript>Enable JavaScript to run the demo or <a href="/localplaud/">return to localplaud</a>.</noscript>
+</main>
 <script>
 (function () {
   var BASE = "/localplaud/demo";
   if (location.pathname.indexOf(BASE) !== 0) { location.replace("/localplaud/"); return; }
-  function fail() { document.getElementById("err").style.display = "block"; document.querySelector(".spin").style.display = "none"; }
+  function fail() {
+    document.title = "Demo unavailable · localplaud";
+    document.getElementById("msg").hidden = true;
+    document.getElementById("err").style.display = "block";
+    document.querySelector(".spin").hidden = true;
+  }
+  setTimeout(fail, 15000);
   if (!("serviceWorker" in navigator)) return fail();
   var target = location.pathname.indexOf(BASE) === 0 ? location.pathname + location.search + location.hash : BASE + "/";
   if (target === BASE + "/index.html") target = BASE + "/";
   if (navigator.serviceWorker.controller) {
     // Controlled but the worker did not answer (e.g. stale cache): retry once.
-    if (!sessionStorage.getItem("lp-demo-retry")) { sessionStorage.setItem("lp-demo-retry", "1"); location.replace(target); }
+    try {
+      if (sessionStorage.getItem("lp-demo-retry")) return fail();
+      sessionStorage.setItem("lp-demo-retry", "1");
+      location.replace(target);
+    } catch (error) { fail(); }
     return;
   }
   navigator.serviceWorker.register(BASE + "/sw.js", { scope: BASE + "/" }).then(function () {

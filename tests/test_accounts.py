@@ -947,3 +947,21 @@ def test_completion_machine_credential_is_narrow_and_revocable(client, monkeypat
     monkeypatch.setenv('LOCALPLAUD_API__COMPLETION_TOKEN_SHA256', hashlib.sha256(b'rotated').hexdigest())
     get_settings(reload=True)
     assert client.get(path, headers=headers).status_code == 401
+
+
+def test_failed_login_keeps_only_escaped_identifier(client, monkeypatch):
+    monkeypatch.setattr(auth, "render", render_account_page)
+    result = client.post("/login", data={"identifier": 'm"><i>', "password": "private-value"})
+    assert 'value="m&#34;&gt;&lt;i&gt;"' in result.text
+    assert 'aria-describedby="login-error"' in result.text
+    assert "private-value" not in result.text
+
+
+def test_session_label_is_readable_and_raw_agent_is_escaped(client, monkeypatch):
+    monkeypatch.setattr(auth, "render", render_account_page)
+    create_user()
+    client.headers["User-Agent"] = "Mozilla/5.0 (Macintosh; Intel Mac OS X) Chrome/110 <test>"
+    login(client)
+    page = client.get("/account")
+    assert "Chrome · macOS" in page.text and "Chrome/110 &lt;test&gt;" in page.text
+    assert '<time datetime="' in page.text

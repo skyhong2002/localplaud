@@ -1,0 +1,12 @@
+<resources>
+    <style name="SyncTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:colorAccent">@color/sync_ink</item>
+        <item name="android:windowBackground">@color/sync_background</item>
+    </style>
+    <color name="sync_background">#F8F8F8</color>
+    <color name="sync_card">#FFFFFF</color>
+    <color name="sync_ink">#111111</color>
+    <color name="sync_body">#454545</color>
+    <color name="sync_disabled">#767676</color>
+    <color name="sync_border">#DEDEDE</color>
+</resources>

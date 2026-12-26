@@ -1,5 +1,6 @@
 {% extends "base.html" %}
-{% block title %}Search — localplaud{% endblock %}
+{% block title %}{{ t('Search') }} — localplaud{% endblock %}
+{% block mobile_title %}{{ t('Search') }}{% endblock %}
 {% block body %}
 {% set filter_count = (1 if search_filters.folder else 0) + (1 if search_filters.tag else 0) + (1 if search_filters.origin else 0) + (1 if search_filters.date_from or search_filters.date_to else 0) %}
 <div class="content"><div class="pane-inner sf-search-page" data-surface="search">
@@ -14,16 +15,16 @@
       <input id="sf-search-q" class="search-input" type="search" name="q" value="{{ q }}" autofocus enterkeyhint="search" autocomplete="off" placeholder="{{ t('Search titles, transcripts, and notes…') }}" data-sf-search-input>
       <button class="sf-search-clear" type="button" data-sf-search-clear aria-label="{{ t('Clear search') }}" {% if not q %}hidden{% endif %}>{{ icon('x') }}</button>
     </label>
-    <button class="sf-filter-toggle{% if filter_count %} on{% endif %}" type="button" data-sf-filter-toggle aria-expanded="{{ 'true' if filter_count or search_filters.invalid_date_filter or search_filters.invalid_date_range else 'false' }}" aria-controls="sf-search-filters" aria-label="{{ t('Filters') }}">{{ icon('sliders') }}<span class="sf-filter-label">{{ t('Filters') }}</span>{% if filter_count %}<span class="sf-filter-count">{{ filter_count }}</span>{% endif %}</button>
+    <button class="sf-filter-toggle{% if filter_count %} on{% endif %}" type="button" data-sf-filter-toggle aria-expanded="{{ 'true' if filter_count or search_filters.invalid_date_filter or search_filters.invalid_date_range else 'false' }}" aria-controls="sf-search-filters" aria-label="{{ t('Filters') }}">{{ icon('sliders') }}<span class="sf-filter-label">{{ t('Filters') }}</span><span class="sf-filter-count"{% if not filter_count %} hidden{% endif %}>{{ filter_count }}</span></button>
     <button class="btn sf-search-submit" type="submit">{{ t('Search') }}</button>
   </div>
   <div class="sf-search-filters" id="sf-search-filters" {% if not (filter_count or search_filters.invalid_date_filter or search_filters.invalid_date_range) %}hidden{% endif %}>
     <label class="sf-filter"><span>{{ t('Date') }}</span><select data-sf-date-preset aria-label="{{ t('Date') }}"><option value="">{{ t('Any time') }}</option><option value="today">{{ t('Today') }}</option><option value="7">{{ t('Last 7 days') }}</option><option value="30">{{ t('Last 30 days') }}</option><option value="custom" {% if search_filters.date_from or search_filters.date_to %}selected{% endif %}>{{ t('Custom range') }}</option></select></label>
-    <fieldset class="search-date-filter sf-filter-dates" data-sf-date-range><legend>{{ t('Recorded date') }} · {{ search_filters.date_timezone }}</legend><div><label class="sub">{{ t('From') }}<input class="search-input" type="date" name="date_from" value="{{ search_filters.date_from }}"></label><label class="sub">{{ t('To') }}<input class="search-input" type="date" name="date_to" value="{{ search_filters.date_to }}"></label></div></fieldset>
+    <fieldset class="search-date-filter sf-filter-dates" data-sf-date-range data-timezone="{{ search_filters.date_timezone }}"><legend>{{ t('Recorded date') }} · {{ search_filters.date_timezone }}</legend><div><label class="sub">{{ t('From') }}<input class="search-input" type="date" name="date_from" value="{{ search_filters.date_from }}"></label><label class="sub">{{ t('To') }}<input class="search-input" type="date" name="date_to" value="{{ search_filters.date_to }}"></label></div></fieldset>
     <label class="sf-filter"><span>{{ t('Comes from') }}</span><select name="origin"><option value="">{{ t('Any source') }}</option><option value="plaud" {% if search_filters.origin == 'plaud' %}selected{% endif %}>Plaud</option><option value="local" {% if search_filters.origin == 'local' %}selected{% endif %}>{{ t('Local') }}</option></select></label>
     <label class="sf-filter"><span>{{ t('Folder') }}</span><select name="folder"><option value="">{{ t('Any folder') }}</option>{% for folder in organization.folders %}<option value="{{ folder.id }}" {% if search_filters.folder == folder.id %}selected{% endif %}>{{ folder.name }}</option>{% endfor %}</select></label>
     <label class="sf-filter"><span>{{ t('Tag') }}</span><select name="tag"><option value="">{{ t('Any tag') }}</option>{% for tag in organization.tags %}<option value="{{ tag.id }}" {% if search_filters.tag == tag.id %}selected{% endif %}>{{ tag.name }}</option>{% endfor %}</select></label>
-    {% if filter_count %}<a class="sf-filter-reset" href="/search{% if q %}?q={{ q|urlencode }}{% endif %}">{{ t('Clear filters') }}</a>{% endif %}
+    {# Partial navigation keeps the address a link had when the page loaded; this one follows the query. #}<a class="sf-filter-reset" data-no-partial href="/search{% if q %}?q={{ q|urlencode }}{% endif %}"{% if not filter_count %} hidden{% endif %}>{{ t('Clear filters') }}</a>
   </div>
 </form>
 
@@ -32,15 +33,15 @@
 {% if q and ask_enabled|default(false) %}
 <a class="sf-search-ask" href="/ask?q={{ q|urlencode }}&amp;send=1" data-sf-result>
   <span class="sf-search-ask-icon" aria-hidden="true">{{ icon('sparkles') }}</span>
-  <span class="sf-search-ask-text">{{ t('Ask the library') }}: “{{ q }}”<small>{{ t('Get a grounded answer with cited moments') }}</small></span>
+  <span class="sf-search-ask-text">{{ t('Ask the library: “{q}”').replace('{q}', q) }}<small>{{ t('Get a grounded answer with cited moments') }}</small></span>
   {{ icon('chevron-right', cls='sf-chev') }}
 </a>
 {% endif %}
 {% if q and not groups %}
 <div class="empty generate-empty">
   {{ icon('search', cls='empty-icon') }}
-  <strong class="empty-title">{{ t('No matches for') }} “{{ q }}”</strong>
-  <span class="sub empty-sub">{{ t('No title, transcript, or note matches within these filters.') }}</span>
+  <strong class="empty-title">{{ t('No matches for “{q}”').replace('{q}', q) }}</strong>
+  <span class="sub empty-sub">{% if filter_count %}{{ t('No title, transcript, or note matches within these filters.') }}{% else %}{{ t('Try fewer or different words. Search covers titles, transcripts, and notes.') }}{% endif %}</span>
   <div class="search-empty-actions">
     <a class="btn sec" href="/">{{ t('All files') }}</a>
     {% if ask_enabled|default(false) %}<a class="btn sec" href="/ask?q={{ q|urlencode }}">{{ t('Ask the library') }}</a>{% endif %}
@@ -72,11 +73,11 @@
     {% else %}
     <a class="search-hit" data-hit-kind="content" href="/file/{{ g.file_id }}{% if h.target == 'generated_note' %}?tab=notes&amp;note=sum-{{ h.artifact_id }}{% elif h.target == 'saved_note' %}?tab=notes&amp;note_id={{ h.artifact_id }}{% elif h.target == 'mind_map' %}?tab=mindmap{% elif h.start is not none %}?t={{ h.start }}{% endif %}" data-sf-result>
       <span class="search-hit-ts">{% if h.start is not none %}<span class="sf-ts-pill">{{ icon('play') }}{{ h.start | mmss }}</span>{% else %}<span class="search-kind">{{ t('Related' if h.kind == 'semantic' else {'generated_note':'Note','saved_note':'Saved note','mind_map':'Mind map','transcript':'Transcript'}.get(h.target, 'Note')) }}</span>{% endif %}</span>
-      <span class="search-hit-text">{% if h.speaker %}<span class="search-hit-speaker">{{ h.speaker }}</span> {% endif %}{{ h.text | highlight(q, 220) }}{% if h.start is not none and h.kind == 'semantic' %} <span class="search-kind">{{ t('Related') }}</span>{% endif %}</span>
+      <span class="search-hit-text">{% if h.speaker %}<span class="search-hit-speaker">{{ h.speaker }}</span> {% endif %}{{ (h.text if h.start is not none else h.text | plain_snippet) | highlight(q, 220) }}{% if h.start is not none and h.kind == 'semantic' %} <span class="search-kind">{{ t('Related') }}</span>{% endif %}</span>
     </a>
     {% endif %}
     {% endfor %}
-    {% if g.hits|length > 5 %}<a class="sf-search-more" href="/file/{{ g.file_id }}">{{ g.hits|length - 5 }} {{ t('more matches in this recording') }}</a>{% endif %}
+    {% if g.hits|length > 5 %}<a class="sf-search-more" href="/file/{{ g.file_id }}">{{ t('{count} more matches in this recording').replace('{count}', (g.hits|length - 5)|string) }}</a>{% endif %}
   </div>
   {% endfor %}
 </div>

@@ -1,0 +1,30 @@
+{% extends "auth_base.html" %}
+{% if status == 500 %}
+  {% set heading = t('This page could not load') %}
+  {% set message = t('Try refreshing the page in a moment.') %}
+{% elif public %}
+  {% set heading = t('This link is unavailable') %}
+  {% set message = t('Check the link or ask the sender for a new one.') %}
+{% elif status == 403 %}
+  {% set heading = t('Access denied') %}
+  {% set message = t('Your account does not have access to this page.') %}
+{% elif recording %}
+  {% set heading = t('Recording not found') %}
+  {% set message = t('Check the link or look for the recording in All files.') %}
+{% else %}
+  {% set heading = t('Page not found') %}
+  {% set message = t('Check the address or return to your workspace.') %}
+{% endif %}
+{% block title %}{{ heading }}{% endblock %}
+{% block account_script %}{% endblock %}
+{% block brand %}<span class="brand"><img src="/static/logo.svg" alt=""><span class="brand-word">local<b>plaud</b></span></span>{% endblock %}
+{% block content %}
+  <div class="eyebrow">{{ status }}</div>
+  <h1>{{ heading }}</h1>
+  <p class="sub">{{ message }}</p>
+  {% if status == 500 %}<a href="" class="btn">{{ t('Try again') }}</a>{% endif %}
+  {% if not public %}
+    {% if recording %}<a href="/" class="btn">{{ t('All files') }}</a>{% endif %}
+    <a href="/home" class="btn{% if recording or status == 500 %} sec{% endif %}">{{ t('Home') }}</a>
+  {% endif %}
+{% endblock %}

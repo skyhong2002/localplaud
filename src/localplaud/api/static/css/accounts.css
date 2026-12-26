@@ -12,22 +12,22 @@
 .auth-shell h1 { font-size:28px; font-weight:400; line-height:1.4; margin:0 0 8px; }
 .auth-shell .eyebrow { color:var(--c-text-2); font-size:12px; margin-bottom:12px; }
 .auth-shell .sub { margin:0 0 24px; }
-.auth-shell .auth-card>.btn, .auth-shell .stack>.btn { width:100%; min-height:42px; }
+.auth-shell .auth-card>.btn, .auth-shell .stack>.btn { width:100%; min-height:44px; }
 .auth-shell .google { margin-top:4px; gap:10px; }
 .auth-shell .google span { font:600 18px Arial,sans-serif; }
 .auth-shell .divider { display:flex; align-items:center; gap:14px; color:var(--c-text-2); font-size:12px; margin:24px 0; }
 .auth-shell .divider::before, .auth-shell .divider::after { content:""; height:1px; background:var(--c-border); flex:1; }
 .auth-shell .auth-switch { text-align:center; font-size:13px; margin:24px 0 0; }
-.auth-shell .auth-switch a, .auth-shell .help a { color:var(--c-accent); }
+.auth-shell .auth-switch a, .auth-shell .help a { color:var(--c-accent); text-decoration:underline; text-underline-offset:3px; }
 .auth-shell .fine-print { font-size:12px; color:var(--c-text-2); text-align:center; margin:24px 0 0; }
 .auth-shell .help { margin-top:20px; color:var(--c-text-2); font-size:12px; }
 .auth-shell .help summary { cursor:pointer; width:fit-content; }
 .auth-shell .account-footer { padding:20px; text-align:center; color:var(--c-text-2); font-size:12px; }
-.auth-shell .account-footer span { display:block; font-size:11px; margin-top:4px; }
+.auth-shell .account-footer span { display:block; font-size:12px; margin-top:4px; }
 .auth-shell .account-main { width:100%; max-width:960px; margin:24px auto; padding:0 32px; flex:1; }
 
 /* Only account content is scoped here; the workspace shell remains shared. */
-.content .pane-inner.account-page { max-width:1040px; }
+.content .pane-inner.account-page { max-width:calc(var(--content-w) + 80px); }
 .account-page .account-back { display:inline-flex; align-items:center; gap:4px; color:var(--c-text-2); font-size:13px; margin-bottom:20px; }
 .account-page .account-back:hover { color:var(--c-text); }
 .account-page .account-tabs { display:flex; gap:24px; border-bottom:1px solid var(--c-border); margin-bottom:28px; }
@@ -41,6 +41,7 @@
 .account-page .sub.small { font-size:13px; margin:-8px 0 20px; }
 .account-page .identity { margin:0 0 20px; }
 .account-page .identity>div { display:grid; grid-template-columns:100px minmax(0,1fr); gap:12px; padding:14px 0; border-bottom:1px solid var(--c-border); }
+.account-page .identity>div:last-child { border-bottom:0; }
 .account-page .identity dt { font-size:13px; color:var(--c-text-2); }
 .account-page .identity dd { margin:0; overflow-wrap:anywhere; }
 :is(.account-page,.auth-shell) .stack { display:grid; gap:16px; }
@@ -77,22 +78,32 @@
 .account-page .user-name { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
 .account-page .user-name strong { font-weight:600; overflow-wrap:anywhere; }
 .account-page .user-controls { display:flex; align-items:flex-end; gap:10px; flex:none; }
-.account-page .user-controls select { min-width:100px; }
+.account-page .user-controls select { min-width:0; }
+.account-page .user-controls button:disabled { color:var(--c-text-2); background:var(--c-hover); opacity:1; cursor:default; }
 .account-page .you { font-size:12px; color:var(--c-text-2); }
 .account-page .chip.status-pending { background:var(--c-warn-soft); color:var(--c-warn); border-color:transparent; }
 .account-page .chip.status-disabled { background:var(--c-danger-soft); color:var(--c-danger); border-color:transparent; }
 .account-page .chip.status-active { background:var(--c-ok-soft); color:var(--c-ok); border-color:transparent; }
 .account-page .empty-state { text-align:center; padding:40px 12px; }
+.auth-shell .auth-main { overflow-wrap:anywhere; }
+.account-page .agent-label summary, .auth-shell .help summary { cursor:pointer; width:fit-content; line-height:28px; }
+.auth-shell :is(.account-header a, .link-button, .auth-switch a),
+.account-page :is(.account-back, .account-tabs a) { min-height:28px; display:inline-flex; align-items:center; }
 @media(max-width:820px) {
   .account-page .account-grid { grid-template-columns:minmax(0,1fr); gap:16px; }
   .account-page .user-row { display:block; }
   .account-page .user-controls { margin-top:16px; display:grid; grid-template-columns:1fr 1fr; gap:12px; }
-  .account-page .user-controls button { grid-column:1/-1; }
+  .account-page .user-controls button { min-height:44px; }
   .account-page .user-row>.chip { display:inline-flex; margin-top:10px; }
   .account-page .create-user-form { grid-template-columns:minmax(0,1fr); }
 }
 @media(max-width:600px) {
-  .auth-shell .account-header { padding:20px; }
+  .auth-shell .account-header { padding:12px 20px; gap:4px; }
+  .auth-shell :is(.account-header a, .link-button, .auth-switch a),
+  .account-page :is(.account-back, .account-tabs a) { min-height:44px; }
+  .account-page .account-tabs a { padding:0; }
+  .account-page .agent-label summary, .auth-shell .help summary { line-height:44px; }
+  .auth-shell .auth-switch, .auth-shell .help { margin-top:12px; }
   .auth-shell .account-header nav { width:100%; gap:16px; }
   .auth-shell .auth-main { padding:24px 24px 40px; }
   .auth-shell .account-main { margin:16px auto; padding:0 20px; }
@@ -106,6 +117,6 @@
   .account-page .create-user summary { padding:14px 16px; }
   .account-page .create-user-form { padding:16px; }
   .account-page .session { gap:12px; }
-  :is(.account-page,.auth-shell) .input { font-size:16px; }
-  :is(.account-page,.auth-shell) .btn { min-height:42px; }
+  :is(.account-page,.auth-shell) .input { font-size:16px; min-height:44px; }
+  :is(.account-page,.auth-shell) .btn { min-height:44px; }
 }

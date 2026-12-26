@@ -1,24 +1,48 @@
 {% extends "base.html" %}
-{% block title %}Notifications — localplaud{% endblock %}
+{% block title %}{{ t('Notifications') }} — localplaud{% endblock %}
 {% block body %}
-<main class="main"><div class="content" style="max-width:880px">
-  <div style="display:flex;justify-content:space-between;gap:16px;align-items:center">
-    <div><h1 class="page">{{ t('Notifications') }}</h1><p class="sub" style="margin:5px 0 0">{{ t('Durable local updates from your AutoFlows.') }}</p></div>
+<main class="main"><div class="content" data-surface="notifications">
+  <div class="sf-page-head">
+    <div><h1 class="page">{{ t('Notifications') }}</h1><p class="sub sf-page-sub">{{ t('Durable local updates from your AutoFlows.') }}</p></div>
     {% if unread_notifications %}<button class="btn sec" id="read-all" type="button">{{ t('Mark all read') }}</button>{% endif %}
   </div>
-  <div style="display:flex;flex-direction:column;gap:10px;margin-top:22px" id="notification-list">
+  <p class="notice-status" id="notification-status" role="status" aria-live="polite"></p>
+  {% if notifications %}
+  <ul class="notice-list" id="notification-list">
     {% for item in notifications %}
-    <article class="panel notification" data-id="{{ item.id }}" style="padding:14px 16px;display:flex;gap:13px;align-items:flex-start;{% if not item.read_at %}border-left:3px solid var(--blue){% endif %}">
-      <button class="read-toggle" type="button" aria-label="{{ t('Mark unread') if item.read_at else t('Mark read') }}" title="{{ t('Mark unread') if item.read_at else t('Mark read') }}" style="border:0;background:none;color:var(--blue);padding:1px;cursor:pointer;font-size:17px">{{ '○' if item.read_at else '●' }}</button>
-      <div style="min-width:0;flex:1"><strong>{{ item.title }}</strong><div style="margin-top:3px">{% if item.file_id %}<a href="/file/{{ item.file_id }}">{{ item.detail.recording_title or item.body }}</a>{% else %}{{ item.detail.recording_title or item.body }}{% endif %}</div><div class="sub" style="font-size:11.5px;margin-top:5px">{{ t('Rule') }} v{{ item.detail.rule_version }} · {{ item.created_at[:16]|replace('T', ' · ') }}</div></div>
-      <button class="dismiss" type="button" aria-label="{{ t('Dismiss') }}" title="{{ t('Dismiss') }}" style="width:30px;height:30px;display:grid;place-items:center;border:0;border-radius:6px;background:none;color:var(--muted);cursor:pointer"><span class="nav-icon" style="--nav-icon:url('/static/lucide/x.svg')"></span></button>
-    </article>
-    {% else %}<div class="empty"><span class="nav-icon empty-icon" style="--nav-icon:url('/static/lucide/bell.svg')"></span>{{ t('No notifications yet. AutoFlows with notifications enabled will appear here.') }}</div>{% endfor %}
+    {#- System titles are stored in English as "AutoFlow completed: <rule>"; translate only that prefix. -#}
+    {%- set parts = item.title.split(': ', 1) -%}
+    {%- set headline = (t(parts[0]) ~ ' · ' ~ parts[1]) if item.title.startswith('AutoFlow ') and parts|length == 2 else item.title -%}
+    {%- set text = item.detail.recording_title or item.body -%}
+    <li class="panel notification{% if not item.read_at %} is-unread{% endif %}" data-id="{{ item.id }}">
+      <span class="notice-dot" aria-hidden="true"></span>
+      <div class="notice-main">
+        <strong>{% if not item.read_at %}<span class="sr-only">{{ t('Unread') }} · </span>{% endif %}{{ headline }}</strong>
+        <span class="notice-text">{% if item.file_id %}<a href="/file/{{ item.file_id }}">{{ text }}</a>{% else %}{{ text }}{% endif %}</span>
+        <span class="t-meta">{{ item.created_at | iso_ms | dt_rel }}{% if item.detail.rule_version %} · {{ t('Rule') }} v{{ item.detail.rule_version }}{% endif %}</span>
+      </div>
+      <div class="notice-actions">
+        <button class="icon-btn read-toggle" type="button" data-read="{{ 'true' if item.read_at else 'false' }}" aria-label="{{ t('Mark unread') if item.read_at else t('Mark read') }}" title="{{ t('Mark unread') if item.read_at else t('Mark read') }}">{{ icon('bell' if item.read_at else 'check', 'sm') }}</button>
+        <button class="icon-btn dismiss" type="button" aria-label="{{ t('Dismiss') }}" title="{{ t('Dismiss') }}">{{ icon('x', 'sm') }}</button>
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  <div class="empty-state" id="notification-empty"{% if notifications %} hidden{% endif %}>
+    {{ icon('bell') }}
+    <p class="empty-title">{{ t('You are all caught up') }}</p>
+    <p class="empty-body">{{ t('No notifications yet. AutoFlows with notifications enabled will appear here.') }}</p>
+    <div class="empty-actions"><a class="btn sec" href="/discover">{{ t('Open AutoFlow') }}</a></div>
   </div>
 </div></main>
 {% endblock %}
 {% block scripts %}<script>
-document.querySelectorAll('.read-toggle').forEach(button=>button.onclick=async()=>{const item=button.closest('.notification'),read=button.textContent.trim()==='●';await fetch(`/api/automations/notifications/${item.dataset.id}/read?read=${read}`,{method:'POST'});location.reload();});
-document.querySelectorAll('.dismiss').forEach(button=>button.onclick=async()=>{const item=button.closest('.notification');await fetch(`/api/automations/notifications/${item.dataset.id}`,{method:'DELETE'});item.remove();});
-document.getElementById('read-all')?.addEventListener('click',async()=>{await fetch('/api/automations/notifications/read-all',{method:'POST'});location.reload();});
+(()=>{
+const tr=window.localplaudT,list=document.getElementById('notification-list'),status=document.getElementById('notification-status');
+const send=async(button,url,options,done)=>{button.disabled=true;status.textContent='';try{const response=await fetch(url,options);if(!response.ok)throw new Error();done();}catch(_error){button.disabled=false;status.textContent=tr('Could not update notifications. Try again.');}};
+list?.querySelectorAll('.read-toggle').forEach(button=>button.addEventListener('click',()=>send(button,`/api/automations/notifications/${button.closest('.notification').dataset.id}/read?read=${button.dataset.read!=='true'}`,{method:'POST'},()=>location.reload())));
+list?.querySelectorAll('.dismiss').forEach(button=>button.addEventListener('click',()=>{const item=button.closest('.notification');send(button,`/api/automations/notifications/${item.dataset.id}`,{method:'DELETE'},()=>{const next=(item.nextElementSibling||item.previousElementSibling)?.querySelector('.dismiss');item.remove();if(next)next.focus();else location.reload();});}));
+document.getElementById('read-all')?.addEventListener('click',event=>send(event.currentTarget,'/api/automations/notifications/read-all',{method:'POST'},()=>location.reload()));
+})();
 </script>{% endblock %}

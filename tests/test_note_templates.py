@@ -226,7 +226,7 @@ def test_templates_workspace_search_and_tabs(monkeypatch, tmp_path):
     client = _client(monkeypatch, tmp_path)
     page = client.get("/templates")
     assert page.status_code == 200
-    assert "My templates" in page.text and "Discover" in page.text
+    assert "My templates" in page.text and "Template library" in page.text
     assert 'data-sf-template-create' in page.text
     assert 'id="template-form"' in page.text
     explore = client.get("/templates?tab=explore")

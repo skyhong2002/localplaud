@@ -119,10 +119,32 @@ def test_stopped_run_header_and_card_use_the_same_word(monkeypatch, tmp_path):
     assert 'data-tier="attention"' in section[: section.index(">")]
 
 
+@pytest.mark.parametrize("minutes", [4, 180])
+def test_a_refresh_keeps_the_header_words_of_a_stopped_run(monkeypatch, tmp_path, minutes):
+    """The card polls every few seconds; it must hand the header what the page said."""
+    from html import unescape
+
+    c = _client(monkeypatch, tmp_path)
+    _seed(leased=False, started_at=datetime.now(UTC) - timedelta(minutes=minutes), duration_ms=600_000)
+    page = c.get("/file/asr").text
+    header = page.split('id="recording-state-label"', 1)[1].split("</span>", 1)[0]
+    card = c.get("/file/asr/transcription-retry?include_details=true").text
+    attribute = lambda name: unescape(card.split(f'{name}="', 1)[1].split('"', 1)[0])  # noqa: E731
+    assert attribute("data-badge-label") == header.rsplit(">", 1)[1]
+    assert f'data-state="{attribute("data-badge-state")}"' in header
+    assert attribute("data-needs-attention") == "true"
+    # The other poller only knows "processing" and must not overwrite that.
+    assert "!['attention','failed'].includes(stateLabel.dataset.tier)" in page
+
+
 @pytest.mark.parametrize(
     ("f", "retry", "tier", "state", "label"),
     [
         ({"status": "processing", "stalled_stage": "transcribe"}, None, "attention", "stalled", "May have stopped"),
+        # An accepted retry that has not started replaces the run that stopped.
+        ({"status": "processing", "stalled_stage": "transcribe"},
+         {"status": "queued", "file_status": "downloaded", "file_status_label": "Waiting for processing"},
+         "working", "downloaded", "Waiting for processing"),
         ({"status": "error"}, {"failed": True, "status": "retry_failed", "file_status": "error"},
          "failed", "error", "Transcription failed"),
         ({"status": "processing", "transcribe_started_ms": 1}, None, "working", "processing", "Transcribing…"),
@@ -252,7 +274,7 @@ def test_recording_list_says_may_have_stopped_like_the_header(monkeypatch, tmp_p
     stuck = next(item for item in files if item["id"] == "stuck")
     # The API keeps the stored status; the judgement is a separate field.
     assert stuck["status"] == "processing" and stuck["stalled_stage"] == "notes"
-    assert recording_state(stuck) == {"kind": "attention", "label": "May have stopped"}
+    assert recording_state(stuck) == {"kind": "degraded", "label": "May have stopped"}
 
 
 def test_ask_says_when_this_recordings_index_failed(monkeypatch, tmp_path):
@@ -327,15 +349,18 @@ def test_out_of_memory_offers_a_smaller_model_before_the_same_retry():
         "pipeline_error": "speech recognition failed",
         "selection": {"provider_type": "faster-whisper", "model": "large-v3-turbo"},
         "provider": "faster-whisper", "model": "large-v3-turbo",
+        "smaller_models": ["small", "base"],
     }
     html = templates.get_template("_transcription_retry.html").render(retry=retry, file_id="f1", return_to_param="", t=translator("en"))
-    assert 'id="retry-choose-model" class="btn" href="/settings#group-processing"' in html
-    assert "Choose a smaller speech model" in html
-    assert 'id="retry-start" type="submit" class="btn sec"' in html
+    # The smaller models are offered here, not somewhere in Settings.
+    assert 'name="model" value="small" checked' in html and 'name="model" value="base"' in html
+    assert 'id="retry-smaller" type="submit" class="btn"' in html
+    assert "retry-choose-model" not in html
+    assert 'id="retry-start" type="submit" name="model" value="" class="btn sec"' in html
     assert "Retry with the same model" in html
     assert "This retry uses the same model." not in html
 
     retry.update(error="connection refused", pipeline_error="worker unreachable")
     html = templates.get_template("_transcription_retry.html").render(retry=retry, file_id="f1", return_to_param="", t=translator("en"))
     assert "retry-choose-model" not in html
-    assert 'id="retry-start" type="submit" class="btn"' in html
+    assert 'id="retry-start" type="submit" name="model" value="" class="btn"' in html

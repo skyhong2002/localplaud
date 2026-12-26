@@ -622,7 +622,31 @@
         if (Array.isArray(data.peaks)) { peaks = data.peaks; draw(); }
       } catch (_error) { /* waveform is decorative; the range input still seeks */ }
     };
-    loadWaveform();
+    // A missing or unreadable file must not leave a dead transport in the dock.
+    // Keep the focus row, transcript and notes available during recovery.
+    const audioError = dock?.querySelector('.ws-audio-error');
+    if (audioError && controls) {
+      const retryAudio = audioError.querySelector('button');
+      const showAudioError = () => {
+        const focused = controls.contains(document.activeElement);
+        collapseInlinePlayer?.();
+        controls.hidden = true;
+        audioError.hidden = false;
+        if (focused) retryAudio.focus();
+      };
+      on(player, 'error', showAudioError);
+      on(player, 'loadedmetadata', () => {
+        if (audioError.hidden) return;
+        const focused = document.activeElement === retryAudio;
+        controls.hidden = false;
+        audioError.hidden = true;
+        if (focused) toggle.focus();
+        loadWaveform();
+      });
+      on(retryAudio, 'click', () => player.load());
+      if (player.error) showAudioError();
+    }
+    if (!player.error) loadWaveform();
     sync();
 
     // Keyboard: Space/K play-pause, ←/→ 5 s (Shift 30 s), J/L 15 s, [ ] speed.

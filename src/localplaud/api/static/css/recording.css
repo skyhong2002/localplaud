@@ -51,7 +51,7 @@
 .ws-head #recording-title { font-size: 20px; font-weight: 650; padding: 6px 10px; }
 .ws-head .recording-context { margin-top: 8px; }
 .ws-head .recording-meta { font-size: 12.5px; }
-.ws-cloud-title { font-size: 11.5px; margin-top: 2px; }
+.ws-cloud-title { font-size: 12px; margin-top: 2px; }
 .ws-link-button { border: 0; background: none; color: var(--blue); cursor: pointer; font: inherit; font-size: 12px; padding: 2px 4px; border-radius: 4px; }
 .ws-link-button:hover { text-decoration: underline; }
 #reprocess-msg:empty { display: none; }
@@ -65,7 +65,7 @@
 .recording-shell .ws-tabrow > .tabs { position: static !important; flex: 0 1 auto; min-width: 0; margin: 0; gap: 6px; overflow-x: auto; scrollbar-width: none; }
 .recording-shell .tabs > button { flex: none; white-space: nowrap; }
 .recording-shell .tabs .note-tab { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: none; display: inline-flex; align-items: center; gap: 5px; }
-.recording-shell .tabs .note-tab .chip { font-size: 10.5px; padding: 0 5px; }
+.recording-shell .tabs .note-tab .chip { font-size: 12px; padding: 0 5px; }
 .recording-shell .tabs .note-tab-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .recording-shell .tabs .note-tab .chip { flex: none; }
 .recording-shell .ws-tab-add { position: relative; flex: none; }
@@ -89,6 +89,9 @@
   display: grid !important; grid-template-columns: auto auto minmax(0, 1fr) auto auto auto auto !important;
   grid-template-areas: "transport current wave chapter clock speed help"; align-items: center; gap: 12px;
 }
+#persistent-player.ws-player > .ws-player-row[hidden] { display: none !important; }
+.ws-player .ws-audio-error { display: flex; justify-content: center; align-items: center; gap: 12px; color: var(--c-text-2); }
+.ws-player .ws-audio-error button { min-height: 44px; }
 .ws-player .player-transport { grid-area: transport; gap: 6px; }
 .ws-player .ws-time { grid-area: current; display: none; }
 .ws-player .player-waveform { grid-area: wave !important; position: relative; height: 40px; }
@@ -152,7 +155,7 @@ body:has(#persistent-player.ws-player) .toast-region { bottom: calc(var(--ws-pla
 .recording-shell .find-scope > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .recording-shell .find-scope b { font-weight: 650; font-variant-numeric: tabular-nums; }
 .recording-shell .find-scope .find-scope-hint { color: var(--muted); }
-.recording-shell .search-popover .find-replace-hint { grid-column: 1 / -1; margin: 0; font-size: 11.5px; }
+.recording-shell .search-popover .find-replace-hint { grid-column: 1 / -1; margin: 0; font-size: 12px; }
 
 .recording-shell .legend { align-items: center; gap: 6px; margin: 0 0 14px; }
 
@@ -240,7 +243,7 @@ body:has(#persistent-player.ws-player) .toast-region { bottom: calc(var(--ws-pla
 .ws-sheet-scope { display: grid; gap: 6px; margin: 0; padding: 0; border: 0; font-size: 13px; }
 .ws-sheet-scope label { display: flex; align-items: center; gap: 8px; min-height: 32px; }
 .ws-sheet-scope input { accent-color: var(--fg); width: 16px; height: 16px; }
-.ws-hint { font-size: 11.5px; line-height: 1.45; }
+.ws-hint { font-size: 12px; line-height: 1.45; }
 .ws-sheet-save { width: 100%; min-height: 40px; }
 .ws-merge { display: grid; gap: 6px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
 .ws-merge select { width: 100%; padding: 6px 8px; }
@@ -289,7 +292,9 @@ body:has(#persistent-player.ws-player) .toast-region { bottom: calc(var(--ws-pla
 /* Template chooser dialog */
 .ws-note-dialog { width: min(620px, 100%); min-height: 0; }
 .ws-note-dialog-body { gap: 12px; }
-.ws-template-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; max-height: min(46vh, 420px); overflow: auto; padding: 2px; }
+.ws-template-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; max-height: min(46vh, 420px); overflow: auto; padding: 2px; scroll-snap-type: y proximity; scroll-padding: 2px; }
+.ws-template-card { scroll-snap-align: start; }
+.ws-template-chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .ws-template-card {
   display: flex; gap: 10px; align-items: flex-start; padding: 11px 12px; border: 1px solid var(--border2); border-radius: 10px; cursor: pointer; font-size: 13px;
 }
@@ -317,7 +322,7 @@ body:has(#persistent-player.ws-player) .toast-region { bottom: calc(var(--ws-pla
 .recording-shell .mm-toggle {
   position: absolute; right: -11px; top: 50%; transform: translateY(-50%); z-index: 1;
   min-width: 20px; height: 20px; padding: 0 5px; border: 1px solid var(--border2); border-radius: 999px;
-  background: var(--panel); color: var(--muted); font: 600 10.5px/18px inherit; cursor: pointer;
+  background: var(--panel); color: var(--muted); font: 600 12px/18px inherit; cursor: pointer;
 }
 .recording-shell .mm-root > .mm-label > .mm-toggle { color: var(--fg); }
 .recording-shell .mm-toggle:hover, .recording-shell .mm-toggle:focus-visible { color: var(--fg); border-color: var(--fg); outline: none; }
@@ -360,7 +365,7 @@ body.ws-mm-full-open { overflow: hidden; }
 .ws-export-row .btn { padding: 7px 11px; display: inline-flex; align-items: center; gap: 6px; }
 .ws-export-include { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; margin: 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; }
 .ws-export-include legend { padding: 0 4px; font-size: 12px; font-weight: 650; color: var(--muted); }
-.ws-export-include .sub { flex-basis: 100%; font-size: 11.5px; }
+.ws-export-include .sub { flex-basis: 100%; font-size: 12px; }
 .ws-switch { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; font-size: 13px; cursor: pointer; }
 .ws-switch input { appearance: none; width: 34px; height: 20px; margin: 0; border-radius: 999px; background: var(--border2); position: relative; cursor: pointer; transition: background .15s; }
 .ws-switch input::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--c-on-primary, #fff); box-shadow: 0 1px 2px rgba(0, 0, 0, .25); transition: transform .15s; }
@@ -380,6 +385,7 @@ body.ws-mm-full-open { overflow: hidden; }
 .ws-toast.error { background: var(--c-danger, #8a1f1f); }
 
 /* Processing details live below the workspace. */
+.ws-advanced-wrap:not(:has(.recording-advanced[open])) { display: none; }
 .ws-advanced-wrap { margin-top: 28px; padding-top: 8px; border-top: 1px solid var(--border); }
 
 /* ------------------------------------------------------------- wide desktop: Ask dock */
@@ -429,8 +435,7 @@ body.ws-mm-full-open { overflow: hidden; }
   .recording-shell .transcript-popover.search-popover { position: fixed; top: 52px; left: 0; right: 0; z-index: 45; border-radius: 0; border-width: 0 0 1px; padding: 10px 52px 10px 14px; }
   .recording-shell .seg { padding: 10px 6px; margin-bottom: 10px; }
   .recording-shell .seg-text { font-size: 16px; line-height: 1.6; margin-right: 40px; }
-  .recording-shell .seg .who { min-height: 32px; }
-  .recording-shell .seg .ts { min-height: 32px; }
+  .recording-shell .seg :is(.who, .ts) { min-height: 44px; }
   .recording-shell .seg .editbtn { min-width: 44px !important; min-height: 44px !important; }
 
   /* Compact sticky player above the home indicator. */
@@ -538,9 +543,9 @@ body.ws-mm-full-open { overflow: hidden; }
 @media (max-width: 820px) {
   .recording-shell .seg { scroll-margin-top: 150px; padding: 14px 4px; }
   .recording-shell .seg-actions { opacity: 1; }
-  /* 44px edit target centred on the 40px copy button beside it. */
-  .recording-shell .seg .txt > .editbtn { top: -46px; right: 42px; }
-  .recording-shell .seg-copy { width: 40px; height: 40px; }
+  /* Match the edit and copy targets, and keep their icons aligned. */
+  .recording-shell .seg .txt > .editbtn { top: -48px; }
+  .recording-shell .seg-copy { width: 44px; height: 44px; }
   .ws-topbar #open-find, .ws-topbar .ws-divider { display: none; }
   .ws-name-head .sub { margin-left: 20px; flex-basis: 100%; }
   .ws-clip-play { width: 40px; height: 40px; }
@@ -557,7 +562,7 @@ body.ws-mm-full-open { overflow: hidden; }
    the workspace heading keeps only the metadata line there. */
 .recording-shell .note-generation-settings > summary { list-style: none; display: inline-flex; align-items: center; gap: 6px; }
 .recording-shell .note-generation-settings > summary::-webkit-details-marker { display: none; }
-.recording-shell .note-generation-settings > summary::before { content: "▸"; font-size: 11px; }
+.recording-shell .note-generation-settings > summary::before { content: "▸"; font-size: 12px; }
 .recording-shell .note-generation-settings[open] > summary::before { content: "▾"; }
 .recording-shell .note-generation-settings .ws-notes-toolbar { margin-top: 6px; }
 .recording-shell .cloud-import-empty { max-width: 420px; display: grid; justify-items: center; gap: 6px; }
@@ -752,7 +757,7 @@ body.ws-mm-full-open { overflow: hidden; }
   .ws-outline { padding-top: 14px; }
   .ws-outline-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
   .ws-outline-head h3 { margin: 0 0 6px; font-size: 18px; font-weight: 700; }
-  .ws-outline-prov { font-size: 11.5px; }
+  .ws-outline-prov { font-size: 12px; }
   .ws-outline-list { list-style: none; margin: 0; padding: 0; }
   .ws-outline-list button { width: 100%; display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 12px; align-items: baseline; min-height: 44px; padding: 8px 0; border: 0; background: none; color: var(--c-text-body, #3D3D3D); font: inherit; font-size: 16px; text-align: left; cursor: pointer; }
   .ws-outline-list button.on { color: var(--c-text, #000); font-weight: 600; }
@@ -826,7 +831,7 @@ fieldset.ws-speech-field > label { display: flex; align-items: center; flex-wrap
 
 /* Processing details: profile layer / stage provenance chips carry long
    connection:model ids; let them wrap inside the column on phones. */
-.ws-provenance-chips { flex-basis: 100%; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 11.5px; }
+.ws-provenance-chips { flex-basis: 100%; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; }
 .ws-provenance-chips .chip { max-width: 100%; min-width: 0; white-space: normal; overflow-wrap: anywhere; text-align: left; height: auto; }
 
 /* In-place editing: the rendered note and title are the editor, with no frame. */
@@ -1051,7 +1056,7 @@ fieldset.ws-speech-field > label { display: flex; align-items: center; flex-wrap
 /* Partial results: what is missing and why it matters, under the title. */
 .ws-stage-notice { display: flex; align-items: flex-start; gap: 8px; margin: 8px 0 2px; padding: 8px 10px; border-radius: 8px; background: var(--c-warn-soft, #fff6e5); color: var(--c-text, #111); font-size: 13px; line-height: 1.5; }
 .ws-stage-notice > :is(.i, .nav-icon) { flex: none; width: 15px; height: 15px; margin-top: 2px; color: var(--c-warn, #9a5b00); }
-.ws-stage-notice > span { flex: 1 1 auto; min-width: 0; }
+.ws-stage-copy { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
 .ws-stage-notice .ws-link-button { flex: none; white-space: nowrap; }
 @media (max-width: 420px) { .ws-stage-notice { flex-wrap: wrap; } .ws-stage-notice .ws-link-button { margin-left: 23px; min-height: 32px; } }
 
@@ -1090,16 +1095,15 @@ fieldset.ws-speech-field > label { display: flex; align-items: center; flex-wrap
   .ws-ask-pin :is(.nav-icon, .i) { width: 20px; height: 20px; }
 }
 
-/* Empty outline: one button on phones instead of the whole method picker. */
+/* Empty outline: one row with one button, so the first words stay near the top. */
 .ws-outline-reveal { display: none; }
-@media (max-width: 820px) {
-  .ws-outline[data-empty] { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 10px 0; }
-  .ws-outline[data-empty] .ws-outline-head { flex: 1 1 100%; }
-  .ws-outline[data-empty] [data-outline-status] { flex: 1 1 auto; margin: 0; font-size: 14px; color: var(--c-text-2, var(--muted)); }
-  .ws-outline[data-empty]:not(.ws-outline-open) .ws-outline-reveal { display: inline-flex; min-height: 40px; }
-  .ws-outline[data-empty]:not(.ws-outline-open) :is(.ws-outline-controls, [data-outline-provider], .ws-outline-list) { display: none; }
-  .ws-outline[data-empty].ws-outline-open :is(.ws-outline-controls, [data-outline-provider]) { flex: 1 1 100%; }
-}
+.ws-outline[data-empty] { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: 4px 0 8px; padding: 4px 0; border-top: 0; }
+.ws-outline[data-empty] .ws-outline-head { flex: 1 1 auto; }
+.ws-outline[data-empty] .ws-outline-head h3 { margin: 0; font-size: 14px; font-weight: 600; }
+.ws-outline[data-empty]:not(.ws-outline-open) .ws-outline-reveal { display: inline-flex; min-height: 32px; padding: 0 12px; font-size: 13px; }
+.ws-outline[data-empty]:not(.ws-outline-open) :is([data-outline-status], .ws-outline-controls, [data-outline-provider], .ws-outline-list) { display: none; }
+.ws-outline[data-empty].ws-outline-open :is([data-outline-status], .ws-outline-controls, [data-outline-provider]) { flex: 1 1 100%; margin: 0; }
+@media (max-width: 820px) { .ws-outline[data-empty]:not(.ws-outline-open) .ws-outline-reveal { min-height: 44px; } }
 
 /* ------------------------------------------------------------- phones: Ask lives in the player
    With a player on screen, Ask is a button in its control row rather than a
@@ -1175,7 +1179,7 @@ body:has(.recording-shell .seg.editing) .ws-follow-pill { display: none !importa
 .note-panel.note-editing .note-editable { box-shadow: 0 0 0 2px color-mix(in srgb, var(--c-accent, #2563eb) 35%, transparent); border-radius: 6px; }
 
 /* Ask: inline [n] markers link to their source. */
-.ask-cite-ref { display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 20px; margin: 0 2px; padding: 0 5px; border: 1px solid var(--c-accent-border); border-radius: 10px; background: var(--c-accent-soft); color: var(--c-accent); font: 600 11px/1 var(--font, inherit); vertical-align: 1px; text-decoration: none; cursor: pointer; }
+.ask-cite-ref { display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 20px; margin: 0 2px; padding: 0 5px; border: 1px solid var(--c-accent-border); border-radius: 10px; background: var(--c-accent-soft); color: var(--c-accent); font: 600 12px/1 var(--font, inherit); vertical-align: 1px; text-decoration: none; cursor: pointer; }
 .ask-cite-ref:hover { background: var(--c-accent); color: #fff; }
 .ask-cite-ref:focus-visible { outline: 3px solid var(--c-focus, var(--blue-br)); outline-offset: 1px; }
 
@@ -1243,7 +1247,7 @@ body:has(.recording-shell .seg.editing) .ws-follow-pill { display: none !importa
 }
 /* A corrected paragraph keeps a quiet mark, distinct from the playing one. */
 .recording-shell .seg.saved { box-shadow: inset 3px 0 0 var(--ok); background: color-mix(in srgb, var(--ok) 8%, transparent); }
-.ws-corrected-badge { display: inline-flex; align-items: center; height: 20px; margin-left: 6px; padding: 0 7px; border-radius: 10px; background: color-mix(in srgb, var(--ok, #1f9d55) 14%, transparent); color: #146c3a; font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+.ws-corrected-badge { display: inline-flex; align-items: center; height: 20px; margin-left: 6px; padding: 0 7px; border-radius: 10px; background: color-mix(in srgb, var(--ok, #1f9d55) 14%, transparent); color: #146c3a; font-size: 12px; font-weight: 600; white-space: nowrap; }
 /* Narrow headers: the switch shrinks into its own column (the note name
    ellipsizes) instead of running under the back button. */
 @media (max-width: 820px) {
@@ -1262,10 +1266,16 @@ body:has(.recording-shell .seg.editing) .ws-follow-pill { display: none !importa
   .ws-topbar .recording-actions #open-share { display: none !important; }
   .recording-menu .ws-menu-share { display: flex; }
 }
+.retry-models { flex-basis: 100%; min-width: 0; margin: 0 0 4px; padding: 0; border: 0; display: grid; gap: 4px; }
+.retry-models legend { margin-bottom: 4px; padding: 0; font-weight: 600; }
+.retry-models label { display: flex; align-items: flex-start; gap: 8px; min-height: 28px; cursor: pointer; }
+.retry-models input { margin-top: 4px; accent-color: var(--c-primary); }
+@media (max-width: 820px) { .retry-models label { min-height: 44px; align-items: center; } .retry-models input { margin-top: 0; } }
 .transcription-retry-result .retry-model { display: block; margin-top: 2px; color: var(--c-text-2, #6b6b6b); font-size: 12px; font-weight: 400; overflow-wrap: anywhere; }
 /* Degraded stages offer the retry right where they are reported. */
 .ws-stage-notice { flex-wrap: wrap; align-items: center; }
-.ws-stage-notice > span { flex: 1 1 240px; }
+.ws-stage-notice > .i { align-self: flex-start; margin-top: 5px; }
+.ws-head .ws-stage-notice { width: 100%; }
 .ws-stage-notice .ws-stage-retry { flex: none; min-height: 32px; padding: 4px 10px; font-size: 12.5px; background: var(--c-surface, #fff); }
 .ws-stage-notice .ws-stage-retry .i { width: 14px; height: 14px; }
 /* Ask sources: the timestamp reads as the play control it is. */
@@ -1383,7 +1393,7 @@ body:has(.recording-shell .seg.editing) .ws-follow-pill { display: none !importa
 .recording-shell .seg-actions { margin-right: 32px; }
 @media (max-width: 820px) {
   .recording-shell .seg .txt > .editbtn { right: 0; }
-  .recording-shell .seg-actions { margin-right: 46px; }
+  .recording-shell .seg-actions { margin-right: 48px; }
 }
 
 /* Narrow phones: the transcript toolbar stays one row; the view notice
@@ -1440,7 +1450,7 @@ body:has(.recording-shell .seg.editing) .ws-follow-pill { display: none !importa
 /* Keyboard and mouse users see the return shortcut on the button itself. */
 .ws-return-kbd { display: none; }
 @media (hover: hover) and (pointer: fine) and (min-width: 821px) {
-  .ws-return-kbd { display: inline-block; flex: none; margin-left: 2px; padding: 0 5px; border: 1px solid color-mix(in srgb, currentColor 30%, transparent); border-radius: 4px; font: 600 11px/16px var(--font-mono, ui-monospace, monospace); opacity: .75; }
+  .ws-return-kbd { display: inline-block; flex: none; margin-left: 2px; padding: 0 5px; border: 1px solid color-mix(in srgb, currentColor 30%, transparent); border-radius: 4px; font: 600 12px/16px var(--font-mono, ui-monospace, monospace); opacity: .75; }
 }
 /* Phones: a clamped title gets an explicit expand control beside it. */
 .ws-title-more { display: none; }
@@ -1474,7 +1484,7 @@ body:has(.recording-shell .seg.editing) .ws-follow-pill { display: none !importa
 /* Phones: the recording's length sits under the current time. */
 @media (max-width: 820px) {
   .ws-player .ws-time[data-total] { line-height: 1.25; }
-  .ws-player .ws-time[data-total]::after { content: attr(data-total); display: block; color: var(--c-text-2); font-size: 11px; }
+  .ws-player .ws-time[data-total]::after { content: attr(data-total); display: block; color: var(--c-text-2); font-size: 12px; }
 }
 /* Ask's suggested questions are quiet but plainly buttons: outlined rows
    with an arrow, like the quick actions beside them, so the composer stays
@@ -1730,7 +1740,7 @@ body:has(.recording-shell .seg.editing) .ws-follow-pill { display: none !importa
   }
   .ws-player .player-skip { display: none; }
   .ws-player .player-waveform { height: 22px; }
-  .ws-player .ws-time { font-size: 11px; line-height: 1.2; }
+  .ws-player .ws-time { font-size: 12px; line-height: 1.2; }
   /* Out-of-date strips stack: the notice on one line, its buttons below. */
   .recording-shell .ws-stale-strip { flex-wrap: wrap; row-gap: 4px; }
   .recording-shell .ws-stale-strip-text { flex: 1 1 calc(100% - 30px); }
@@ -1752,7 +1762,7 @@ body:has(.recording-shell .seg.editing) .ws-follow-pill { display: none !importa
    or the speaker's new name), right under the choice of scope. */
 .ws-sheet-field-label { margin-bottom: -6px; font-size: 13px; font-weight: 600; color: var(--c-text); }
 /* The note outline rail is labelled, so the dashes read as sections. */
-.ws-toc-caption { font-size: 11px; line-height: 1.2; color: var(--c-text-body); text-align: center; width: 36px; justify-self: end; }
+.ws-toc-caption { font-size: 12px; line-height: 1.2; color: var(--c-text-body); text-align: center; width: 36px; justify-self: end; }
 .ws-toc.collapsed .ws-toc-caption { display: none; }
 /* A working status chip carries a small pulsing dot instead of "…". */
 .recording-shell .st[data-tier="working"]::before { content: ""; flex: none; width: 6px; height: 6px; margin-right: 5px; border-radius: 50%; background: currentColor; animation: ws-chip-pulse 1.4s ease-in-out infinite; }
@@ -1806,8 +1816,32 @@ body:has(.recording-shell .seg.editing) .ws-follow-pill { display: none !importa
   #ws-focus .ws-focus-notice-text { white-space: normal; }
   #ws-focus:has(.ws-return-note:not([hidden])) .ws-return-note { order: 5; }
 }
-/* Under a stage notice the folder/tag row starts its own line: no leading dot. */
-.ws-head .ws-stage-notice + .recording-org::before { content: none; }
+.progressive-shell .recording-crumb-link, .progressive-shell .backlink { min-height: 44px; align-items: center; }
+@media (max-width: 760px) {
+  .progressive-shell .backlink { display: none; }
+  .progressive-shell .recording-crumb-link { display: inline-flex; flex: none; }
+}
+/* Closed native details may still lay out fixed popovers at a spurious width. */
+.recording-shell .transcript-tool:not([open]) > .transcript-popover { display: none; }
+.recording-shell :is(.technical-error, .recording-recovery) > summary { line-height: 28px; max-width: 100%; }
+.recording-shell :is(.transcript-view-notice, .revision-row) a { display: inline-flex; align-items: center; min-height: 24px; }
+.recording-shell #toggle-replace { min-width: 44px; min-height: 28px; text-align: start; }
+@media (max-width: 760px) {
+  .recording-shell :is(.technical-error, .recording-recovery) > summary { line-height: 44px; }
+  .recording-shell :is(.transcript-view-notice a, .revision-row a, .transcript-tools .icon-action,
+    #toggle-replace, #transcript-find, #transcript-replace, .ws-stage-retry, .ws-stage-notice .ws-link-button) { min-height: 44px; }
+  .recording-shell .transcript-view-notice { padding-block: 0; }
+  .recording-shell .transcript-tools .icon-action { min-width: 44px; }
+  .recording-shell :is(#transcript-find, #transcript-replace) { min-width: 0; width: 100%; font-size: 16px; }
+  .recording-shell .search-popover .popover-close { width: 44px; height: 44px; }
+}
+@media (max-width: 480px) {
+  .recording-shell .transcript-popover.search-popover:has(#replace-row) { grid-template-columns: 1fr 44px 44px; }
+  .recording-shell #transcript-find { grid-column: 1 / -1; }
+  .recording-shell .search-popover #find-count { grid-column: 1; grid-row: 2; justify-self: start; }
+  .recording-shell .search-popover #replace-row > label { grid-column: 1 / -1; min-height: 36px; }
+  .recording-shell #transcript-replace { grid-column: 1 / -1; }
+}
 
 /* Multi-line toasts (the keyboard shortcut list) keep one shortcut per line. */
 .toast-region .toast > span { white-space: pre-line; }

@@ -379,7 +379,10 @@ def test_product_pages_use_centered_responsive_layout(monkeypatch, tmp_path):
         assert '<main class="main"><div class="content"' in response.text
         page = with_assets(c, response)
         assert ".main { flex: 1; min-width: 0; overflow-y: auto; background: var(--c-bg); }" in page
-        assert ".main > .content { width: 100%; margin: 0 auto; padding: 48px 40px 80px; }" in page
+        assert (
+            ".main > .content { width: 100%; max-width: calc(var(--content-w) + 80px);"
+            " margin: 0 auto; padding: 48px 40px 80px; }"
+        ) in page
         assert ".main > .content, .page-frame, .library-inner { padding: 20px 16px 40px; }" in page
 
 
@@ -913,7 +916,7 @@ def test_sidebar_ops_card_summarizes_workspace(monkeypatch, tmp_path):
     r = c.get("/")
     r_assets = with_assets(c, r)
     assert "Workspace status" in r_assets
-    card = r.text.split('data-testid="ops-card"', 1)[1].split("</div>", 1)[0]
+    card = r.text.split('data-testid="ops-card"', 1)[1].split("</details>", 1)[0]
     # Each count is an individually reachable link into the Library filters,
     # plus a single System status destination.
     assert '<a class="ops-stat" href="/?state=active"><strong>1</strong> generating</a>' in card
@@ -952,7 +955,7 @@ def test_sidebar_ops_card_all_caught_up(monkeypatch, tmp_path):
     _seed(str(audio))  # only r1, status done
 
     r = c.get("/")
-    card = r.text.split('data-testid="ops-card"', 1)[1].split("</div>", 1)[0]
+    card = r.text.split('data-testid="ops-card"', 1)[1].split("</details>", 1)[0]
     assert "All caught up" in card
     assert "generating" not in card and "need attention" not in card and "in cloud" not in card
 
@@ -1242,7 +1245,7 @@ def test_detail_workspace_uses_traditional_chinese_locale(monkeypatch, tmp_path)
         library = c.get("/")
     assert page.status_code == 200
     assert '<html lang="zh-Hant-TW"' in page.text
-    subtitle_help = "SRT 和 VTT 一律保留字幕時間碼。所有格式都可關閉語者標籤。"
+    subtitle_help = "SRT 和 VTT 一律保留字幕時間碼。所有格式都可關閉講者標籤。"
     assert subtitle_help in page.text and subtitle_help in library.text
     assert "const tr=window.localplaudT" in page.text
     assert "output.textContent=tr('Removing local data…')" in page.text
@@ -1476,7 +1479,8 @@ def test_status_page_renders(monkeypatch, tmp_path):
     r = c.get("/status")
     assert r.status_code == 200
     assert "Environment" in r.text and "Pipeline" in r.text and "Configuration" in r.text
-    assert "Needs attention" in r.text and "embedding model unavailable" in r.text
+    # The seeded recording is finished, so its failed index is a limit, not a to-do.
+    assert "Finished, with limits" in r.text and "embedding model unavailable" in r.text
 
 
 def test_settings_editor_renders_models_and_profile_builder(monkeypatch, tmp_path):
@@ -1513,7 +1517,8 @@ def test_settings_editor_renders_models_and_profile_builder(monkeypatch, tmp_pat
     ):
         assert f'href="#{target}"' in r.text
         assert f'id="{target}"' in r.text
-    assert ".settings-page{max-width:1180px!important}" in r.text
+    # Settings shares the page frame of every other product page.
+    assert "max-width:1180px" not in r.text
     assert "grid-template-columns:180px minmax(0,1fr)" in r.text
     assert "@media(max-width:820px)" in r.text
     assert "<script>\n(()=>{\nconst CONNECTIONS=" in r.text
@@ -1944,7 +1949,7 @@ def test_home_modules_use_shell_language_and_direct_routes(monkeypatch, tmp_path
     assert "Needs attention" in r.text
     assert 'class="home-card" href="/?state=attention"' in r.text
     row_err = r.text.split('data-file-id="h-err"', 1)[1].split("</li>", 1)[0]
-    assert '<span class="state state-attention">Needs attention</span>' in row_err
+    assert '<span class="state state-attention">Processing failed</span>' in row_err
 
 
 def test_search_results_are_title_first_with_quiet_kind_labels(monkeypatch, tmp_path):

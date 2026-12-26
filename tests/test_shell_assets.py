@@ -93,6 +93,6 @@ def test_template_card_focus_ring_has_a_fallback_without_has_selector():
 def test_status_pills_meet_the_12px_type_floor():
     app_css = (STATIC / "css" / "app.css").read_text()
     recording_css = (STATIC / "css" / "recording.css").read_text()
-    assert re.search(r"\n\.st \{[^}]*font-size: 12px;", app_css)
-    assert ".file-row .row-sub .state { font-size: 12px; }" in app_css
-    assert re.search(r"\.ws-head \.recording-meta \.st \{[^}]*font-size: 12px;", recording_css)
+    assert re.search(r"\n\.st \{[^}]*font-size: 1[2-9]px;", app_css)
+    assert re.search(r"\n\.state \{[^}]*font-size: 1[2-9]px;", app_css)
+    assert re.search(r"\.ws-head \.recording-meta \.st \{[^}]*font-size: 1[2-9]px;", recording_css)

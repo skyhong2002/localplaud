@@ -251,7 +251,8 @@ def test_degraded_diarization_banner(monkeypatch, tmp_path):
     undiarized = [{k: v for k, v in seg.items() if k != "speaker"} | {"words": []} for seg in SEGMENTS]
     _seed("nodiar", undiarized, diarize_status="failed")
     page = c.get("/file/nodiar?tab=transcript").text
-    assert "data-diarization-degraded" in page
+    assert page.count("data-diarization-degraded") == 1
+    assert "Speaker labels unavailable: speaker separation did not finish" not in page
     assert "Speaker diarization failed" in page and "pyannote token missing" in page
     _seed("ok", diarize_status="completed")
     assert "data-diarization-degraded" not in c.get("/file/ok?tab=transcript").text
@@ -388,3 +389,18 @@ def test_correction_degraded_alert_follows_the_canonical_revision(monkeypatch, t
                     headers={"accept": "application/json"})
     assert edited.status_code == 200, edited.text
     assert alert() is None
+
+
+def test_metadata_only_has_no_player_even_during_progressive_load(monkeypatch, tmp_path):
+    from localplaud.db.models import FileStatus, PlaudFile
+    from localplaud.db.session import session_scope
+
+    client = _client(monkeypatch, tmp_path)
+    with session_scope() as db:
+        db.add(PlaudFile(id="remote", filename="Remote", status=FileStatus.metadata_only))
+    shell = client.get("/file/remote", headers={"Sec-Fetch-Dest": "document"})
+    assert shell.status_code == 200 and 'class="skeleton-transcript"' in shell.text
+    assert 'class="skeleton-player"' not in shell.text
+    full = client.get("/file/remote?workspace=true")
+    assert full.status_code == 200 and 'data-import-audio' in full.text
+    assert 'id="persistent-player"' not in full.text

@@ -2,7 +2,7 @@
 {% block title %}localplaud{% endblock %}
 {% block body %}
 <div class="library-page progressive-shell" aria-busy="true">
-  <div class="library-inner" aria-label="{{ t('Loading library…') }}">
+  <div class="library-inner"><p class="sr-only" role="status">{{ t('Loading library…') }}</p>
     <div class="loading-library-head">
       <div class="skeleton-stack" style="width:min(260px,55%)"><span class="skeleton-line skeleton-title w-65"></span><span class="skeleton-line w-45"></span></div>
       <div class="loading-library-actions"><span class="skeleton-field"></span><span class="skeleton-field"></span></div>

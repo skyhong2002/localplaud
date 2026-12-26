@@ -18,13 +18,13 @@
   <div class="transcript-popover history-popover note-history-popover">
     <button class="popover-close" type="button" data-close-popover aria-label="{{ t('Close') }}"><span class="nav-icon" style="--nav-icon:url('/static/lucide/x.svg')"></span></button>
     <strong>{{ t('Version history') }} · {{ history_summary.version_count }}</strong>
-    <div class="sub" style="font-size:11px;margin-top:4px">{{ restore_note }}</div>
+    <div class="sub" style="font-size:12px;margin-top:4px">{{ restore_note }}</div>
     {% for v in history_summary.versions %}
     <div class="revision-row note-version-row" data-version-row>
       <div>
         <strong>{{ t('Version') }} {{ v.revision }}</strong>{% if v.is_current %} <span class="chip on">{{ t('Current') }}</span>{% endif %}
-        <div class="sub" style="font-size:11px">{% if v.created_at %}{{ v.created_at }} · {% endif %}{{ v.llm_provider or 'local' }}{% if v.model %}:{{ v.model }}{% endif %}{% if v.template_version %} · {{ t('template') }} v{{ v.template_version }}{% endif %} · {{ v.lineage_label }}</div>
-        {% if v.archived_at %}<div class="sub" style="font-size:11px">{{ t('Archived') }} {{ v.archived_at }}{% if v.archive_reason == 'regenerated' %} · {{ t('replaced by regeneration') }}{% elif v.archive_reason == 'restore' %} · {{ t('displaced by restore') }}{% endif %}</div>{% endif %}
+        <div class="sub" style="font-size:12px">{% if v.created_at %}{{ v.created_at }} · {% endif %}{{ v.llm_provider or 'local' }}{% if v.model %}:{{ v.model }}{% endif %}{% if v.template_version %} · {{ t('template') }} v{{ v.template_version }}{% endif %} · {{ v.lineage_label }}</div>
+        {% if v.archived_at %}<div class="sub" style="font-size:12px">{{ t('Archived') }} {{ v.archived_at }}{% if v.archive_reason == 'regenerated' %} · {{ t('replaced by regeneration') }}{% elif v.archive_reason == 'restore' %} · {{ t('displaced by restore') }}{% endif %}</div>{% endif %}
         <button class="text-action" type="button" data-version-preview aria-expanded="false">{{ t('Preview') }}</button>
         <div class="note-version-preview md" hidden>{{ v.content_md | markdown }}</div>
       </div>
@@ -37,7 +37,7 @@
     </div>
     {% endfor %}
     {% if history_summary.version_count > history_summary.versions|length %}
-    <div class="sub" style="font-size:11px;margin-top:8px">{{ t('Older versions are kept and available through the API.') }}</div>
+    <div class="sub" style="font-size:12px;margin-top:8px">{{ t('Older versions are kept and available through the API.') }}</div>
     {% endif %}
   </div>
 </details>

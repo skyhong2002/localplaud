@@ -26,6 +26,7 @@ import android.os.ParcelUuid;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.Log;
+import android.view.Gravity;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowManager;
@@ -70,6 +71,9 @@ public final class PlaudSyncActivity extends Activity {
     private TextView bluetoothStatus;
     private Button scanButton;
     private Button rescanButton;
+    private Button bluetoothSettingsButton;
+    private Button usbButton;
+    private boolean adapterSupported;
     private TextView connectionStatus;
     private TextView uploadStatus;
     private TextView uploadNetworkStatus;
@@ -81,6 +85,7 @@ public final class PlaudSyncActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        setTheme(R.style.SyncTheme);
         super.onCreate(savedInstanceState);
         Object retainedLab = null;
         if (getLastNonConfigurationInstance() instanceof RetainedBluetooth saved) {
@@ -88,12 +93,19 @@ public final class PlaudSyncActivity extends Activity {
             retainedLab = saved.debugLab();
         }
         ScrollView scroll = new ScrollView(this);
-        LinearLayout content = new LinearLayout(this);
+        scroll.setBackgroundColor(getColor(R.color.sync_background));
+        LinearLayout content = new LinearLayout(this) {
+            @Override
+            protected void onMeasure(int width, int height) {
+                int column = Math.min(MeasureSpec.getSize(width), dp(640));
+                super.onMeasure(MeasureSpec.makeMeasureSpec(column, MeasureSpec.EXACTLY), height);
+            }
+        };
         content.setOrientation(LinearLayout.VERTICAL);
-        int padding = Math.round(24 * getResources().getDisplayMetrics().density);
-        content.setPadding(padding, padding, padding, padding);
+        content.setPadding(dp(20), dp(24), dp(20), dp(32));
         scroll.addView(content, new ScrollView.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER_HORIZONTAL));
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             scroll.setOnApplyWindowInsetsListener((view, insets) -> {
                 var bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
@@ -104,30 +116,37 @@ public final class PlaudSyncActivity extends Activity {
         setContentView(scroll);
         text(content, R.string.sync_plaud, 26);
         text(content, R.string.plaud_sync_diagnostics, 16);
-        button(content, R.string.plaud_open_official_app, this::openPlaud);
-        bluetoothStatus = text(content, R.string.plaud_scan_idle, 16);
+        Button open = button(content, R.string.plaud_open_official_app, this::openPlaud);
+        open.setBackgroundResource(R.drawable.sync_button_primary);
+        open.setTextColor(getColor(R.color.sync_background));
+
+        LinearLayout bluetooth = section(content, R.string.sync_bluetooth);
+        bluetoothStatus = text(bluetooth, R.string.plaud_scan_idle, 16);
         bluetoothStatus.setAccessibilityLiveRegion(TextView.ACCESSIBILITY_LIVE_REGION_POLITE);
-        scanButton = button(content, R.string.plaud_scan, this::requestScan);
-        connectionStatus = text(content, R.string.plaud_connection_unavailable, 16);
+        scanButton = button(bluetooth, R.string.plaud_scan, this::requestScan);
+        bluetoothSettingsButton = button(bluetooth, R.string.sync_open_bluetooth_settings, this::openBluetoothSettings);
+        connectionStatus = text(bluetooth, R.string.plaud_connection_unavailable, 16);
         connectionStatus.setAccessibilityLiveRegion(TextView.ACCESSIBILITY_LIVE_REGION_POLITE);
-        rescanButton = button(content, R.string.plaud_rescan, this::requestRescan);
+        rescanButton = button(bluetooth, R.string.plaud_rescan, this::requestRescan);
         refreshScanButtons();
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
             bluetoothStatus.setText(R.string.plaud_scan_android_version);
             scanButton.setEnabled(false);
         }
-        usbStatus = text(content, R.string.plaud_usb_unavailable, 16);
+        LinearLayout usb = section(content, R.string.sync_usb);
+        usbStatus = text(usb, R.string.plaud_usb_unavailable, 16);
         usbStatus.setAccessibilityLiveRegion(TextView.ACCESSIBILITY_LIVE_REGION_POLITE);
-        button(content, R.string.plaud_check_usb, this::refreshUsb);
+        usbButton = button(usb, R.string.plaud_check_usb, this::refreshUsb);
         bleFixture = BleDeviceTestFixture.install(this, content, handler, retainedLab);
         if (BuildConfig.DEBUG) {
-            uploadNetworkStatus = text(content, R.string.plaud_upload_network_blocked, 16);
+            LinearLayout upload = section(content, R.string.sync_upload_test);
+            uploadNetworkStatus = text(upload, R.string.plaud_upload_network_blocked, 16);
             uploadNetworkStatus.setAccessibilityLiveRegion(TextView.ACCESSIBILITY_LIVE_REGION_POLITE);
             uploadNetworkStatus.setVisibility(TextView.GONE);
-            uploadStatus = text(content, R.string.plaud_approval_idle, 16);
+            uploadStatus = text(upload, R.string.plaud_approval_idle, 16);
             uploadStatus.setAccessibilityLiveRegion(TextView.ACCESSIBILITY_LIVE_REGION_POLITE);
-            startApprovalButton = button(content, R.string.plaud_approval_start, this::startUploadApproval);
-            uploadPendingButton = button(content, R.string.plaud_approval_check, this::uploadPendingRecordings);
+            startApprovalButton = button(upload, R.string.plaud_approval_start, this::startUploadApproval);
+            uploadPendingButton = button(upload, R.string.plaud_approval_check, this::uploadPendingRecordings);
             uploadPendingButton.setEnabled(false);
         }
     }
@@ -330,10 +349,33 @@ public final class PlaudSyncActivity extends Activity {
         }
     }
 
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private LinearLayout section(LinearLayout parent, int title) {
+        LinearLayout group = new LinearLayout(this);
+        group.setOrientation(LinearLayout.VERTICAL);
+        group.setPadding(dp(16), dp(8), dp(16), dp(16));
+        group.setBackgroundResource(R.drawable.sync_card);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.topMargin = dp(20);
+        parent.addView(group, params);
+        text(group, title, 20);
+        return group;
+    }
+
     TextView text(LinearLayout parent, int resource, int size) {
         TextView view = new TextView(this);
         view.setText(resource);
         view.setTextSize(size);
+        view.setLineSpacing(0, 1.15f);
+        view.setTextColor(getColor(size >= 20 ? R.color.sync_ink : R.color.sync_body));
+        view.setPadding(0, dp(8), 0, dp(8));
+        if (size >= 20 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            view.setAccessibilityHeading(true);
+        }
         parent.addView(view);
         return view;
     }
@@ -342,6 +384,12 @@ public final class PlaudSyncActivity extends Activity {
         Button view = new Button(this);
         view.setText(resource);
         view.setAllCaps(false);
+        view.setMinHeight(dp(52));
+        view.setTextSize(16);
+        view.setSingleLine(false);
+        view.setBackgroundResource(R.drawable.sync_button);
+        view.setTextColor(getColorStateList(R.color.sync_button_text));
+        view.setStateListAnimator(null);
         view.setOnClickListener(ignored -> action.run());
         parent.addView(view);
         return view;
@@ -351,6 +399,7 @@ public final class PlaudSyncActivity extends Activity {
         UsbManager usb = getSystemService(UsbManager.class);
         if (usb == null || !getPackageManager().hasSystemFeature(PackageManager.FEATURE_USB_HOST)) {
             usbStatus.setText(R.string.plaud_usb_unavailable);
+            usbButton.setVisibility(Button.GONE);
             return;
         }
         boolean peripheralFound = false;
@@ -519,7 +568,10 @@ public final class PlaudSyncActivity extends Activity {
         boolean manualRescan = state == BleConnectionManager.State.RESCAN_COOLDOWN
                 || state == BleConnectionManager.State.RESCAN_READY || otherCandidate;
         boolean canScan = screenStarted && adapterEnabled && discovery == null;
-        scanButton.setVisibility(manualRescan ? Button.GONE : Button.VISIBLE);
+        // With Bluetooth off, offer the way to turn it on instead of a dead scan button.
+        boolean needsBluetooth = screenStarted && adapterSupported && !adapterEnabled;
+        bluetoothSettingsButton.setVisibility(needsBluetooth ? Button.VISIBLE : Button.GONE);
+        scanButton.setVisibility(manualRescan || needsBluetooth ? Button.GONE : Button.VISIBLE);
         scanButton.setEnabled(canScan && !managedRescanPending());
         rescanButton.setVisibility(manualRescan ? Button.VISIBLE : Button.GONE);
         rescanButton.setText(otherCandidate ? R.string.plaud_refresh_scan_budget : R.string.plaud_rescan);
@@ -566,6 +618,7 @@ public final class PlaudSyncActivity extends Activity {
     private void adapterChanged(boolean supported, boolean enabled) {
         boolean wasEnabled = adapterEnabled;
         adapterEnabled = enabled;
+        adapterSupported = supported;
         if (enabled && !wasEnabled) {
             bluetoothStatus.setText(R.string.plaud_scan_idle);
         }
@@ -617,6 +670,14 @@ public final class PlaudSyncActivity extends Activity {
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         bluetoothStatus.setText(status);
         refreshScanButtons();
+    }
+
+    private void openBluetoothSettings() {
+        try {
+            startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS));
+        } catch (ActivityNotFoundException error) {
+            bluetoothStatus.setText(R.string.plaud_scan_unavailable);
+        }
     }
 
     private void openPlaud() {

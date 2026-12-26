@@ -135,6 +135,29 @@ _PROCESSING = {"processing", "downloading"}
 _QUEUED = {"downloaded", "discovered"}
 
 
+def failure_label(stage: str | None) -> str:
+    """The words every surface uses for a recording whose processing failed."""
+    return "Transcription failed" if stage == "transcribe" else "Processing failed"
+
+
+_STAGE_ISSUES = {
+    "convert": "Audio conversion failed",
+    "transcribe": "Transcription failed",
+    "align": "Approximate word timing",
+    "diarize": "Speakers not separated",
+    "correct": "Transcript not polished",
+    "summarize": "Notes failed",
+    "mind_map": "Mind map failed",
+    "outline": "Chapters failed",
+    "index": "Search index failed",
+}
+
+
+def stage_issue(stage: str) -> str:
+    """What a failed or degraded stage means for the person reading."""
+    return _STAGE_ISSUES.get(stage, "Processing failed")
+
+
 def recording_state(item: dict) -> dict | None:
     """Return ``{"kind", "label"}`` for rows that are not healthy-complete.
 
@@ -145,7 +168,7 @@ def recording_state(item: dict) -> dict | None:
         return None
     if item.get("stalled_stage"):
         # Same judgement and words as the recording's own header.
-        return {"kind": "attention", "label": "May have stopped"}
+        return {"kind": "degraded", "label": "May have stopped"}
     if status in _PROCESSING:
         return {
             "kind": "processing",
@@ -158,10 +181,11 @@ def recording_state(item: dict) -> dict | None:
     if status == "partial":
         return {"kind": "degraded", "label": "Partly ready"}
     if status == "error":
-        retry = item.get("retry") or {}
-        if retry.get("next_at") and not retry.get("exhausted"):
-            return {"kind": "attention", "label": "Failed · retry scheduled"}
-        return {"kind": "attention", "label": "Needs attention"}
+        label = failure_label(item.get("failed_stage"))
+        # Say a retry is coming only when one will actually run.
+        if (item.get("retry") or {}).get("scheduled"):
+            label += " · retry scheduled"
+        return {"kind": "attention", "label": label}
     return {"kind": "queued", "label": status or "Unknown"}
 
 
@@ -180,6 +204,16 @@ def asset_version() -> str:
     return digest.hexdigest()[:10]
 
 
+def iso_ms(value: str | None) -> int | None:
+    """Epoch milliseconds of a stored ISO timestamp (naive values are UTC)."""
+    from datetime import UTC, datetime
+
+    if not value:
+        return None
+    moment = datetime.fromisoformat(value)
+    return int((moment if moment.tzinfo else moment.replace(tzinfo=UTC)).timestamp() * 1000)
+
+
 def register(env) -> None:
     env.globals["static_url"] = static_url
     env.globals["icon"] = icon
@@ -187,4 +221,6 @@ def register(env) -> None:
     env.filters["dur_short"] = dur_short
     env.filters["dt_rel"] = pass_context(_dt_rel)
     env.filters["initials"] = initials
+    env.filters["iso_ms"] = iso_ms
     env.globals["recording_state"] = recording_state
+    env.globals["stage_issue"] = stage_issue

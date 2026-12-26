@@ -16,7 +16,7 @@
       </div>
       <div class="explore-hero-meta">
         <span>{{ ops.ready }} / {{ total }} {{ t('recordings ready') }} · {{ stats.hours }} {{ t('hours') }}</span>
-        {% if ops.attention %}<a href="/?state=attention">{{ ops.attention }} {{ t('need attention') }}</a>{% elif ops.processing or ops.queued %}<a href="/?state=generating">{{ ops.processing + ops.queued }} {{ t('generating') }}</a>{% else %}<span>{{ t('All caught up') }}</span>{% endif %}
+        {% if ops.attention %}<a href="/?state=attention">{{ ops.attention }} {{ t('need attention') }}</a>{% elif ops.processing or ops.queued %}<a href="/?state=generating">{{ ops.processing + ops.queued }} {{ t('queued or in progress') }}</a>{% elif ops.empty %}<span>{{ t('No recordings yet') }}</span>{% elif ops.cloud %}<a href="/?state=cloud">{{ t('Cloud-only recordings await import') }}</a>{% else %}<span>{{ t('All caught up') }}</span>{% endif %}
       </div>
       {% if ask_enabled|default(false) %}<a class="btn btn-lg btn-block explore-hero-button" href="/ask">{{ icon('sparkles', 'sm') }}{{ t('Ask your library') }}</a>{% endif %}
     </div>
@@ -31,7 +31,7 @@
       </ul>
       <ul class="explore-group">
         <li><a class="explore-row" href="/templates">{{ icon('template') }}<span>{{ t('Templates') }}</span><span class="explore-value">{{ template_count }}</span>{{ icon('chevron-right', 'sm') }}</a></li>
-        <li><a class="explore-row" href="/discover">{{ icon('zap') }}<span>{{ t('AutoFlow') }}</span><span class="explore-value">{{ automation_count }} {{ t('on') }}</span>{{ icon('chevron-right', 'sm') }}</a></li>
+        <li><a class="explore-row" href="/discover">{{ icon('zap') }}<span>{{ t('Automation') }}</span><span class="explore-value">{{ t('{count} enabled').replace('{count}', automation_count|string) }}</span>{{ icon('chevron-right', 'sm') }}</a></li>
         <li><a class="explore-row" href="/settings#group-integrations">{{ icon('link') }}<span>{{ t('Integrations') }}</span>{{ icon('chevron-right', 'sm') }}</a></li>
       </ul>
       <ul class="explore-group">

@@ -35,7 +35,7 @@
   </header>
   <nav class="sf-tabs" aria-label="{{ t('Template views') }}">
     <a href="/templates?tab=my" class="{% if tab=='my' %}on{% endif %}" {% if tab=='my' %}aria-current="page"{% endif %}>{{ t('My templates') }}</a>
-    <a href="/templates?tab=explore" class="{% if tab=='explore' %}on{% endif %}" {% if tab=='explore' %}aria-current="page"{% endif %}>{{ t('Discover') }}</a>
+    <a href="/templates?tab=explore" class="{% if tab=='explore' %}on{% endif %}" {% if tab=='explore' %}aria-current="page"{% endif %}>{{ t('Template library') }}</a>
   </nav>
 
   {% if tab == 'my' %}
@@ -51,7 +51,7 @@
         <button type="button" class="sf-tcard sf-tcard-create" data-sf-template-create>{{ icon('pencil', 'lg') }}<span>{{ t('Create template') }}</span></button>
         {% for template in personal_templates %}{{ template_card(template) }}{% endfor %}
       </div>
-      {% if not personal_templates %}<p class="sf-muted sf-tempty">{% if q %}{{ t('No templates match this view.') }}{% else %}{{ t('Copy a template from Discover or create your own. Every edit becomes a new version, and notes keep the exact version they used.') }}{% endif %} <a href="/templates?tab=explore">{{ t('Browse Discover') }}</a></p>{% endif %}
+      {% if not personal_templates %}<p class="sf-muted sf-tempty">{% if q %}{{ t('No templates match this view.') }}{% else %}{{ t('Copy a template from the library or create your own. Every edit becomes a new version, and notes keep the exact version they used.') }}{% endif %} <a href="/templates?tab=explore">{{ t('Browse the library') }}</a></p>{% endif %}
     </section>
   {% else %}
     <div class="sf-chiprow" role="list" aria-label="{{ t('Categories') }}">
@@ -70,18 +70,18 @@
     {% else %}
       <div class="empty sf-tempty-state">{{ icon('template', 'lg') }}<strong>{{ t('No templates match this view.') }}</strong><a class="btn sec" href="/templates?tab=explore">{{ t('Clear filters') }}</a></div>
     {% endif %}
-    <p class="sf-muted sf-catalog-note">{{ t('Discover lists the templates bundled with this workspace. Nothing is fetched from an online community.') }}</p>
+    <p class="sf-muted sf-catalog-note">{{ t('The library lists the templates bundled with this workspace. Nothing is fetched from an online community.') }}</p>
   {% endif %}
 </div></div></main>
 
 <dialog class="sf-dialog sf-dialog-lg" id="template-detail" aria-labelledby="template-detail-title" data-sf-template-detail>
   <div class="sf-sheet-grab" aria-hidden="true"></div>
   <div class="sf-dialog-head sf-dialog-head-plain"><span></span><button class="sf-icon-btn" type="button" data-sf-dialog-close aria-label="{{ t('Close') }}">{{ icon('x') }}</button></div>
-  <div class="sf-dialog-body sf-tdetail">
+  <div class="sf-dialog-body sf-tdetail" tabindex="0" role="region" aria-labelledby="template-detail-title">
     <div class="sf-tdetail-hero"><span class="sf-tcard-icon" data-sf-detail-icon></span><h2 id="template-detail-title" data-sf-detail-title></h2><p class="sf-tdetail-meta" data-sf-detail-meta></p></div>
     <section><h3>{{ t('Description') }}</h3><p data-sf-detail-description></p></section>
     <section><h3>{{ t('Provenance') }}</h3><dl class="sf-tdetail-facts" data-sf-detail-facts></dl></section>
-    <section><h3>{{ t('Note structure / instructions') }}</h3><pre class="sf-prompt" data-sf-detail-prompt></pre></section>
+    <section><h3>{{ t('Note structure / instructions') }}</h3><pre class="sf-prompt" data-sf-detail-prompt tabindex="0" aria-label="{{ t('Note structure / instructions') }}"></pre></section>
     <details class="sf-prompt-system" data-sf-detail-system-wrap><summary>{{ t('System prompt') }}</summary><pre class="sf-prompt" data-sf-detail-system></pre></details>
   </div>
   <div class="sf-dialog-foot">

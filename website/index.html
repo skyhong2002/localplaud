@@ -12,9 +12,10 @@
 <meta property="og:url" content="https://skyhong2002.github.io/localplaud/">
 <meta name="twitter:card" content="summary_large_image">
 <style>
-  :root{--ink:#101828;--muted:#475467;--line:#E4E7EC;--blue:#007AFF;--violet:#8F53ED;--bg:#F8F9FC}
+  :root{--ink:#101828;--muted:#475467;--line:#E4E7EC;--blue:#0659BF;--violet:#8F53ED;--bg:#F8F9FC}
   *{box-sizing:border-box}
-  html{scroll-behavior:smooth}
+  html{scroll-behavior:smooth;scroll-padding-top:64px}
+  @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
   body{margin:0;font:17px/1.6 Inter,-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;color:var(--ink);background:#fff;-webkit-font-smoothing:antialiased}
   a{color:var(--blue)}
   .wrap{max-width:1120px;margin:0 auto;padding:0 24px}
@@ -28,13 +29,20 @@
   .btn:hover{transform:translateY(-1px)}
   .btn.primary{background:var(--ink);color:#fff;box-shadow:0 6px 18px rgba(16,24,40,.18)}
   .btn.ghost{background:#fff;color:var(--ink);border:1px solid var(--line)}
-  .btn.sm{padding:8px 14px;font-size:14px}
+  .btn.sm{padding:8px 14px;font-size:14px;white-space:nowrap}
+  @media (max-width:480px){
+    nav .wrap{padding:0 14px}
+    nav .links{gap:12px}
+    nav .links a{display:inline-flex;align-items:center;min-height:44px}
+    nav .links a.hide-sm{display:none}
+  }
+  @media (max-width:340px){nav .links a:not(.btn){display:none}}
   header.hero{background:linear-gradient(135deg,#EAF3FF 0%,#F1ECFF 100%);padding:72px 0 0;overflow:hidden;text-align:center}
   .eyebrow{display:inline-block;font-size:13px;font-weight:600;color:#3538CD;background:rgba(255,255,255,.7);border:1px solid rgba(53,56,205,.15);padding:5px 12px;border-radius:999px}
   h1{font-size:clamp(38px,6vw,64px);line-height:1.05;letter-spacing:-.03em;margin:18px 0 16px;font-weight:800}
   .lede{font-size:clamp(17px,2.2vw,20px);color:var(--muted);max-width:720px;margin:0 auto 30px}
   .ctas{display:flex;gap:12px;justify-content:center;flex-wrap:wrap}
-  .note{font-size:13px;color:#667085;margin-top:14px}
+  .note{font-size:13px;color:#535F73;margin-top:14px}
   .shot{margin:48px auto 0;max-width:1080px}
   .shot img,.shot video{width:100%;display:block;border-radius:14px 14px 0 0;box-shadow:0 -8px 60px rgba(40,40,90,.16)}
   section{padding:88px 0}
@@ -101,8 +109,13 @@
     </div>
     <p class="note">No sign-up. The demo is read-only and uses a synthetic library.</p>
     <div class="shot">
-      <video src="assets/demo.mp4" poster="assets/hero.webp" autoplay muted loop playsinline
+      <video src="assets/demo.mp4" poster="assets/hero.webp" muted loop playsinline controls
              aria-label="localplaud walkthrough: library, notes, transcript, mind map, and Ask"></video>
+      <script>
+        if (!matchMedia('(prefers-reduced-motion: reduce), (max-width: 600px)').matches) {
+          document.querySelector('.shot video').play().catch(() => {});
+        }
+      </script>
       <img class="shot-mobile" src="assets/mobile.webp" alt="localplaud library, transcript, and notes on a phone">
     </div>
   </div>
@@ -173,7 +186,7 @@
     <h2>How it compares</h2>
     <p class="sub">Speaker labels are one of the most frequent complaints in r/PlaudNoteUsers. Plaud's help center says it
       <a href="https://support.plaud.ai/hc/en-us/articles/54027338385177-Auto-speaker-labeling">does not automatically identify other speakers</a>.</p>
-    <div class="table-wrap">
+    <div class="table-wrap" tabindex="0" role="region" aria-label="Feature comparison">
       <table>
         <thead><tr><th scope="col"></th><th scope="col" class="us">localplaud</th><th scope="col">Plaud Intelligence</th><th scope="col">Otter.ai</th><th scope="col">Meetily</th></tr></thead>
         <tbody>
@@ -201,7 +214,7 @@
     <h2>Up and running</h2>
     <p class="sub">Python 3.11+, ffmpeg, <a href="https://docs.astral.sh/uv/">uv</a>, and
       <a href="https://ollama.com/">Ollama</a>. Runs on Apple Silicon, NVIDIA, or CPU.</p>
-<pre><span class="c"># Apple Silicon: --extra mlx · NVIDIA: --extra cuda</span>
+<pre tabindex="0"><span class="c"># Apple Silicon: --extra mlx · NVIDIA: --extra cuda</span>
 git clone https://github.com/skyhong2002/localplaud.git && cd localplaud
 uv sync --extra faster-whisper --extra diarize --extra vad --extra local-llm
 cp config.example.toml config.toml && cp .env.example .env

@@ -42,28 +42,28 @@
         <span class="home-card-title">{{ t('Generating') }}</span>
         <span class="home-card-count"><span class="home-count" data-count>{{ stats.processing }}</span> <span class="t-meta">{{ t('Queued and working now') }}</span></span>
         {% if processing_files %}<ul class="mini-list">{% for f in processing_files %}{% set state = recording_state(f) %}<li><span>{{ f.filename }}</span>{% if state %}<span class="state state-{{ state.kind }}">{{ t(state.label) }}</span>{% endif %}</li>{% endfor %}</ul>
-        {% else %}<span class="home-card-body">{{ t('Nothing is processing right now. New Plaud uploads start automatically.') }}</span>{% endif %}
+        {% else %}<span class="home-card-body">{% if workspace_preferences.auto_process_new_recordings %}{{ t('Nothing is processing right now. New Plaud uploads start automatically.') }}{% else %}{{ t('Nothing is processing right now. Automatic processing is off, so new recordings wait until you start them.') }}{% endif %}</span>{% endif %}
       </a>
       <a class="home-card" href="/?state=attention" data-home-card="attention">
-        <span class="home-card-icon" style="color:{{ 'var(--c-danger)' if attention_files else 'var(--c-ok)' }}">{{ icon('alert' if attention_files else 'circle-check') }}</span>
+        <span class="home-card-icon" style="color:{{ 'var(--c-danger)' if attention_files else ('var(--c-ok)' if stats.total else 'var(--c-text-2)') }}">{{ icon('alert' if attention_files else 'circle-check') }}</span>
         <span class="home-card-title">{{ t('Needs attention') }}</span>
-        {% if attention_files %}<ul class="mini-list">{% for f in attention_files[:3] %}{% set stage = attention_stages.get(f.id) %}<li><span>{{ f.filename }}</span><span class="state state-{{ 'degraded' if f.status == 'partial' else 'attention' }}">{% if stage %}{{ t(stage.split(':')[0]) }} · {{ t(stage.split(':')[1]) }}{% else %}{{ t(f.status) }}{% endif %}</span></li>{% endfor %}</ul>
-        <span class="home-card-foot">{{ t('Open a recording to retry the failed stage. Everything else stays usable.') }}</span>
-        {% else %}<span class="home-card-body">{{ t('All recordings processed cleanly.') }}</span>{% endif %}
+        {% if attention_files %}<span class="home-card-count"><span class="home-count" data-count>{{ sidebar.ops.attention }}</span> <span class="t-meta">{{ t('recordings') }}</span></span><ul class="mini-list">{% for f in attention_files[:3] %}{% set stage = attention_stages.get(f.id) %}<li><span>{{ f.filename }}</span><span class="state state-{{ 'degraded' if f.status == 'partial' or f.stalled_stage else 'attention' }}">{% if f.stalled_stage %}{{ t(f.status_label) }}{% elif stage %}{{ t(stage_issue(stage.split(':')[0])) }}{% else %}{{ t(f.status_label or f.status) }}{% endif %}</span></li>{% endfor %}</ul>
+        <span class="home-card-foot">{% if sidebar.ops.attention > 3 %}{{ t('{count} more. Open one to see what to do.').replace('{count}', (sidebar.ops.attention - 3)|string) }}{% else %}{{ t('Open one to see what to do.') }}{% endif %}</span>
+        {% else %}<span class="home-card-body">{{ t('No recording needs a retry or a decision right now.') if stats.total else t('Recordings that need a retry or a decision will be listed here.') }}</span>{% endif %}
       </a>
       {% if ask_enabled|default(false) %}
       <a class="home-card home-card-ask" href="/ask" data-home-card="ask">
         <span class="home-card-icon">{{ icon('sparkles') }}</span>
         <span class="home-card-title">{{ t('Ask your library') }}</span>
         <span class="home-card-body">{{ t('Answers grounded in your corrected transcripts, with playable citations.') }}</span>
-        <span class="home-card-foot"><span class="chip">{{ t('What decisions were made recently?') }}</span></span>
+        <span class="home-card-foot home-card-example">{{ t('For example') }} <span class="chip">{{ t('What decisions were made recently?') }}</span></span>
       </a>
       {% endif %}
     </div>
     <p class="home-meta t-meta">
-      <span>{{ icon('cloud', 'xs') }} {{ t('Plaud mirror') }}: {% if import_run %}{{ import_run.processed }} / {{ import_run.total }} · {{ t(import_run.status) }}{% if import_run.failed %} · {{ import_run.failed }} {{ t('failed') }}{% endif %}{% else %}{{ t('No Plaud import has run yet.') }}{% endif %}</span>
-      <span>{{ icon('zap', 'xs') }} <a href="/discover">{{ t('AutoFlow activity') }}</a>: {{ automation_count }} {{ t('automation runs') }}{% if automation_run %} · {{ t('last') }} {{ t(automation_run.status) }}{% endif %}</span>
-      <span>{{ icon('drive', 'xs') }} {{ stats.total }} {{ t('recordings') }} · {{ stats.hours }} {{ t('hours mirrored') }} · {{ audio_local }} {{ t('with local audio') }}{% if metadata_only %} · <a href="/?state=metadata_only">{{ metadata_only }} {{ t('metadata only') }}</a>{% endif %}</span>
+      <span>{{ icon('cloud', 'xs') }} {{ t('Plaud mirror') }} · {% if import_run %}{{ import_run.processed }} / {{ import_run.total }} · {{ t(import_run.status) }}{% if import_run.failed %} · {{ import_run.failed }} {{ t('failed') }}{% endif %}{% else %}{{ t('No Plaud import has run yet.') }}{% endif %}</span>
+      <span>{{ icon('zap', 'xs') }} <a href="/discover">{{ t('AutoFlow activity') }}</a> · {{ automation_count }} {{ t('automation runs') }}{% if automation_run %} · {{ t('Last run') }} · {{ t(automation_run.status) }}{% endif %}</span>
+      <span>{{ icon('drive', 'xs') }} {{ stats.total }} {{ t('recordings') }} · {{ stats.hours }} {{ t('hours mirrored') }}{% if metadata_only %} · <a href="/?state=metadata_only">{{ t('{count} without audio yet').replace('{count}', metadata_only|string) }}</a>{% endif %}</span>
     </p>
   </section>
 
@@ -76,7 +76,7 @@
         {{ icon('template', cls='tc-icon') }}
         <h3 class="tc-title clamp-2">{{ tpl.name }}</h3>
         <span class="tc-desc clamp-2">{{ tpl.description }}</span>
-        <span class="tc-foot"><span class="truncate">{{ t(tpl.category) }} · {{ tpl.author if tpl.provenance != 'plaud-web-readonly' else t('Built-in') }}</span><span style="margin-left:auto">v{{ tpl.version }}</span></span>
+        <span class="tc-foot"><span class="truncate">{{ t(tpl.category) }} · {{ t(tpl.author) if tpl.provenance != 'plaud-web-readonly' else t('Built-in') }}</span><span style="margin-left:auto">v{{ tpl.version }}</span></span>
       </a>
       {% endfor %}
     </div>

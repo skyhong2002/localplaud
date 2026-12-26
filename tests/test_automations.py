@@ -448,7 +448,7 @@ def test_rule_validation_and_discover_ui(monkeypatch, tmp_path):
     # residue is asserted against the visible region rather than the whole page.
     visible = translated.text.split('<main class="main">', 1)[1].split("</main>", 1)[0]
     assert "When a recording arrives" not in visible
-    assert "使用 智能總結 筆記" in visible
+    assert "用「智能總結」範本生成筆記" in visible
     assert "移至資料夾 Meetings" in visible
     assert "Local workspace" not in visible
     assert "本機工作區" in visible
@@ -461,7 +461,7 @@ def test_rule_validation_and_discover_ui(monkeypatch, tmp_path):
     assert "當來源為 本機匯入時" in visible
     assert "來源為 local" not in visible
     assert "Settings ·" in visible  # external owner name stays verbatim
-    assert "本機工作區 ·" in visible  # local owner label is still translated
+    assert "本機工作區" in visible  # local owner label is still translated
     # The durable API payload keeps its locale-independent English sentence.
     api_rules = client.get("/api/automations/rules").json()["rules"]
     by_name = {rule["name"]: rule for rule in api_rules}
@@ -1000,3 +1000,86 @@ def test_export_failure_isolated_then_retries_after_transcript_exists(monkeypatc
     retried = client.post(f"/api/automations/exports/{export_id}/retry")
     assert retried.status_code == 200
     assert retried.json()["status"] == "completed"
+
+
+def test_autoflow_says_where_a_profile_may_send_recordings(monkeypatch, tmp_path):
+    """The page must not promise that only webhooks and email send data out."""
+    import json
+    import re
+
+    client = _client(monkeypatch, tmp_path)
+    from localplaud.api.app import DEFAULT_AUTOMATION_TEMPLATE_KEY
+    from localplaud.db.models import NoteTemplate
+    from localplaud.db.session import session_scope
+    from localplaud.providers.starting_profiles import install_starting_profile
+
+    page = client.get("/discover").text
+    assert "Recording data only leaves through a webhook or email" not in page
+    assert "through an execution profile that allows it" in page
+    with session_scope() as session:
+        install_starting_profile(
+            session, "openai-cloud", acknowledge_egress=True, secret_env="OPENAI_API_KEY",
+            model="synthetic-model",
+        )
+    page = client.get("/discover").text
+    profiles = {
+        row["name"]: row
+        for row in json.loads(re.search(r"PROFILES=(\{.*?\}),DEFAULT_PROFILE", page).group(1)).values()
+    }
+    cloud, local = profiles["OpenAI Cloud"], profiles["Current Settings"]
+    assert (cloud["no_egress"], cloud["sends_to"]) == (False, ["OpenAI Cloud"])
+    assert (local["no_egress"], local["sends_to"]) == (True, [])
+    options = page.split('name="profile_id"', 1)[1].split("</select>", 1)[0]
+    assert "OpenAI Cloud · v1 · Egress allowed" in options
+    assert "Current Settings · v1 · Local only" in options
+    assert 'class="sf-rule-egress"' not in page
+
+    def rule(name, **actions):
+        response = client.post("/api/automations/rules", json={"name": name, "trigger": {}, "actions": actions})
+        assert response.status_code in {200, 201}, response.text
+
+    rule("Local", profile_id=local["id"])
+    assert 'class="sf-rule-egress"' not in client.get("/discover").text
+    rule("Cloud", profile_id=cloud["id"])
+    assert client.get("/discover").text.count('class="sf-rule-egress"') == 1
+    # A note template can carry its own profile, which wins over the rule's.
+    with session_scope() as session:
+        template = session.query(NoteTemplate).filter(
+            NoteTemplate.is_active.is_(True), NoteTemplate.key != DEFAULT_AUTOMATION_TEMPLATE_KEY
+        ).first()
+        template.execution_profile_id = cloud["id"]
+        key = template.key
+    rule("Template", profile_id=local["id"], note_template_key=key)
+    page = client.get("/discover").text
+    assert page.count('class="sf-rule-egress"') == 2
+    assert "Egress allowed" in page.split(f'<option value="{key}"', 1)[1].split("</option>", 1)[0]
+    with session_scope() as session:
+        template = session.query(NoteTemplate).filter_by(key=key, is_active=True).one()
+        template.execution_profile_id = local["id"]
+        session.query(NoteTemplate).filter_by(
+            key=DEFAULT_AUTOMATION_TEMPLATE_KEY, is_active=True
+        ).one().execution_profile_id = cloud["id"]
+    rule("Both", profile_id=cloud["id"], note_template_key=key)
+    page = client.get("/discover").text
+    assert page.count('class="sf-rule-egress"') == 3
+    rule("Automatic", profile_id=local["id"], note_template_key="auto")
+    assert client.get("/discover").text.count('class="sf-rule-egress"') == 4
+    from tests.test_ui_recovery_states import _run_node
+
+    # Blank means Autopilot. Neither profile should hide the other in the editor.
+    script = page[page.index("const PROFILES="):page.index("form.addEventListener('change',syncEgress)")]
+    _run_node(
+        "const tr=s=>s, note={}, form={querySelector:()=>note, elements:{"
+        f"profile_id:{{value:{local['id']}}},note_template_key:{{value:''}}}}}};"
+        + script
+        + """
+for (const choice of ['', 'auto']) {
+form.elements.note_template_key.value = choice;
+syncEgress();
+assert.match(note.textContent, /OpenAI Cloud .* Egress allowed/);
+assert.match(note.textContent, /Current Settings .* Local only/);
+assert.match(note.textContent, /Stages can be inherited/);
+assert.doesNotMatch(note.textContent, /no stage may send/);
+}
+"""
+    )

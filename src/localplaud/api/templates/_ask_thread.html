@@ -1,7 +1,7 @@
 {% import "_ask_decisions.html" as decisions with context %}
 <div class="ask-thread" data-thread-id="{{ thread.thread_id or '' }}" style="display:flex;flex-direction:column;gap:10px;margin:8px 0 14px">
   {% if not file_id and thread.retrieval_scope %}
-  <div class="sub" style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;font-size:11px">
+  <div class="sub" style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;font-size:12px">
     <strong>{{ t('Scope') }}</strong>
     {% if thread.retrieval_scope.folder_id %}<span class="chip">{{ t('Folder') }} · {% for item in organization.folders if item.id == thread.retrieval_scope.folder_id %}{{ item.name }}{% else %}#{{ thread.retrieval_scope.folder_id }}{% endfor %}</span>{% endif %}
     {% if thread.retrieval_scope.tag_id %}<span class="chip">{{ t('Tag') }} · {% for item in organization.tags if item.id == thread.retrieval_scope.tag_id %}{{ item.name }}{% else %}#{{ thread.retrieval_scope.tag_id }}{% endfor %}</span>{% endif %}
@@ -16,7 +16,7 @@
   {% endif %}
   {% for message in thread.messages %}
     {% if message.role == 'user' %}
-    <div class="ask-user-message">{{ message.content }}{% if message.skill_key %}<span style="display:block;font-size:10px;opacity:.8;margin-top:3px">{{ t('quick action') }} · v{{ message.skill_snapshot.version }}</span>{% endif %}</div>
+    <div class="ask-user-message">{{ message.content }}{% if message.skill_key %}<span style="display:block;font-size:12px;opacity:.8;margin-top:3px">{{ t('quick action') }} · v{{ message.skill_snapshot.version }}</span>{% endif %}</div>
     {% else %}
     <div class="panel" style="border-color:var(--border2);padding:13px 14px"{% if message.unavailable %} role="alert" data-ask-unavailable{% endif %}>
       {% if message.unavailable %}
@@ -28,7 +28,7 @@
       {% endif %}
       {% if message.sources and not message.decision_tracking %}
       <div style="margin-top:12px;border-top:1px solid var(--border);padding-top:9px">
-        <div class="sub" style="font-size:11px;font-weight:700;margin-bottom:5px">{{ t('Sources') }}</div>
+        <div class="sub" style="font-size:12px;font-weight:700;margin-bottom:5px">{{ t('Sources') }}</div>
         {% for source in message.sources[:6] %}
           {% if source.target in ('generated_note', 'saved_note') %}
           <a class="seg" data-cite="{{ loop.index }}" href="{{ source.url }}" style="padding:5px 8px">
@@ -48,7 +48,7 @@
       </div>
       {% endif %}
       {% if message.provider or message.model or message.estimated_cost_usd %}
-      <details class="sub" style="font-size:11px;margin-top:8px"><summary style="cursor:pointer;width:max-content">{{ t('Response details') }}</summary><div style="margin-top:4px">
+      <details class="sub" style="font-size:12px;margin-top:8px"><summary style="cursor:pointer;width:max-content">{{ t('Response details') }}</summary><div style="margin-top:4px">
         {{ message.provider or t('unknown provider') }}{% if message.model %} · {{ message.model }}{% endif %}
         {% if message.fallback %} · {{ t('fallback') }} {{ message.fallback.index }}{% endif %}
         {% if message.estimated_cost_usd %} · {{ t('estimated') }} ${{ '%.4f' | format(message.estimated_cost_usd) }}{% endif %}
@@ -56,7 +56,7 @@
       {% endif %}
       {% if message.id and (not message.decision_tracking or (message.sources and not message.sources | selectattr('unavailable') | list)) %}<div style="display:flex;align-items:center;gap:8px;margin-top:9px">
         <button class="btn sec" type="button" style="padding:6px 9px;font-size:12px" onclick="saveAskNote({{ message.id }},this)">{{ t('Save as note') }}</button>
-        <span class="sub" data-save-status role="status" aria-live="polite" style="font-size:11px"></span>
+        <span class="sub" data-save-status role="status" aria-live="polite" style="font-size:12px"></span>
       </div>{% endif %}
     </div>
     {% endif %}

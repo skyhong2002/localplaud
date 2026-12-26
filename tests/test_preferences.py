@@ -68,7 +68,7 @@ def test_workspace_preferences_are_validated_persisted_and_rendered(monkeypatch,
 
         page = client.get("/settings")
         assert page.status_code == 200
-        assert '<html lang="zh-Hant-TW" data-density="compact" data-theme="light">' in page.text
+        assert '<html lang="zh-Hant-TW" data-density="compact" data-theme="light" data-hour-cycle="12">' in page.text
         assert 'name="theme" value="light"' in page.text
         assert 'option value="dark"' not in page.text
         assert '<span class="ws-name">Sky Lab</span>' in page.text and "自架工作區" in page.text
@@ -247,8 +247,8 @@ def test_interface_locale_translates_shell_and_primary_pages(monkeypatch, tmp_pa
         assert updated.status_code == 200
         for path, text in (
             ("/home", "最近的檔案"),
-            ("/templates", "結構化筆記"),
-            ("/discover", "本機自動化"),
+            ("/templates", "決定筆記要整理成什麼樣子"),
+            ("/discover", "規則都在這台主機執行"),
             ("/notifications", "目前沒有通知"),
                 ("/", "名稱"),
             ("/search", "搜尋整個錄音庫"),
@@ -364,8 +364,11 @@ def test_appearance_defaults_to_system_and_settings_offers_the_control(monkeypat
     ).read_text(encoding="utf-8")
     assert "dataset.appearanceMode || 'system'" in app_js
     assert "mode = 'system';" in app_js
-    for standalone in ("login.html", "share.html"):
-        source = (
-            Path(__file__).parents[1] / "src/localplaud/api/templates" / standalone
-        ).read_text(encoding="utf-8")
-        assert ":root[data-appearance=\"dark\"]" in source
+    # Password and account sign-in share the same theme bootstrap and CSS.
+    api = Path(__file__).parents[1] / "src/localplaud/api"
+    assert 'extends "auth_base.html"' in (api / "templates/login.html").read_text()
+    auth = (api / "templates/auth_base.html").read_text()
+    assert "localStorage.getItem('localplaud:appearance')||'system'" in auth
+    assert "static_url('css/app.css')" in auth
+    for source in (api / "static/css/app.css", api / "templates/share.html"):
+        assert ':root[data-appearance="dark"]' in source.read_text(encoding="utf-8")

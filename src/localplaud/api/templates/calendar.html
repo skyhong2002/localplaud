@@ -15,7 +15,7 @@
       </div>
     </div>
     <p class="cal-summary t-meta" data-cal-total="{{ cal.total }}">
-      {% if cal.total %}{{ cal.total }} {{ t('recordings') }} · {{ cal.active_days }} {{ t('days with recordings') }} · <a href="/?date_from={{ cal.month_from }}&amp;date_to={{ cal.month_to }}">{{ t('Open this month in Files') }}</a>
+      {% if cal.total %}{{ cal.total }} {{ t('recordings') }} · {{ cal.active_days }} {{ t('days with recordings') }} <a href="/?date_from={{ cal.month_from }}&amp;date_to={{ cal.month_to }}">{{ t('Open this month in Files') }}</a>
       {% else %}{{ t('No recordings this month.') }}{% endif %}
       <span class="cal-tz">{{ icon('clock', 'xs') }} {{ cal.timezone }}</span>
     </p>

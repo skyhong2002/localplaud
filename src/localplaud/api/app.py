@@ -20,6 +20,7 @@ from urllib.parse import parse_qs, parse_qsl, quote, urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, Form, HTTPException, Request
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import (
     FileResponse,
     HTMLResponse,
@@ -32,8 +33,9 @@ from fastapi.templating import Jinja2Templates
 from jinja2 import pass_context
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import delete, func, or_, select, update
-from sqlalchemy.orm import aliased, lazyload
+from sqlalchemy.orm import aliased, lazyload, selectinload
 from starlette.background import BackgroundTask
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from ..ask_skills import get_ask_skill, list_ask_skills
 from ..ask_threads import thread_to_dict
@@ -111,6 +113,7 @@ from .static_assets import (
 )
 from .storage import router as storage_router
 from .system import router as system_router
+from .ui import dur_short, failure_label
 from .ui import register as register_ui_helpers
 from .upload_limits import UploadBodyLimitMiddleware
 from .vocabulary import router as vocabulary_router
@@ -225,6 +228,66 @@ def _safe_next(value: str | None) -> str:
 
 def _is_browser_navigation(request: Request) -> bool:
     return request.method == "GET" and "text/html" in request.headers.get("accept", "")
+
+
+def _wants_error_page(request: Request) -> bool:
+    path = request.url.path
+    return (
+        _is_browser_navigation(request)
+        and request.headers.get("sec-fetch-dest", "document") in {"document", "iframe"}
+        and not re.search(r"text/html[^,]*;\s*q=0(?:\.0*)?\s*(?:[,;]|$)", request.headers["accept"])
+        and request.headers.get("hx-request", "").lower() != "true"
+        and path not in {"/api", "/audio"}
+        and not path.startswith(("/api/", "/audio/", "/static/"))
+        and "/export/" not in path
+        and not re.fullmatch(r"/share/[^/]+/audio", path)
+    )
+
+
+def _error_page(request: Request, status: int) -> Response:
+    path = request.url.path
+    public = path == "/share" or path.startswith("/share/")
+    # Never look up a workspace by a failed share token. A server error must
+    # also render without depending on a working database.
+    if public or status == 500:
+        chinese = request.headers.get("accept-language", "").lower().startswith("zh")
+        locale = "zh-Hant-TW" if chinese else "en"
+    else:
+        with session_scope() as session:
+            locale = get_workspace_preferences(session)["locale"]
+    return templates.TemplateResponse(
+        request=request,
+        name="error.html",
+        status_code=status,
+        headers={"Cache-Control": NO_STORE, "X-Robots-Tag": "noindex, nofollow"},
+        context={
+            "status": status,
+            "public": public,
+            "recording": path.startswith("/file/"),
+            "locale": locale,
+            "t": translator(locale),
+        },
+    )
+
+
+@app.exception_handler(StarletteHTTPException)
+async def _http_error(request: Request, exc: StarletteHTTPException):
+    if exc.status_code in {403, 404, 500} and _wants_error_page(request):
+        return _error_page(request, exc.status_code)
+    return await http_exception_handler(request, exc)
+
+
+@app.exception_handler(500)
+async def _server_error(request: Request, exc: Exception):
+    if _wants_error_page(request):
+        return _error_page(request, 500)
+    return Response("Internal Server Error", status_code=500, media_type="text/plain")
+
+
+def _missing_recording(request: Request) -> Response:
+    if _wants_error_page(request):
+        return _error_page(request, 404)
+    return HTMLResponse("Not found", status_code=404)
 
 
 def _login_context(next_path: str, error: bool) -> dict:
@@ -557,8 +620,12 @@ def _mmss(seconds) -> str:
 # Plain-language causes for common stage failures. The raw error stays in the
 # technical details; this only names what the reader can act on.
 _FAILURE_REASONS = (
-    (re.compile(r"out of memory|\bOOM\b|cannot allocate|CUDA error: out", re.I),
-     "The speech model ran out of memory on this machine. Choose a smaller model in Settings → Speech, or try the same one again."),
+    (re.compile(
+        r"out ?of ?memory|insufficient memory|\bOOM\b|cannot allocate|failed to allocate|"
+        r"attempting to allocate|bad_alloc|CUDA error: out", re.I),
+     "The speech model ran out of memory on this machine. A smaller model needs less memory."),
+    (re.compile(r"(faster-whisper|mlx-whisper|mlx_whisper)( package)? (is not installed|unavailable)", re.I),
+     "The speech engine is not installed on this machine. Settings → Speech shows the command to install it."),
     (re.compile(r"model[^.]*(not found|could not be found|missing|not installed)|no such model", re.I),
      "The selected model is not installed. Install it or choose another model in Settings → Speech."),
     (re.compile(r"ffmpeg|could not decode|invalid data found|corrupt", re.I),
@@ -622,6 +689,38 @@ def _stalled_stage(
     return None
 
 
+def _stalled_ids(session) -> frozenset[str]:
+    """Visible recordings that `_stalled_stage` judges to have stopped.
+
+    Counts and filters use it so the sidebar, Home and the attention list
+    agree with the badge on the recording itself.
+    """
+    started: dict[str, dict[StageName, int | None]] = {}
+    durations: dict[str, int | None] = {}
+    for file_id, duration_ms, stage, started_at in session.execute(
+        select(PlaudFile.id, PlaudFile.duration_ms, StageRun.stage, StageRun.started_at)
+        .join(StageRun, StageRun.file_id == PlaudFile.id)
+        .where(
+            PlaudFile.is_trash.is_(False),
+            PlaudFile.status == FileStatus.processing,
+            StageRun.status == StageStatus.running,
+            StageRun.stage.in_((StageName.transcribe, StageName.summarize)),
+        )
+    ):
+        durations[file_id] = duration_ms
+        started.setdefault(file_id, {})[stage] = _epoch_ms(started_at)
+    return frozenset(
+        file_id
+        for file_id, stages in started.items()
+        if _stalled_stage(
+            FileStatus.processing.value,
+            durations[file_id],
+            stages.get(StageName.transcribe),
+            stages.get(StageName.summarize),
+        )
+    )
+
+
 # Revisions a person makes on top of a correction: speaker merges/renames, text
 # edits, find-and-replace and restores (the last two carry no kind), and a
 # vocabulary applied by hand.
@@ -679,11 +778,13 @@ def _status_view(f, retry=None) -> dict:
     get = retry.get if isinstance(retry, dict) else (lambda _key, default=None: default)
     file_status = get("file_status") or f.get("status")
     stalled = f.get("stalled_stage")
-    if stalled:
+    # A retry that was accepted but has not started yet replaces the stopped run.
+    if stalled and get("status") != "queued":
         title = "Transcription may have stopped" if stalled == "transcribe" else "Note generation may have stopped"
         return {"tier": "attention", "state": "stalled", "label": "May have stopped", "title": title}
-    if get("failed") and get("status") != "interrupted" and file_status == "error":
-        return {"tier": "failed", "state": "error", "label": "Transcription failed", "title": "Transcription failed"}
+    if file_status == "error" and get("status") != "interrupted":
+        label = failure_label("transcribe" if get("failed") else f.get("failed_stage"))
+        return {"tier": "failed", "state": "error", "label": label, "title": label}
     if file_status == "processing":
         label = get("file_status_label") or ("Transcribing…" if f.get("transcribe_started_ms") else "Generating…")
         return {"tier": "working", "state": "processing", "label": label, "title": label}
@@ -692,6 +793,34 @@ def _status_view(f, retry=None) -> dict:
     if tier is None:
         tier = "attention" if get("file_needs_attention", file_status in {"partial", "degraded"}) else "working"
     return {"tier": tier, "state": file_status, "label": label, "title": label}
+
+
+def _status_facts(recording: PlaudFile) -> dict:
+    """What `_status_view` judges a recording by, read the same way for the
+    page and for the card that keeps refreshing on it."""
+    started = {
+        run.stage: _epoch_ms(run.started_at)
+        for run in recording.stage_runs
+        if run.status == StageStatus.running
+    }
+    return {
+        "status": recording.status.value,
+        "transcribe_started_ms": started.get(StageName.transcribe),
+        "stalled_stage": _stalled_stage(
+            recording.status.value,
+            recording.duration_ms,
+            started.get(StageName.transcribe),
+            started.get(StageName.summarize),
+        ),
+        "failed_stage": next(
+            (
+                run.stage.value
+                for run in sorted(recording.stage_runs, key=lambda run: run.id)
+                if run.status == StageStatus.failed
+            ),
+            None,
+        ) if recording.status == FileStatus.error else None,
+    }
 
 
 templates.env.filters["dt"] = _fmt_dt
@@ -782,7 +911,49 @@ def _file_summary(r: PlaudFile) -> dict:
     }
 
 
-def _file_summaries(session, rows: list[PlaudFile]) -> list[dict]:
+def _retries_run_automatically(session) -> bool:
+    return bool(get_workspace_preferences(session)["auto_process_new_recordings"])
+
+
+def _retry_will_run(row, automatic: bool) -> bool:
+    """A stored retry time is a promise only while something will act on it.
+
+    Ask the worker's own admission check, as of the moment the retry is due.
+    With automatic processing off it takes explicit transcription retries only.
+    """
+    from ..worker.pipeline import _pending_scope
+
+    due = row.pipeline_next_retry_at
+    if not getattr(app.state, "managed_daemon", False) or due is None:
+        return False
+    if not (automatic or row.transcription_retry is not None):
+        return False
+    scope = _pending_scope(row, get_settings(), _aware(due))
+    return scope is not None and (scope != "full" or Path(row.audio_path).is_file())
+
+
+def _retries_that_will_run(session, rows, automatic: bool) -> frozenset[str]:
+    """`_retry_will_run` for a page of rows, without a query per recording."""
+    ids = [
+        row.id
+        for row in rows
+        if row.pipeline_next_retry_at is not None
+        and row.status in (FileStatus.error, FileStatus.downloaded)
+    ]
+    if not ids:
+        return frozenset()
+    loaded = session.scalars(
+        select(PlaudFile)
+        .where(PlaudFile.id.in_(ids))
+        .options(
+            selectinload(PlaudFile.stage_runs),
+            selectinload(PlaudFile.transcripts).load_only(Transcript.source),
+        )
+    )
+    return frozenset(row.id for row in loaded if _retry_will_run(row, automatic))
+
+
+def _file_summaries(session, rows: list[PlaudFile], *, for_ui: bool = True) -> list[dict]:
     """Build list rows in bounded queries without loading transcript/summary payloads."""
     if not rows:
         return []
@@ -826,7 +997,20 @@ def _file_summaries(session, rows: list[PlaudFile]) -> list[dict]:
             )
         ):
             running_started.setdefault(file_id, {})[stage] = _epoch_ms(started_at)
+    failed_stages: dict[str, str] = {}
+    error_ids = [row.id for row in rows if row.status == FileStatus.error] if for_ui else []
+    if error_ids:
+        for file_id, stage in session.execute(
+            select(StageRun.file_id, StageRun.stage)
+            .where(StageRun.file_id.in_(error_ids), StageRun.status == StageStatus.failed)
+            .order_by(StageRun.id)
+        ):
+            failed_stages.setdefault(file_id, stage.value)
     settings = get_settings()
+    will_retry = (
+        _retries_that_will_run(session, rows, _retries_run_automatically(session))
+        if for_ui and getattr(app.state, "managed_daemon", False) else frozenset()
+    )
     independent = settings.pipeline.artifact_mode == "independent"
     result = []
     for row in rows:
@@ -852,7 +1036,14 @@ def _file_summaries(session, rows: list[PlaudFile]) -> list[dict]:
                 "local_title": row.local_title,
                 "status": row.status.value,
                 "stalled_stage": stalled,
-                "status_label": "May have stopped" if stalled else None,
+                "failed_stage": failed_stages.get(row.id),
+                "status_label": "May have stopped"
+                if stalled
+                else (
+                    failure_label(failed_stages.get(row.id))
+                    if row.status == FileStatus.error
+                    else None
+                ),
                 "duration_ms": row.duration_ms,
                 "start_time_ms": row.start_time_ms,
                 "scene": row.scene,
@@ -867,6 +1058,7 @@ def _file_summaries(session, rows: list[PlaudFile]) -> list[dict]:
                         if row.pipeline_next_retry_at
                         else None
                     ),
+                    "scheduled": row.id in will_retry,
                     "exhausted": (
                         row.status.value in _ATTENTION_STATES
                         and (row.pipeline_retry_count or 0) >= settings.pipeline.retry_max_attempts
@@ -919,14 +1111,17 @@ def _base_ctx(request: Request, active: str) -> dict:
                 .group_by(PlaudFile.status)
             ).all()
         )
+        stalled = len(_stalled_ids(session))
         sidebar_ops = {
             "ready": status_counts.get(FileStatus.done, 0),
             "attention": status_counts.get(FileStatus.error, 0)
-            + status_counts.get(FileStatus.partial, 0),
+            + status_counts.get(FileStatus.partial, 0)
+            + stalled,
             # Only work that is actually running counts as "generating";
             # a downloaded backlog with automatic processing off is not.
             "processing": status_counts.get(FileStatus.processing, 0)
-            + status_counts.get(FileStatus.downloading, 0),
+            + status_counts.get(FileStatus.downloading, 0)
+            - stalled,
             # Audio on disk (or queued for automatic download) awaiting an
             # explicit Resume or the automatic pipeline.
             "queued": status_counts.get(FileStatus.downloaded, 0)
@@ -936,6 +1131,12 @@ def _base_ctx(request: Request, active: str) -> dict:
             # import.
             "cloud": status_counts.get(FileStatus.metadata_only, 0),
         }
+        # "All caught up" is not true of a library that has nothing in it yet.
+        sidebar_ops["empty"] = not any(sidebar_ops.values())
+        if sidebar_ops["empty"]:
+            from ..plaud.connections import connection_status
+
+            sidebar_ops["plaud_connected"] = connection_status(session, get_settings())["ok"]
         sidebar_counts = {
             "all": session.scalar(select(func.count()).select_from(PlaudFile).where(visible_filter))
             or 0,
@@ -1106,6 +1307,15 @@ _STATE_ALIASES = {
     # it), so it belongs to the pending pipeline, not the manual-import bucket.
     "queued": [FileStatus.downloaded, FileStatus.discovered],
     "cloud": [FileStatus.metadata_only],
+}
+
+# What an active state filter is called: the words its link used.
+_STATE_WORDS = {
+    "attention": "Needs attention",
+    "generating": "In progress",
+    "active": "generating",
+    "queued": "awaiting processing",
+    "cloud": "in cloud",
 }
 
 
@@ -1408,7 +1618,9 @@ def _library_date_ms(value: str, timezone_name: str, *, exclusive_end: bool = Fa
     return calendar_date_ms(value, timezone_name, exclusive_end=exclusive_end)
 
 
-def _library_query(params: dict, timezone_name: str = "UTC"):
+def _library_query(
+    params: dict, timezone_name: str = "UTC", stalled: frozenset[str] = frozenset()
+):
     """Build a PlaudFile select from normalized library params."""
     column = _SORT_COLUMNS[params["sort"]]
     order = column.asc() if params["dir"] == "asc" else column.desc()
@@ -1424,9 +1636,17 @@ def _library_query(params: dict, timezone_name: str = "UTC"):
     if params["state"] is not None:
         alias_states = _STATE_ALIASES.get(params["state"])
         if alias_states is not None:
-            stmt = stmt.where(PlaudFile.status.in_(alias_states))
+            matches = PlaudFile.status.in_(alias_states)
+            if params["state"] == "attention" and stalled:
+                matches = or_(matches, PlaudFile.id.in_(stalled))
+            elif params["state"] in {"active", "generating"} and stalled:
+                matches = matches & PlaudFile.id.not_in(stalled)
+            stmt = stmt.where(matches)
         else:
             stmt = stmt.where(PlaudFile.status == params["state"])
+            if params["state"] == FileStatus.processing.value and stalled:
+                # Listed under "attention" instead, as everywhere else.
+                stmt = stmt.where(PlaudFile.id.not_in(stalled))
     if params["scene"] is not None:
         stmt = stmt.where(
             PlaudFile.scene.is_(None)
@@ -1580,8 +1800,12 @@ def api_files(
     )
     with session_scope() as session:
         timezone_name = get_workspace_preferences(session)["timezone"]
-        rows = list(session.scalars(_library_query(params, timezone_name)))
-        data = _file_summaries(session, rows)
+        rows = list(session.scalars(_library_query(params, timezone_name, _stalled_ids(session))))
+        data = _file_summaries(session, rows, for_ui=False)
+    for item in data:  # labels for the pages; the published API keeps its fields
+        del item["failed_stage"], item["retry"]["scheduled"]
+        if not item["stalled_stage"]:
+            item["status_label"] = None
     return JSONResponse({"files": data})
 
 
@@ -1706,6 +1930,7 @@ class ReprocessAllBody(BaseModel):
     limit: int | None = Field(default=None, ge=1)
     dry_run: bool = False
     include_trash: bool = True
+    automatic_only: bool = False
 
 
 class BulkExportBody(BaseModel):
@@ -2151,6 +2376,8 @@ def reprocess_all_files(body: ReprocessAllBody) -> dict:
             limit=body.limit,
             dry_run=body.dry_run,
             include_trash=body.include_trash,
+            managed_resume=getattr(app.state, "managed_daemon", False)
+            if body.automatic_only else None,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -2294,7 +2521,11 @@ def _stats(session) -> dict:
             .select_from(PlaudFile)
             # Same pending bucket as the Workspace-status card and the
             # state=generating alias.
-            .where(visible, PlaudFile.status.in_(_STATE_ALIASES["generating"]))
+            .where(
+                visible,
+                PlaudFile.status.in_(_STATE_ALIASES["generating"]),
+                PlaudFile.id.not_in(_stalled_ids(session)),
+            )
         )
         or 0
     )
@@ -2313,6 +2544,7 @@ def _stats(session) -> dict:
 @app.get("/home", response_class=HTMLResponse)
 def home(request: Request):
     with session_scope() as session:
+        stalled = _stalled_ids(session)
         recent_rows = list(
             session.scalars(
                 select(PlaudFile)
@@ -2326,7 +2558,10 @@ def home(request: Request):
                 select(PlaudFile)
                 .where(
                     PlaudFile.is_trash.is_(False),
-                    PlaudFile.status.in_([FileStatus.error, FileStatus.partial]),
+                    or_(
+                        PlaudFile.status.in_(_STATE_ALIASES["attention"]),
+                        PlaudFile.id.in_(stalled),
+                    ),
                 )
                 .order_by(PlaudFile.updated_at.desc())
                 .limit(6)
@@ -2337,12 +2572,6 @@ def home(request: Request):
                 select(func.count())
                 .select_from(PlaudFile)
                 .where(PlaudFile.status == FileStatus.metadata_only)
-            )
-            or 0
-        )
-        audio_local = (
-            session.scalar(
-                select(func.count()).select_from(PlaudFile).where(PlaudFile.audio_path.is_not(None))
             )
             or 0
         )
@@ -2364,6 +2593,7 @@ def home(request: Request):
                     .where(
                         PlaudFile.is_trash.is_(False),
                         PlaudFile.status.in_(_STATE_ALIASES["generating"]),
+                        PlaudFile.id.not_in(stalled),
                     )
                     .order_by(PlaudFile.updated_at.desc())
                     .limit(3)
@@ -2408,7 +2638,6 @@ def home(request: Request):
         "home_templates": home_templates,
         "stats": stats,
         "metadata_only": metadata_only,
-        "audio_local": audio_local,
         "import_run": (
             {
                 "status": import_run.status,
@@ -2504,7 +2733,8 @@ def index(
     )
     with session_scope() as session:
         timezone_name = get_workspace_preferences(session)["timezone"]
-        library_query = _library_query(params, timezone_name)
+        stalled = _stalled_ids(session)
+        library_query = _library_query(params, timezone_name, stalled)
         total = (
             session.scalar(
                 select(func.count()).select_from(library_query.order_by(None).subquery())
@@ -2540,6 +2770,25 @@ def index(
         selected_ask_thread_data = (
             thread_to_dict(selected_ask_thread) if selected_ask_thread is not None else None
         )
+    bulk_retry = None
+    if params["state"] == "attention" or params["state"] in _ATTENTION_STATES:
+        # Ask the batch itself what it would take, so the banner never promises
+        # more. A stopped recording is not in it: each one offers its own retry.
+        from ..worker.pipeline import queue_library_reprocess
+
+        plan = queue_library_reprocess(
+            statuses=sorted(_ATTENTION_STATES) if params["state"] == "attention" else [params["state"]],
+            dry_run=True,
+            include_trash=False,
+            managed_resume=getattr(app.state, "managed_daemon", False),
+        )
+        bulk_retry = {
+            "manual": plan["skipped"],
+            "ready": plan["queued"],
+            "stopped": len(stalled) if params["state"] == "attention" else 0,
+            "no_audio": plan["no_audio"],
+            "processing": plan["processing"],
+        }
     ctx = _base_ctx(request, active_page) | {
         "files": files,
         "stats": stats,
@@ -2549,6 +2798,8 @@ def index(
         "organization": organization,
         "states": [s.value for s in FileStatus],
         "attention_states": _ATTENTION_STATES,
+        "state_words": _STATE_WORDS,
+        "bulk_retry": bulk_retry,
         "ask_threads": [{"id": row.id, "title": row.title} for row in recent_ask_threads],
         "selected_ask_thread": selected_ask_thread_data,
         "ask_skills": list_ask_skills("library"),
@@ -2639,16 +2890,29 @@ def discover_automations(request: Request):
 
     with session_scope() as session:
         organization = _organization_summary(session)
-        profiles = [
-            {"id": row.id, "name": row.name, "version": row.version}
-            for row in session.scalars(
+        profile_rows = list(
+            session.scalars(
                 select(ExecutionProfile).order_by(
                     ExecutionProfile.name, ExecutionProfile.version.desc()
                 )
             )
-        ]
+        )
+        profiles = _profile_egress_rows(session, profile_rows)
+        default_profile_id = next(
+            (
+                row.id
+                for row in sorted(profile_rows, key=lambda row: (row.version, row.id), reverse=True)
+                if row.is_system_default
+            ),
+            None,
+        )
         note_templates = [
-            {"key": row.key, "name": row.name, "version": row.version}
+            {
+                "key": row.key,
+                "name": row.name,
+                "version": row.version,
+                "profile_id": row.execution_profile_id,
+            }
             for row in session.scalars(
                 select(NoteTemplate)
                 .where(NoteTemplate.is_active.is_(True))
@@ -2672,6 +2936,10 @@ def discover_automations(request: Request):
         for run in run_items:
             run["file_title"] = titles.get(run["file_id"], run["file_id"])
             run["rule_name"] = (run.get("detail") or {}).get("rule_name") or rule_names.get(run.get("rule_id"))
+    from ..template_auto import recommend_template
+
+    template_profiles = {row["key"]: row["profile_id"] for row in note_templates}
+    template_profiles["auto"] = template_profiles.get(recommend_template()["key"])
     ctx = _base_ctx(request, "discover")
     for rule in automation_rules:
         rule["sentence"] = rule_sentence(rule, translate=ctx["t"], names=display_names)
@@ -2680,7 +2948,10 @@ def discover_automations(request: Request):
         "automation_runs": automation_runs,
         "organization": organization,
         "profiles": profiles,
+        "profile_by_id": {profile["id"]: profile for profile in profiles},
+        "default_profile_id": default_profile_id,
         "note_templates": note_templates,
+        "template_profile_ids": template_profiles,
         "default_automation_template_key": DEFAULT_AUTOMATION_TEMPLATE_KEY,
         "webhook_integrations": webhook_integrations,
         "email_integrations": email_integrations,
@@ -3393,6 +3664,42 @@ def _notes_boundary(stages: dict, connections: dict, no_egress: bool) -> dict:
     }
 
 
+def _profile_egress_rows(session, rows) -> list[dict]:
+    """Execution profiles with where each may send recording data.
+
+    ``sends_to`` names the connections off this host that a stage or one of its
+    fallbacks uses; a profile that only *allows* egress has none.
+    """
+    from ..db.models import ProviderConnection
+
+    connections = {row.key: row for row in session.scalars(select(ProviderConnection))}
+
+    def used(profile):
+        for selection in profile.stage_selections:
+            yield selection.connection.key
+        for candidates in ((profile.fallback_policy or {}).get("stages") or {}).values():
+            for candidate in candidates or []:
+                yield candidate.get("connection")
+
+    result = []
+    for row in rows:
+        away = {
+            connections[key].name
+            for key in used(row)
+            if key in connections and connections[key].data_egress
+        }
+        result.append(
+            {
+                "id": row.id,
+                "name": row.name,
+                "version": row.version,
+                "no_egress": bool(row.no_egress),
+                "sends_to": [] if row.no_egress else sorted(away),
+            }
+        )
+    return result
+
+
 def _diarization_state(stage_runs, transcript: dict | None, speakers: list[dict]) -> dict:
     """Workspace-facing diarization health for the shown transcript.
 
@@ -3448,6 +3755,47 @@ def _latest_transcription_attempt(session, file_id: str):
         select(StageRun).where(StageRun.file_id == file_id, StageRun.stage == StageName.transcribe)
     )
     return run, run.attempts if run else 0
+
+
+# Whisper sizes that need clearly less memory than large-v3-turbo. "medium" is
+# left out on purpose: it is about as large.
+_SMALLER_SPEECH_MODELS = {
+    "faster-whisper": ("small", "base"),
+    "mlx-whisper": ("mlx-community/whisper-small-mlx", "mlx-community/whisper-base-mlx"),
+}
+
+
+def _smaller_speech_models(selection: dict | None, failed_model: str | None = None) -> list[str]:
+    """Local models a person may pick for one retry after running out of memory.
+
+    Only sizes below the one that just failed: offering it again cannot help.
+    """
+    selection = selection or {}
+    if selection.get("execution_target", "local") != "local":
+        return []
+    models = _SMALLER_SPEECH_MODELS.get(selection.get("provider_type") or "", ())
+    for current in (failed_model, selection.get("model")):
+        for index, size in enumerate(("small", "base")):
+            if re.search(rf"\b{size}\b", current or ""):
+                return list(models[index + 1 :])
+    return list(models)
+
+
+def _with_speech_model(snapshot: dict, model: str) -> dict:
+    """The same resolved profile with another speech model, for this retry only."""
+    chosen = json.loads(json.dumps(snapshot))
+    transcribe = chosen["stages"]["transcribe"]
+    align = chosen["stages"].get("align") or {}
+    if (align.get("connection"), align.get("model")) == (
+        transcribe.get("connection"),
+        transcribe.get("model"),
+    ):
+        align["model"] = model
+        (align.get("options") or {}).pop("model", None)
+    transcribe["model"] = model
+    # Stage options are applied last by the worker. Keep the one-shot model authoritative.
+    (transcribe.get("options") or {}).pop("model", None)
+    return chosen
 
 
 def _transcription_retry_token(snapshot: dict, attempt_number: int) -> str:
@@ -3626,6 +3974,9 @@ def _transcription_retry_state(
             else None
         ),
         "selection": selection,
+        "smaller_models": _smaller_speech_models(selection, attempt.model if attempt else None)
+        if token
+        else [],
         "fallbacks": fallbacks,
         "token": token,
         "problem": problem,
@@ -3638,7 +3989,7 @@ def _transcription_retry_state(
         "uncleared_lease": retry_has_token and not leased and not recovering,
         "managed_help": bool(web_only and (waiting or recovering)),
         "unverified_lease": unverified_lease,
-        "retry_scheduled": bool(recording.pipeline_next_retry_at),
+        "retry_scheduled": _retry_will_run(recording, _retries_run_automatically(session)),
         "speech_failed": speech_failed,
         "tier": _retry_tier(status, problem, waiting),
     }
@@ -3782,7 +4133,7 @@ def file_detail(
         with session_scope() as session:
             row = session.get(PlaudFile, file_id)
             if row is None:
-                return HTMLResponse("Not found", status_code=404)
+                return _missing_recording(request)
             shell_file = {
                 "id": row.id,
                 "filename": row.display_title,
@@ -3808,7 +4159,7 @@ def file_detail(
     with session_scope() as session:
         r = session.get(PlaudFile, file_id)
         if r is None:
-            return HTMLResponse("Not found", status_code=404)
+            return _missing_recording(request)
         # Default template first, then the rest.
         stale_stages = {run.stage for run in r.stage_runs if (run.detail or {}).get("stale")}
         # A locally generated mind map hidden by staleness is out of date, not
@@ -4067,8 +4418,8 @@ def file_detail(
                 "count": r.pipeline_retry_count or 0,
                 "maximum": settings.pipeline.retry_max_attempts,
                 "next_at": (
-                    r.pipeline_next_retry_at.strftime("%b %d, %Y · %H:%M:%S UTC")
-                    if r.pipeline_next_retry_at
+                    _epoch_ms(r.pipeline_next_retry_at)
+                    if _retry_will_run(r, _retries_run_automatically(session))
                     else None
                 ),
                 "exhausted": (
@@ -4121,22 +4472,11 @@ def file_detail(
         f["notes_state"] = _notes_stage_state(r.stage_runs)
         # A worker holds this recording now (not merely "processing" in the DB).
         f["processing_active"] = _recording_edit_blocked(r)
-        transcribe_run = next((run for run in r.stage_runs if run.stage == StageName.transcribe), None)
-        f["transcribe_started_ms"] = (
-            _epoch_ms(transcribe_run.started_at)
-            if transcribe_run is not None and transcribe_run.status == StageStatus.running
-            else None
-        )
         # One judgement of "running far past its usual time" feeds both the
         # header badge and the progress card, so they never disagree.
         f["transcribe_warn_minutes"] = _transcribe_warn_minutes(r.duration_ms)
         f["notes_warn_minutes"] = _NOTES_WARN_MINUTES
-        f["stalled_stage"] = _stalled_stage(
-            r.status.value,
-            r.duration_ms,
-            f["transcribe_started_ms"],
-            f["notes_state"].get("started_ms"),
-        )
+        f.update(_status_facts(r))
         profile_rows = list(
             session.scalars(
                 select(ExecutionProfile).order_by(
@@ -4223,11 +4563,9 @@ def file_detail(
         f["budget"] = cost_budget_status(session, file_id, profile_resolution)
         f["note_templates"] = [
             {
-                "key": item.key,
-                "name": item.name,
-                "version": item.version,
-                "description": item.description,
-                "category": item.category or item.scenario,
+                key: value
+                for key, value in note_template_item(item).items()
+                if key in {"key", "name", "version", "description", "category"}
             }
             for item in session.scalars(
                 select(NoteTemplate)
@@ -4253,7 +4591,7 @@ def file_detail(
         )
         organization = _organization_summary(session)
         timezone_name = get_workspace_preferences(session)["timezone"]
-        filelist_query = _library_query(filelist_params, timezone_name)
+        filelist_query = _library_query(filelist_params, timezone_name, _stalled_ids(session))
         filelist_total = (
             session.scalar(
                 select(func.count()).select_from(filelist_query.order_by(None).subquery())
@@ -4358,27 +4696,20 @@ def file_detail(
 def status_page(request: Request):
     settings = get_settings()
     with session_scope() as session:
+        visible = PlaudFile.is_trash.is_(False)
         counts = dict(
-            session.execute(select(PlaudFile.status, func.count()).group_by(PlaudFile.status)).all()
+            session.execute(
+                select(PlaudFile.status, func.count()).where(visible).group_by(PlaudFile.status)
+            ).all()
         )
         stats = _stats(session)
         stage_counts = list(
             session.execute(
                 select(StageRun.stage, StageRun.status, func.count())
+                .join(PlaudFile, PlaudFile.id == StageRun.file_id)
+                .where(visible)
                 .group_by(StageRun.stage, StageRun.status)
                 .order_by(StageRun.stage, StageRun.status)
-            ).all()
-        )
-        recent_stage_issues = list(
-            session.execute(
-                select(
-                    StageRun,
-                    func.coalesce(PlaudFile.local_title, PlaudFile.filename),
-                )
-                .join(PlaudFile, PlaudFile.id == StageRun.file_id)
-                .where(StageRun.status.in_([StageStatus.degraded, StageStatus.failed]))
-                .order_by(StageRun.updated_at.desc())
-                .limit(20)
             ).all()
         )
         usage_totals = session.execute(
@@ -4388,23 +4719,70 @@ def status_page(request: Request):
                 func.count(StageAttempt.id),
             )
         ).one()
+        stopped = _stalled_ids(session)
+        limited = select(StageRun.file_id).where(
+            StageRun.status.in_([StageStatus.degraded, StageStatus.failed])
+        )
+
+        def issues(*conditions) -> list[dict]:
+            rows = session.scalars(
+                select(PlaudFile)
+                .where(visible, *conditions)
+                .options(selectinload(PlaudFile.stage_runs))
+                .order_by(PlaudFile.updated_at.desc(), PlaudFile.id)
+                .limit(20)
+            )
+            return [
+                {
+                    "file_id": row.id,
+                    "filename": row.display_title,
+                    "stalled": row.id in stopped,
+                    "blocking": row.status == FileStatus.error,
+                    "stages": [] if row.id in stopped else [
+                        {"stage": run.stage.value, "error": run.error}
+                        for run in row.stage_runs
+                        if run.status in (StageStatus.degraded, StageStatus.failed)
+                    ],
+                }
+                for row in rows
+            ]
+
+        # The same recordings the sidebar counts, then finished ones with a limit.
+        stage_issues = issues(
+            or_(PlaudFile.status.in_(_STATE_ALIASES["attention"]), PlaudFile.id.in_(stopped))
+        )
+        finished_issues = issues(PlaudFile.status == FileStatus.done, PlaudFile.id.in_(limited))
+        summary_template_name = session.scalar(
+            select(NoteTemplate.name).where(
+                NoteTemplate.key == settings.pipeline.summary_template,
+                NoteTemplate.is_active.is_(True),
+            )
+        )
         auto_process_new_recordings = get_workspace_preferences(session)[
             "auto_process_new_recordings"
         ]
+    stopped_count = len(stopped)
+    if stopped_count:
+        counts[FileStatus.processing] = counts.get(FileStatus.processing, 0) - stopped_count
     status_rows = [(st.value, counts.get(st, 0)) for st in FileStatus]
+    status_rows.append(("stalled", stopped_count))
     checks = _health_checks(settings)
     cfg = {
         "asr": settings.asr.provider,
         "llm": settings.llm.provider,
         "embeddings": settings.embeddings.provider,
         "diarize": settings.diarize.provider,
-        "summary_template": settings.pipeline.summary_template,
+        "summary_template_name": summary_template_name or settings.pipeline.summary_template,
         "files_per_cycle": settings.pipeline.files_per_cycle,
-        "retry_policy": (
-            f"{settings.pipeline.retry_max_attempts} cycles · "
-            f"{settings.pipeline.retry_base_seconds}s–{settings.pipeline.retry_max_seconds}s"
+        "retry_attempts": settings.pipeline.retry_max_attempts,
+        "retry_slow": dur_short(settings.pipeline.retry_exhausted_interval_seconds * 1000)
+        if settings.pipeline.retry_exhausted_interval_seconds else None,
+        "retry_window": (
+            dur_short(settings.pipeline.retry_base_seconds * 1000)
+            + "–"
+            + dur_short(settings.pipeline.retry_max_seconds * 1000)
         ),
-        "poll_interval": settings.poller.interval_seconds,
+        "poll_interval": dur_short(settings.poller.interval_seconds * 1000),
         "auto_process": "enabled" if auto_process_new_recordings else "paused",
     }
     ctx = _base_ctx(request, "status") | {
@@ -4413,16 +4791,8 @@ def status_page(request: Request):
         "checks": checks,
         "cfg": cfg,
         "stage_rows": [(stage.value, state.value, count) for stage, state, count in stage_counts],
-        "stage_issues": [
-            {
-                "file_id": run.file_id,
-                "filename": filename or run.file_id[:12],
-                "stage": run.stage.value,
-                "status": run.status.value,
-                "error": run.error,
-            }
-            for run, filename in recent_stage_issues
-        ],
+        "stage_issues": stage_issues,
+        "finished_issues": finished_issues,
         "usage_totals": {
             "estimated_cost_usd": round(float(usage_totals[0]), 4),
             "latency_hours": round(float(usage_totals[1]) / 3_600_000, 2),
@@ -4440,13 +4810,17 @@ def settings_page(request: Request):
     from ..integrations import list_webhook_integrations
     from ..plaud.connections import connection_status, tokens_path
     from ..providers.contracts import ProviderStage
-    from ..providers.hardware import hardware_recommendations
+    from ..providers.hardware import hardware_recommendations, install_commands
     from ..providers.service import list_connections, list_models, list_profiles
     from ..providers.starting_profiles import STARTING_PROFILES
     from ..remote.registry import list_workers
     from ..storage_usage import retention_plan, storage_usage
     from ..system_info import about_info
+    from .accounts import _device_label
 
+    hardware = hardware_recommendations()
+    for item in hardware["recommendations"]:
+        item["install"] = install_commands(item["missing"], hardware["host"]["system"])
     settings = get_settings()
     with session_scope() as session:
         plaud_auth = connection_status(session, settings)
@@ -4515,7 +4889,7 @@ def settings_page(request: Request):
                     )
                 )
             ],
-            "hardware_recommendations": hardware_recommendations(),
+            "hardware_recommendations": hardware,
             "plaud_auth": plaud_auth,
             "plaud_provider": plaud_auth["provider"],
             "workspace_backups": workspace_backups,
@@ -4533,6 +4907,7 @@ def settings_page(request: Request):
                 {
                     "id": item.id,
                     "user_agent": item.user_agent or "Unknown browser",
+                    "device": _device_label(item.user_agent),
                     "created_at": _aware(item.created_at).isoformat(),
                     "last_seen_at": _aware(item.last_seen_at).isoformat(),
                     "expires_at": _aware(item.expires_at).isoformat(),
@@ -5358,13 +5733,14 @@ def transcription_retry_status(
             _processing_details(recording, _processing_attempt_rows(session, file_id), retry)
             if include_details else None
         )
+        facts = _status_facts(recording)
         locale = get_workspace_preferences(session)["locale"]
     return_to_param = quote(_validated_library_return_url(return_to), safe="")
     headers = {"Cache-Control": "no-store"}
     if include_details:
         # Pollers can reuse the fragment when its retry state and ledger are
         # unchanged, including their effective status after a lease expires.
-        state = json.dumps([file_id, return_to_param, locale, retry, details], sort_keys=True)
+        state = json.dumps([file_id, return_to_param, locale, retry, details, facts], sort_keys=True)
         etag = f'"{hashlib.sha256(state.encode()).hexdigest()}"'
         headers["ETag"] = etag
         if request.headers.get("If-None-Match") == etag:
@@ -5373,7 +5749,7 @@ def transcription_retry_status(
         request=request,
         name="_transcription_retry_status.html" if include_details else "_transcription_retry.html",
         context={
-            "f": details,
+            "f": facts | (details or {}),
             "retry": retry,
             "file_id": file_id,
             "return_to_param": return_to_param,
@@ -5384,7 +5760,11 @@ def transcription_retry_status(
 
 
 @app.post("/file/{file_id}/transcription-retry", status_code=202)
-def start_transcription_retry(file_id: str, selection: str = Form(..., max_length=64)):
+def start_transcription_retry(
+    file_id: str,
+    selection: str = Form(..., max_length=64),
+    model: str | None = Form(None, max_length=128),
+):
     from ..poller.poll import current_daemon_owner
     from ..providers.service import resolve_recording_profile
     from ..worker.claims import processing_claim, processing_owner, standalone_retry_owner
@@ -5452,6 +5832,12 @@ def start_transcription_retry(file_id: str, selection: str = Form(..., max_lengt
                 selection.encode(), expected.encode()
             ):
                 raise HTTPException(409, "The retry selection changed. Refresh to review it.")
+            if model:
+                if model not in _smaller_speech_models(
+                    snapshot["stages"]["transcribe"], attempt.model
+                ):
+                    raise HTTPException(422, "Choose one of the offered speech models.")
+                snapshot = _with_speech_model(snapshot, model)
             intent = {"id": secrets.token_hex(16), "snapshot": snapshot}
             owner = standalone_retry_owner(token)
             if owner is not None:

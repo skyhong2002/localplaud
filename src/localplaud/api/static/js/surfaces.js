@@ -795,25 +795,26 @@
       const banner = $(root, '[data-sf-readiness]');
       try {
         const data = await requestJson('/api/ask/readiness', { signal }, 'Could not check Ask readiness');
-        const messages = [];
-        if (!data.llm.ok) messages.push(`${tr('No language model is reachable for Ask')}${data.llm.provider ? ` (${data.llm.provider})` : ''}${data.llm.detail ? ` — ${data.llm.detail}` : ''}. ${tr('Decision tracking still works if the embedding provider is available.')}`);
-        if (!data.indexed_recordings) messages.push(tr('No recordings are indexed yet. Ask can answer once processing has built the search index.'));
-        if (!messages.length) return;
+        /* The page itself says when nothing is indexed; this banner is only about the model. */
+        if (data.llm.ok) return;
+        const messages = [
+          `${tr('No language model is reachable for Ask')}${data.llm.provider ? ` · ${data.llm.provider}` : ''}`,
+          tr('Decision tracking still works if the embedding provider is available.'),
+        ];
         const icon = iconNode('alert');
         const text = document.createElement('div');
         const title = document.createElement('strong'); title.textContent = tr('Ask is running in a limited state');
-        const detail = document.createElement('div'); detail.className = 'sf-banner-detail'; detail.textContent = messages.join(' ');
+        const detail = document.createElement('div'); detail.className = 'sf-banner-detail'; detail.append(...messages.map((message) => { const line = document.createElement('p'); line.textContent = message; return line; }));
         const actions = document.createElement('div'); actions.className = 'sf-banner-actions';
-        if (!data.indexed_recordings) {
-          const link = document.createElement('a'); link.href = '/status'; link.textContent = tr('Check processing and index status');
-          actions.append(link);
+        const link = document.createElement('a'); link.href = '/settings#connections'; link.textContent = tr('Open provider settings');
+        actions.append(link);
+        text.append(title, detail, actions);
+        if (data.llm.detail) {
+          const more = document.createElement('details'); more.className = 'sf-banner-more';
+          const summary = document.createElement('summary'); summary.textContent = tr('Technical details');
+          const reason = document.createElement('p'); reason.textContent = data.llm.detail;
+          more.append(summary, reason); text.append(more);
         }
-        if (!data.llm.ok) {
-          const link = document.createElement('a'); link.href = '/settings#connections'; link.textContent = tr('Open provider settings');
-          actions.append(link);
-        }
-        text.append(title, detail);
-        if (actions.childElementCount) text.append(actions);
         banner.replaceChildren(icon, text); banner.hidden = false;
       } catch (_error) { /* readiness is advisory only */ }
     })();
@@ -894,18 +895,30 @@
     const range = $(root, '[data-sf-date-range]');
     const syncRange = () => { range.hidden = preset.value !== 'custom'; };
     syncRange();
+    /* Only the results are swapped, so the toggle's count and the Clear link follow the form here. */
+    const syncFilters = () => {
+      const value = (name) => $(filters, `[name="${name}"]`)?.value;
+      const used = ['folder', 'tag', 'origin'].filter(value).length + (value('date_from') || value('date_to') ? 1 : 0);
+      const count = $(toggle, '.sf-filter-count'), reset = $(filters, '.sf-filter-reset'), q = input.value.trim();
+      count.textContent = String(used); count.hidden = !used; toggle.classList.toggle('on', used > 0);
+      reset.hidden = !used; reset.href = q ? `/search?q=${encodeURIComponent(q)}` : '/search';
+    };
+    syncFilters();
+    form.addEventListener('change', syncFilters, { signal });
 
     toggle.addEventListener('click', () => {
       const open = filters.hidden;
       filters.hidden = !open; toggle.setAttribute('aria-expanded', String(open));
       if (open) $(filters, 'select')?.focus();
     }, { signal });
-    input.addEventListener('input', () => { clear.hidden = !input.value; }, { signal });
+    input.addEventListener('input', () => { clear.hidden = !input.value; syncFilters(); }, { signal });
     clear.addEventListener('click', () => { input.value = ''; clear.hidden = true; input.focus(); input.dispatchEvent(new Event('input', { bubbles: true })); }, { signal });
     preset.addEventListener('change', (event) => {
       event.stopPropagation();
       const from = $(range, '[name="date_from"]'), to = $(range, '[name="date_to"]');
-      const day = (offset) => { const date = new Date(); date.setDate(date.getDate() - offset); return date.toISOString().slice(0, 10); };
+      /* Today as the workspace's timezone sees it: the server reads these dates in that zone. */
+      const today = new Intl.DateTimeFormat('en-CA', { timeZone: range.dataset.timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+      const day = (offset) => { const date = new Date(`${today}T00:00:00Z`); date.setUTCDate(date.getUTCDate() - offset); return date.toISOString().slice(0, 10); };
       if (preset.value === 'today') { from.value = day(0); to.value = day(0); }
       else if (preset.value === '7') { from.value = day(6); to.value = day(0); }
       else if (preset.value === '30') { from.value = day(29); to.value = day(0); }
@@ -979,6 +992,8 @@
     const body = $(dialog, '.sf-palette-body');
     let timer = null, controller = null;
 
+    /* Note excerpts are Markdown; show the words without its markers (same as the Search page). */
+    const plainSnippet = (text) => text.replaceAll('**', '').replace(/(^|\s)(?:#{1,6}|[-*+])\s+/g, '$1· ').replace(/^(?:· )+|(?:· )+(?=· )/g, '');
     const row = ({ href, icon, title, snippet, meta = [], query = '' }) => {
       const link = document.createElement('a');
       link.className = 'sf-palette-row'; link.href = href; link.setAttribute('role', 'option');
@@ -1031,7 +1046,7 @@
           }
           data.results.forEach((item) => {
             const stamp = item.start != null ? `${Math.floor(item.start / 60)}:${String(Math.floor(item.start % 60)).padStart(2, '0')} · ` : '';
-            body.append(row({ href: item.href, icon: item.start != null ? 'play' : 'file-text', title: item.title, snippet: item.snippet ? `${stamp}${item.speaker ? `${item.speaker}: ` : ''}${item.snippet}` : '', meta: [formatWhen(item.start_time_ms), item.kind], query: value }));
+            body.append(row({ href: item.href, icon: item.start != null ? 'play' : 'file-text', title: item.title, snippet: item.snippet ? `${stamp}${item.speaker ? `${item.speaker}: ` : ''}${item.start == null ? plainSnippet(item.snippet) : item.snippet}` : '', meta: [formatWhen(item.start_time_ms), item.kind], query: value }));
           });
           const first = $(body, '.sf-palette-row'); first?.classList.add('sf-active');
         } catch (error) {

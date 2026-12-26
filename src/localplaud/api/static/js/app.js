@@ -188,7 +188,7 @@
   const darkQuery = matchMedia('(prefers-color-scheme: dark)');
   const syncAppearanceButtons = () => {
     const mode = document.documentElement.dataset.appearanceMode || 'system';
-    document.querySelectorAll('[data-appearance-set]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.appearanceSet === mode)));
+    document.querySelectorAll('[data-appearance-set]').forEach(button => button.setAttribute(button.getAttribute('role') === 'menuitemradio' ? 'aria-checked' : 'aria-pressed', String(button.dataset.appearanceSet === mode)));
   };
   lp.setAppearance = mode => {
     if (!['light', 'dark', 'system'].includes(mode)) mode = 'system';
@@ -1294,7 +1294,7 @@
       setTimeout(()=>{restoreScroll();if(!document.querySelector('[data-progressive-loader]'))pendingFileListScroll=null;},150);
       document.dispatchEvent(new CustomEvent('lp:navigated'));
     }});
-    document.addEventListener('htmx:responseError',()=>document.body.classList.remove('is-navigating'));
+    for(const name of ['htmx:responseError','htmx:sendError'])document.addEventListener(name,()=>document.body.classList.remove('is-navigating'));
     document.addEventListener('htmx:historyRestore',()=>{
       requestAnimationFrame(restoreScroll);setTimeout(restoreScroll,50);setTimeout(restoreScroll,150);
     });
@@ -1304,13 +1304,16 @@
     const finishAskRequest=(state,event,successful)=>{if(!state)return;const {forms,controls,status,target,question,focusTarget}=state;for(const form of forms)delete form.dataset.askBusy;for(const {control,disabled} of controls)control.disabled=disabled;target?.removeAttribute('aria-busy');if(successful){if(question?.isConnected)question.value='';if(status?.isConnected){status.textContent=window.localplaudT('Answer ready');status.classList.remove('error');}}else{if(status?.isConnected){status.textContent=[askErrorMessage(event.detail?.xhr),window.localplaudT('Check History before retrying to avoid a duplicate conversation.')].join(' ');status.classList.add('error');}requestAnimationFrame(()=>{(question?.isConnected?question:focusTarget?.isConnected?focusTarget:null)?.focus();});}};
     document.addEventListener('htmx:beforeRequest',event=>{const form=askFormFromEvent(event),xhr=event.detail?.xhr;if(!form||!xhr)return;const statusId=form.dataset.askStatus,forms=[...document.querySelectorAll('[data-ask-request]')].filter(candidate=>candidate.dataset.askStatus===statusId);if(forms.some(candidate=>candidate.dataset.askBusy==='true')){event.preventDefault();return;}const controls=forms.flatMap(candidate=>[...candidate.querySelectorAll('button[type="submit"],input[type="submit"]')]).map(control=>({control,disabled:control.disabled})),status=document.getElementById(statusId),target=event.detail?.target||document.querySelector(form.getAttribute('hx-target')),question=form.querySelector('[data-ask-question]'),focusTarget=question||form.querySelector('[type="submit"]');for(const candidate of forms)candidate.dataset.askBusy='true';for(const {control} of controls)control.disabled=true;askRequests.set(xhr,{forms,controls,status,target,question,focusTarget});if(status){status.textContent=window.localplaudT('Getting answer…');status.classList.remove('error');}target?.setAttribute('aria-busy','true');});
     document.addEventListener('htmx:afterRequest',event=>{const xhr=event.detail?.xhr,state=xhr?askRequests.get(xhr):null;if(!state)return;askRequests.delete(xhr);const successful=event.detail?.successful===true||(xhr.status>=200&&xhr.status<400);finishAskRequest(state,event,successful);});
-    document.addEventListener('htmx:responseError',event=>{
+    /* sendError: the server is unreachable. Without it the skeleton would pulse forever. */
+    for(const name of ['htmx:responseError','htmx:sendError'])document.addEventListener(name,event=>{
       if(event.detail?.elt?.matches?.('[data-progressive-loader]'))document.body.classList.add('progressive-failed');
     });
     document.addEventListener('click',event=>{
       if(!event.target.closest('[data-progressive-retry]'))return;
       document.body.classList.remove('progressive-failed');
-      const loader=document.querySelector('[data-progressive-loader]');if(loader)window.htmx.trigger(loader,'load');
+      /* htmx fires a load trigger once per element, so a fresh copy is what asks again. */
+      const loader=document.querySelector('[data-progressive-loader]');
+      if(loader){const next=document.importNode(loader,true);loader.replaceWith(next);window.htmx.process(next);}
     });
     document.addEventListener('htmx:beforeRequest',event=>{
       if(event.detail?.elt?.matches?.('[data-progressive-loader]'))document.body.classList.remove('progressive-failed');
