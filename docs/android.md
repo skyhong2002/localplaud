@@ -499,6 +499,10 @@ Choose a trusted destination, as document providers can include cloud storage.
 Quarantined copies may be incomplete. An incomplete receipt without a matching
 upload ID cannot authorize deletion.
 
+[Compare the browser approval and Android recovery screens](assets/screenshots/android-upload-review.webp)
+using synthetic test data. The account, workspace and session numbers should
+match on both screens.
+
 Android-grant imports record their upload channel and issuing session, and honor
 an explicitly supplied recording timestamp after validating it is not in the
 future. A missing recording timestamp still uses the ingest time.
