@@ -3,6 +3,7 @@ package org.localplaud.android;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.assertThrows;
 
 import java.net.URI;
 import java.time.Instant;
@@ -15,6 +16,18 @@ public class RecordingUploadApprovalTest {
         assertEquals(expires, RecordingUploadApproval.parseExpiry("2026-11-23T09:00:00+00:00"));
         assertEquals(expires, RecordingUploadApproval.parseExpiry("2026-11-23T09:00:00Z"));
         assertEquals(expires, RecordingUploadApproval.parseExpiry("2026-11-23T17:00:00+08:00"));
+    }
+
+    @Test
+    public void claimedWorkspaceMustMatchTokenBeforeReview() {
+        String token = "lpu1.4.2.1900000000." + "a".repeat(64);
+        assertThrows(IllegalArgumentException.class,
+                () -> new RecordingUploadApproval.Grant(token, "account:1:workspace:3", Instant.MAX));
+        RecordingUploadApproval.Grant grant = new RecordingUploadApproval.Grant(
+                token, "account:1:workspace:2", Instant.MAX);
+        assertEquals("1", grant.accountId);
+        assertEquals("2", grant.workspaceId);
+        assertEquals("4", grant.sessionId);
     }
 
     @Test

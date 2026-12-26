@@ -5,15 +5,21 @@ import android.system.Os;
 import android.system.OsConstants;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
+import java.io.EOFException;
 import java.io.FileDescriptor;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.UTFDataFormatException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryIteratorException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -32,7 +38,12 @@ final class RecordingUploadQueue {
             "mp3", "mp4", "m4a", "wav", "ogg", "opus", "webm", "flac", "aac", "amr"));
     private final Path directory;
     private final DirectorySync directorySync;
-    private Diagnostics lastDiagnostics = new Diagnostics(0, 0, 0);
+    private final OpenMetadata metadataReader;
+
+    interface OpenMetadata {
+        InputStream open(Path path) throws IOException;
+    }
+    private Diagnostics lastDiagnostics = new Diagnostics();
     final String captureScope;
 
     RecordingUploadQueue(Path privateDirectory, String captureScope) {
@@ -40,6 +51,12 @@ final class RecordingUploadQueue {
     }
 
     RecordingUploadQueue(Path privateDirectory, String captureScope, DirectorySync directorySync) {
+        this(privateDirectory, captureScope, directorySync, Files::newInputStream);
+    }
+
+    RecordingUploadQueue(Path privateDirectory, String captureScope, DirectorySync directorySync,
+            OpenMetadata metadataReader) {
+        this.metadataReader = metadataReader;
         requireIdentifier(captureScope);
         this.captureScope = captureScope;
         this.directorySync = directorySync;
@@ -64,18 +81,86 @@ final class RecordingUploadQueue {
     }
 
     static final class Diagnostics {
-        final int quarantined;
-        final int failed;
-        final int unavailable;
+        int quarantined;
+        int failed;
+        int unavailable;
+        final List<Retained> retained = new ArrayList<>();
 
-        Diagnostics(int quarantined, int failed, int unavailable) {
-            this.quarantined = quarantined;
-            this.failed = failed;
-            this.unavailable = unavailable;
+        void quarantine(Path folder) throws IOException {
+            BasicFileAttributes audio = isFolder(folder) ? attributes(folder.resolve("audio")) : null;
+            retained.add(new Retained(folder, null, audio != null && audio.isRegularFile() && audio.size() > 0));
+            quarantined++;
         }
 
         String summary() {
             return quarantined + " quarantined, " + failed + " failed, " + unavailable + " unavailable";
+        }
+    }
+
+    static final class Retained {
+        private final Path folder;
+        final Entry failed;
+        final boolean hasAudio;
+
+        private Retained(Path folder, Entry failed, boolean hasAudio) {
+            this.folder = folder;
+            this.failed = failed;
+            this.hasAudio = hasAudio;
+        }
+
+        String label() {
+            if (failed != null) {
+                return failed.filename + " · " + failed.uploadId.toString().substring(0, 8);
+            }
+            String id = folder.getFileName().toString().substring("quarantine-".length());
+            return id.substring(0, Math.min(12, id.length()));
+        }
+
+        boolean canRetry() {
+            return failed != null && failed.failureStatus != 409;
+        }
+    }
+
+    private void validate(Retained item) throws IOException {
+        if (!directory.equals(item.folder.getParent()) || !isFolder(item.folder)) {
+            throw new IOException("Wrong queue or missing recording");
+        }
+        if (item.failed != null) {
+            recoverMarkers(item.folder);
+            Entry current = read(item.folder);
+            if (!item.failed.uploadId.equals(current.uploadId)
+                    || !item.failed.failureStatus.equals(current.failureStatus)) {
+                throw new IOException("Recording status changed");
+            }
+        }
+    }
+
+    void requeue(Retained item) throws IOException {
+        synchronized (LOCK) {
+            validate(item);
+            if (!item.canRetry()) {
+                throw new IOException("Cannot retry this recording");
+            }
+            Files.deleteIfExists(item.folder.resolve("failed.partial"));
+            Files.delete(item.folder.resolve("failed"));
+            syncDirectory(item.folder);
+        }
+    }
+
+    void exportAudio(Retained item, OutputStream output) throws IOException {
+        synchronized (LOCK) {
+            validate(item);
+            Path audio = item.folder.resolve("audio");
+            if (!item.hasAudio || !regularFile(audio)) {
+                throw new IOException("Audio unavailable");
+            }
+            try (InputStream input = Files.newInputStream(audio, LinkOption.NOFOLLOW_LINKS)) {
+                byte[] buffer = new byte[64 * 1024];
+                int count;
+                while ((count = input.read(buffer)) != -1) {
+                    output.write(buffer, 0, count);
+                }
+            }
         }
     }
 
@@ -108,13 +193,17 @@ final class RecordingUploadQueue {
             createDirectoriesDurably(directory);
             String storageKey = digest(recordingKey);
             Path target = directory.resolve(storageKey);
-            if (!Files.exists(target)) {
+            if (attributes(directory.resolve("quarantine-" + storageKey)) != null) {
+                throw new IOException("Recording is quarantined");
+            }
+            if (attributes(target) == null) {
                 try (DirectoryStream<Path> paths = Files.newDirectoryStream(directory, "partial-*")) {
                     for (Path path : paths) {
                         Entry staged;
                         try {
+                            recoverMarkers(path);
                             staged = read(path);
-                        } catch (IOException error) {
+                        } catch (MalformedEntry error) {
                             continue;
                         }
                         if (storageKey.equals(staged.storageKey)) {
@@ -122,9 +211,11 @@ final class RecordingUploadQueue {
                             break;
                         }
                     }
+                } catch (DirectoryIteratorException error) {
+                    throw error.getCause();
                 }
             }
-            if (Files.exists(target)) {
+            if (attributes(target) != null) {
                 recoverMarkers(target);
                 syncDirectory(target);
                 syncDirectory(directory);
@@ -161,12 +252,13 @@ final class RecordingUploadQueue {
     List<Entry> pending() throws IOException {
         synchronized (LOCK) {
             List<Entry> entries = new ArrayList<>();
-            int quarantined = 0;
-            int failed = 0;
-            int unavailable = 0;
-            if (!Files.isDirectory(directory)) {
-                lastDiagnostics = new Diagnostics(0, 0, 0);
+            Diagnostics diagnostics = new Diagnostics();
+            if (attributes(directory) == null) {
+                lastDiagnostics = diagnostics;
                 return entries;
+            }
+            if (!isFolder(directory)) {
+                throw new IOException("Queue directory unavailable");
             }
             syncDirectory(directory);
             List<Path> folders = new ArrayList<>();
@@ -174,18 +266,20 @@ final class RecordingUploadQueue {
                 for (Path path : paths) {
                     folders.add(path);
                 }
+            } catch (DirectoryIteratorException error) {
+                throw error.getCause();
             }
             folders.sort(Path::compareTo);
             for (Path path : folders) {
                 String name = path.getFileName().toString();
-                if (name.startsWith("quarantine-")) {
-                    quarantined++;
-                    continue;
-                }
-                if (!name.startsWith("partial-") && !name.matches("[a-f0-9]{64}")) {
-                    continue;
-                }
                 try {
+                    if (name.startsWith("quarantine-")) {
+                        diagnostics.quarantine(path);
+                        continue;
+                    }
+                    if (!name.startsWith("partial-") && !name.matches("[a-f0-9]{64}")) {
+                        continue;
+                    }
                     recoverMarkers(path);
                     Entry entry = read(path);
                     if (name.startsWith("partial-")) {
@@ -197,23 +291,29 @@ final class RecordingUploadQueue {
                         deleteAcknowledgedAudio(path.resolve("audio"));
                         syncDirectory(path);
                     } else if (entry.failureStatus != null) {
-                        failed++;
+                        diagnostics.failed++;
+                        diagnostics.retained.add(new Retained(path, entry, true));
                     } else {
                         entries.add(entry);
                     }
-                } catch (DurabilityException error) {
-                    unavailable++;
-                } catch (IOException error) {
+                } catch (MalformedEntry error) {
                     try {
-                        quarantine(path);
-                        quarantined++;
+                        diagnostics.quarantine(quarantine(path));
                     } catch (IOException quarantineError) {
-                        unavailable++;
+                        diagnostics.unavailable++;
                     }
+                } catch (IOException error) {
+                    diagnostics.unavailable++;
                 }
             }
-            lastDiagnostics = new Diagnostics(quarantined, failed, unavailable);
+            lastDiagnostics = diagnostics;
             return entries;
+        }
+    }
+
+    Diagnostics lastScan() {
+        synchronized (LOCK) {
+            return lastDiagnostics;
         }
     }
 
@@ -289,29 +389,64 @@ final class RecordingUploadQueue {
         }
     }
 
+    // Files.exists/isRegularFile also return false for I/O errors. Never mistake an
+    // unreadable receipt or rejection for an absent marker and resend its audio.
+    private static BasicFileAttributes attributes(Path path) throws IOException {
+        try {
+            return Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        } catch (NoSuchFileException absent) {
+            return null;
+        }
+    }
+
+    private static boolean regularFile(Path path) throws IOException {
+        BasicFileAttributes attrs = attributes(path);
+        return attrs != null && attrs.isRegularFile();
+    }
+
+    private static boolean isFolder(Path path) throws IOException {
+        BasicFileAttributes attrs = attributes(path);
+        return attrs != null && attrs.isDirectory();
+    }
+
+    private static final class MalformedEntry extends IOException {
+        MalformedEntry(String message) {
+            super(message);
+        }
+    }
+
     private void recoverMarkers(Path folder) throws IOException {
-        if (!Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)
-                || !Files.isRegularFile(folder.resolve("entry"), LinkOption.NOFOLLOW_LINKS)) {
+        if (!isFolder(folder)
+                || !regularFile(folder.resolve("entry"))) {
             return;
         }
         String uploadId;
-        try (DataInputStream metadata = new DataInputStream(Files.newInputStream(folder.resolve("entry")))) {
+        try (DataInputStream metadata = new DataInputStream(metadataReader.open(folder.resolve("entry")))) {
             uploadId = metadata.readUTF();
+        } catch (EOFException | UTFDataFormatException error) {
+            throw new MalformedEntry("Invalid queued upload ID");
         }
         for (String name : new String[]{"receipt", "failed"}) {
             Path partial = folder.resolve(name + ".partial");
             Path target = folder.resolve(name);
-            if (Files.exists(target) || !Files.isRegularFile(partial, LinkOption.NOFOLLOW_LINKS)) {
+            if (attributes(target) != null || attributes(partial) == null) {
                 continue;
             }
+            if (!regularFile(partial)) {
+                throw new MalformedEntry("Invalid staged marker");
+            }
             boolean valid;
-            try (DataInputStream marker = new DataInputStream(Files.newInputStream(partial))) {
+            try (DataInputStream marker = new DataInputStream(metadataReader.open(partial))) {
                 String value = marker.readUTF();
                 valid = "receipt".equals(name) ? value.matches("local-sync-[0-9a-f]{32}")
                         : isPermanentFailure(Integer.parseInt(value));
                 valid = valid && uploadId.equals(marker.readUTF()) && marker.read() == -1;
-            } catch (IOException | IllegalArgumentException error) {
-                continue;
+            } catch (EOFException | UTFDataFormatException | IllegalArgumentException error) {
+                valid = false;
+            }
+            // A torn rejection may have been a conflict. Never retry it as pending.
+            if (!valid && "failed".equals(name)) {
+                throw new MalformedEntry("Incomplete staged upload failure");
             }
             if (valid) {
                 syncFile(partial);
@@ -321,16 +456,16 @@ final class RecordingUploadQueue {
         }
     }
 
-    private static Entry read(Path folder) throws IOException {
-        if (!Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)
-                || !Files.isRegularFile(folder.resolve("entry"), LinkOption.NOFOLLOW_LINKS)) {
-            throw new IOException("Invalid queued recording directory");
+    private Entry read(Path folder) throws IOException {
+        if (!isFolder(folder)
+                || !regularFile(folder.resolve("entry"))) {
+            throw new MalformedEntry("Invalid queued recording directory");
         }
-        try (DataInputStream metadata = new DataInputStream(Files.newInputStream(folder.resolve("entry")))) {
+        try (DataInputStream metadata = new DataInputStream(metadataReader.open(folder.resolve("entry")))) {
             UUID uploadId = UUID.fromString(metadata.readUTF());
             String filename = metadata.readUTF();
             if (!validFilename(filename)) {
-                throw new IOException("Invalid queued recording filename");
+                throw new MalformedEntry("Invalid queued recording filename");
             }
             long expectedBytes = -1;
             String storageKey = digest(uploadId.toString());
@@ -339,47 +474,47 @@ final class RecordingUploadQueue {
                 storageKey = metadata.readUTF();
                 if (expectedBytes <= 0 || expectedBytes > MAX_AUDIO_BYTES
                         || !storageKey.matches("[a-f0-9]{64}") || metadata.read() != -1) {
-                    throw new IOException("Invalid queued recording metadata");
+                    throw new MalformedEntry("Invalid queued recording metadata");
                 }
             }
             Path receipt = folder.resolve("receipt");
-            if (Files.exists(receipt)) {
-                if (!Files.isRegularFile(receipt, LinkOption.NOFOLLOW_LINKS)) {
-                    throw new IOException("Invalid saved upload receipt");
+            if (attributes(receipt) != null) {
+                if (!regularFile(receipt)) {
+                    throw new MalformedEntry("Invalid saved upload receipt");
                 }
-                try (DataInputStream sent = new DataInputStream(Files.newInputStream(receipt))) {
+                try (DataInputStream sent = new DataInputStream(metadataReader.open(receipt))) {
                     String receiptId = sent.readUTF();
                     if (!receiptId.matches("local-sync-[0-9a-f]{32}")
-                            || (sent.available() > 0 && !uploadId.toString().equals(sent.readUTF()))
+                            || !uploadId.toString().equals(sent.readUTF())
                             || sent.read() != -1) {
-                        throw new IOException("Invalid saved upload receipt");
+                        throw new MalformedEntry("Invalid saved upload receipt");
                     }
                     return new Entry(uploadId, filename, null, receiptId, null, storageKey);
                 }
             }
             Path audio = folder.resolve("audio");
-            if (!Files.isRegularFile(audio, LinkOption.NOFOLLOW_LINKS) || Files.size(audio) <= 0
+            if (!regularFile(audio) || Files.size(audio) <= 0
                     || Files.size(audio) > MAX_AUDIO_BYTES
                     || (expectedBytes != -1 && Files.size(audio) != expectedBytes)) {
-                throw new IOException("Queued audio is missing or incomplete");
+                throw new MalformedEntry("Queued audio is missing or incomplete");
             }
             Integer failureStatus = null;
             Path failure = folder.resolve("failed");
-            if (Files.exists(failure)) {
-                if (!Files.isRegularFile(failure, LinkOption.NOFOLLOW_LINKS)) {
-                    throw new IOException("Invalid saved upload failure");
+            if (attributes(failure) != null) {
+                if (!regularFile(failure)) {
+                    throw new MalformedEntry("Invalid saved upload failure");
                 }
-                try (DataInputStream failed = new DataInputStream(Files.newInputStream(failure))) {
+                try (DataInputStream failed = new DataInputStream(metadataReader.open(failure))) {
                     failureStatus = Integer.parseInt(failed.readUTF());
                     if (!isPermanentFailure(failureStatus)
                             || !uploadId.toString().equals(failed.readUTF()) || failed.read() != -1) {
-                        throw new IOException("Invalid saved upload failure");
+                        throw new MalformedEntry("Invalid saved upload failure");
                     }
                 }
             }
             return new Entry(uploadId, filename, audio, null, failureStatus, storageKey);
-        } catch (IllegalArgumentException error) {
-            throw new IOException("Invalid queued recording metadata", error);
+        } catch (EOFException | UTFDataFormatException | IllegalArgumentException error) {
+            throw new MalformedEntry("Invalid queued recording metadata");
         }
     }
 
@@ -393,19 +528,17 @@ final class RecordingUploadQueue {
         }
     }
 
-    private void quarantine(Path path) throws IOException {
-        Path target = directory.resolve("quarantine-" + UUID.randomUUID());
+    private Path quarantine(Path path) throws IOException {
+        // Reserve the original recording key so rediscovery cannot mint a new upload ID.
+        Path target = directory.resolve("quarantine-" + path.getFileName());
         Files.move(path, target, StandardCopyOption.ATOMIC_MOVE);
         syncDirectory(directory);
-        if (Files.isDirectory(target, LinkOption.NOFOLLOW_LINKS)) {
-            writeMetadata(target.resolve("diagnostic"), "Queued recording is incomplete or invalid; audio retained");
-            syncDirectory(target);
-        }
+        return target;
     }
 
     private Path publishStaging(Path staging, Entry entry) throws IOException {
         Path target = directory.resolve(entry.storageKey);
-        if (Files.exists(target)) {
+        if (attributes(target) != null) {
             throw new IOException("Conflicting staged recording");
         }
         if (entry.audio != null) {
@@ -427,7 +560,7 @@ final class RecordingUploadQueue {
     }
 
     private void createDirectoriesDurably(Path path) throws IOException {
-        if (!Files.exists(path)) {
+        if (attributes(path) == null) {
             createDirectoriesDurably(path.getParent());
             Files.createDirectory(path);
         }

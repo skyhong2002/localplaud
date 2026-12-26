@@ -485,7 +485,20 @@ Directory entries are flushed before acknowledging durable staging or receipts.
 Malformed entries are isolated without deleting their audio or blocking valid
 entries. Permanent HTTP rejections are retained for review; transient failures
 remain pending, and expired authorization stops the batch. The Debug upload
-status reports uploaded, retryable, retained, and unreadable entry counts.
+screen separates claiming a grant from sending audio. Match the origin, account,
+workspace and issuing browser session with the browser page before confirming.
+After a restart, authorize the same account and workspace again. Logging out of
+the issuing browser session or revoking it invalidates the grant on the server.
+
+Use **Check storage again** after a temporary read or sync failure. A normal
+scan retries the read in place. For HTTP 413, 415 or 422, resolve the rejection
+first, return the item to pending, then explicitly upload with its original ID.
+HTTP 409 conflicts and quarantined items cannot be requeued. **Save a copy**
+uses the Android document picker and leaves the original in private storage.
+Choose a trusted destination, as document providers can include cloud storage.
+Quarantined copies may be incomplete. An incomplete receipt without a matching
+upload ID cannot authorize deletion.
+
 Android-grant imports record their upload channel and issuing session, and honor
 an explicitly supplied recording timestamp after validating it is not in the
 future. A missing recording timestamp still uses the ingest time.
