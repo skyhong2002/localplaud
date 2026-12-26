@@ -57,6 +57,60 @@ def test_retry_schedule_is_exponential_and_bounded(monkeypatch, tmp_path):
     assert row.pipeline_next_retry_at is None and row.pipeline_last_failure_at is None
 
 
+@pytest.mark.parametrize("recheck", [False, True], ids=["rank", "dispatch-recheck"])
+def test_pending_scan_bounds_live_rows_and_skips_recording_payloads(monkeypatch, tmp_path, recheck):
+    settings = _reset(monkeypatch, tmp_path)
+    from sqlalchemy import event
+
+    import localplaud.worker.pipeline as pipeline
+    from localplaud.db.models import FileStatus, PlaudFile, Transcript
+    from localplaud.db.session import get_engine, session_scope
+
+    with session_scope() as session:
+        for i in range(257):
+            session.add(
+                PlaudFile(
+                    id=f"candidate-{i}",
+                    status=FileStatus.downloaded if recheck else FileStatus.error,
+                    start_time_ms=i,
+                    audio_path=None if recheck else "unused.wav",
+                    transcripts=[Transcript(provider="test", segments=[{"text": "x" * 4096}])],
+                )
+            )
+    queries = []
+    live = []
+    dispatched = []
+
+    def trace(conn, cursor, statement, parameters, context, executemany):
+        queries.append(statement)
+
+    def loaded(row, context):
+        live.append(len(context.session.identity_map))
+
+    monkeypatch.setattr(pipeline, "process_file", lambda fid, *a, **kw: dispatched.append(fid))
+    event.listen(get_engine(), "before_cursor_execute", trace)
+    event.listen(PlaudFile, "load", loaded)
+    try:
+        if recheck:
+            with session_scope() as session:
+                # No eligible download, so the recheck must inspect every batch.
+                assert not pipeline.new_recordings_waiting(session, settings, datetime.now(UTC))
+        else:
+            assert pipeline.process_pending(settings, limit=1) == 1
+            assert dispatched == ["candidate-256"]
+    finally:
+        event.remove(PlaudFile, "load", loaded)
+        event.remove(get_engine(), "before_cursor_execute", trace)
+
+    assert max(live) < 257
+    assert len(queries) < 32
+    assert not any(
+        field in query
+        for query in queries
+        for field in ("transcripts.segments", "transcripts.text", "plaud_files.raw")
+    )
+
+
 def test_pending_queue_prioritizes_fresh_and_only_due_retries(monkeypatch, tmp_path):
     settings = _reset(monkeypatch, tmp_path)
     import localplaud.worker.pipeline as pipeline
