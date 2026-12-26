@@ -8,6 +8,7 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.channels.FileChannel;
@@ -255,6 +256,116 @@ public class RecordingUploadQueueTest {
         assertArrayEquals(AUDIO, Files.readAllBytes(failed.audio));
         assertEquals(1, reopened.diagnostics().failed);
         assertEquals(RECEIPT, enqueue(reopened).receiptId);
+    }
+
+    @Test
+    public void readFaultRetainsIdentityAndAllowsOtherEntriesToProceed() throws IOException {
+        Path root = temporary.newFolder().toPath();
+        RecordingUploadQueue owner = queue(root, "workspace-1");
+        RecordingUploadQueue.Entry saved = enqueue(owner);
+        RecordingUploadQueue.Entry valid = owner.enqueue("ok", "ok.wav", AUDIO.length,
+                () -> new ByteArrayInputStream(AUDIO));
+        RecordingUploadQueue faulty = new RecordingUploadQueue(root, "workspace-1",
+                RecordingUploadQueueTest::syncDirectory, path -> {
+                    if (path.equals(saved.audio.resolveSibling("entry"))) {
+                        throw new IOException("EIO");
+                    }
+                    return Files.newInputStream(path);
+                });
+        assertEquals(valid.uploadId, faulty.pending().get(0).uploadId);
+        assertEquals(1, faulty.diagnostics().unavailable);
+        assertEquals(0, faulty.diagnostics().quarantined);
+        assertArrayEquals(AUDIO, Files.readAllBytes(saved.audio));
+        RecordingUploadQueue reopened = queue(root, "workspace-1");
+        assertEquals(saved.uploadId, enqueue(reopened).uploadId);
+        assertEquals(2, reopened.pending().size());
+    }
+
+    @Test
+    public void interruptedConflictWithoutUploadIdIsExportOnly() throws IOException {
+        Path root = temporary.newFolder().toPath();
+        RecordingUploadQueue.Entry saved = enqueue(queue(root, "workspace-1"));
+        try (DataOutputStream marker = new DataOutputStream(
+                Files.newOutputStream(saved.audio.resolveSibling("failed.partial")))) {
+            marker.writeUTF("409");
+        }
+        RecordingUploadQueue reopened = queue(root, "workspace-1");
+        assertTrue(reopened.pending().isEmpty());
+        RecordingUploadQueue.Retained item = reopened.diagnostics().retained.get(0);
+        assertFalse(item.canRetry());
+        ByteArrayOutputStream exported = new ByteArrayOutputStream();
+        reopened.exportAudio(item, exported);
+        assertArrayEquals(AUDIO, exported.toByteArray());
+    }
+
+    @Test
+    public void unreadableStagedConflictIsNeverResent() throws IOException {
+        Path root = temporary.newFolder().toPath();
+        RecordingUploadQueue owner = queue(root, "workspace-1");
+        RecordingUploadQueue.Entry saved = enqueue(owner);
+        owner.markFailed(saved, 409);
+        Path partial = saved.audio.resolveSibling("failed.partial");
+        Files.move(saved.audio.resolveSibling("failed"), partial);
+        RecordingUploadQueue faulty = new RecordingUploadQueue(root, "workspace-1",
+                RecordingUploadQueueTest::syncDirectory, path -> {
+                    if (path.equals(partial)) {
+                        throw new IOException("EIO");
+                    }
+                    return Files.newInputStream(path);
+                });
+        assertTrue(faulty.pending().isEmpty());
+        assertEquals(1, faulty.diagnostics().unavailable);
+        RecordingUploadQueue.Retained item = owner.diagnostics().retained.get(0);
+        assertEquals(Integer.valueOf(409), item.failed.failureStatus);
+        assertFalse(item.canRetry());
+        assertThrows(IOException.class, () -> owner.requeue(item));
+        assertTrue(owner.pending().isEmpty());
+        ByteArrayOutputStream exported = new ByteArrayOutputStream();
+        owner.exportAudio(item, exported);
+        assertArrayEquals(AUDIO, exported.toByteArray());
+        assertArrayEquals(AUDIO, Files.readAllBytes(saved.audio));
+    }
+
+    @Test
+    public void recoveryIsExplicitAndBoundToTheOriginalQueueAndFailure() throws IOException {
+        Path root = temporary.newFolder().toPath();
+        RecordingUploadQueue owner = queue(root, "workspace-1");
+        RecordingUploadQueue.Entry saved = enqueue(owner);
+        owner.markFailed(saved, 415);
+        RecordingUploadQueue reopened = queue(root, "workspace-1");
+        RecordingUploadQueue.Retained item = reopened.diagnostics().retained.get(0);
+        assertTrue(item.canRetry());
+        RecordingUploadQueue other = queue(root, "workspace-2");
+        assertThrows(IOException.class, () -> other.requeue(item));
+        assertThrows(IOException.class, () -> other.exportAudio(item, new ByteArrayOutputStream()));
+        assertTrue(reopened.pending().isEmpty());
+        reopened.requeue(item);
+        assertEquals(saved.uploadId, owner.pending().get(0).uploadId);
+        assertArrayEquals(AUDIO, Files.readAllBytes(saved.audio));
+        owner.markFailed(saved, 409);
+        assertThrows(IOException.class, () -> reopened.requeue(item));
+        assertTrue(reopened.pending().isEmpty());
+    }
+
+    @Test
+    public void truncatedReceiptRequiresReviewAndPreservesExportAcrossRestart() throws IOException {
+        Path root = temporary.newFolder().toPath();
+        RecordingUploadQueue owner = queue(root, "workspace-1");
+        RecordingUploadQueue.Entry saved = enqueue(owner);
+        try (DataOutputStream marker = new DataOutputStream(Files.newOutputStream(saved.audio.resolveSibling("receipt")))) {
+            marker.writeUTF(RECEIPT);
+        }
+        assertTrue(owner.pending().isEmpty());
+        RecordingUploadQueue reopened = queue(root, "workspace-1");
+        RecordingUploadQueue.Retained item = reopened.diagnostics().retained.get(0);
+        assertNull(item.failed);
+        assertTrue(item.hasAudio);
+        assertThrows(IOException.class, () -> reopened.requeue(item));
+        assertThrows(IOException.class, () -> enqueue(reopened));
+        ByteArrayOutputStream exported = new ByteArrayOutputStream();
+        reopened.exportAudio(item, exported);
+        assertArrayEquals(AUDIO, exported.toByteArray());
+        assertTrue(reopened.diagnostics().retained.get(0).hasAudio);
     }
 
     private static RecordingUploadQueue queue(Path root, String scope) {

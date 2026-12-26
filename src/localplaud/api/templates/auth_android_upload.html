@@ -4,6 +4,8 @@
 <section class="auth-card" aria-labelledby="android-approval-title">
   <div class="eyebrow">localplaud for Android</div>
   <h1 id="android-approval-title">{% if approved %}已核准錄音上傳{% else %}授權 Android 錄音上傳{% endif %}</h1>
+  <p>帳號 #{{ account_user.id }} · 工作區 #{{ request.state.workspace_id }} · 瀏覽器工作階段 #{{ request.state.account_session.id }}</p>
+  <p>請在 App 核對這三個編號。登出這次瀏覽器工作階段或撤銷它，就會停用上傳授權。</p>
   {% if approved %}
     <p class="sub">請回到 localplaud App 領取授權。未領取的授權會在 5 分鐘內失效。</p>
   {% else %}
