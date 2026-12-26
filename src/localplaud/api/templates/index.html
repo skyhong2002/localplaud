@@ -187,7 +187,7 @@
   {% if filter_count and files %}
   <ul class="active-filters" aria-label="{{ t('Active filters') }}">
     {% if q %}<li><a class="chip" href="{{ liburl() | replace('&amp;q=' ~ (q | urlencode), '') }}">{{ t('Search') }} · {{ q }} {{ icon('x', 'xs') }}</a></li>{% endif %}
-    {% if lib.state %}<li><a class="chip" href="{{ liburl(state='') }}">{{ t('State') }} · {{ t('Needs attention') if lib.state == 'attention' else t(lib.state) }} {{ icon('x', 'xs') }}</a></li>{% endif %}
+    {% if lib.state %}<li><a class="chip" href="{{ liburl(state='') }}">{{ t('State') }} · {{ t(state_words.get(lib.state, lib.state)) }} {{ icon('x', 'xs') }}</a></li>{% endif %}
     {% if active_scene %}<li><a class="chip" href="{{ liburl(scene='') }}">{{ t('Source') }} · {{ t(active_scene.label) }} {{ icon('x', 'xs') }}</a></li>{% endif %}
     {% if active_folder %}<li><a class="chip" href="{{ liburl(folder='') }}">{{ t('Folder') }} · {{ active_folder.name }} {{ icon('x', 'xs') }}</a></li>{% endif %}
     {% if active_tag %}<li><a class="chip" href="{{ liburl(tag='') }}">{{ t('Tag') }} · {{ active_tag.name }} {{ icon('x', 'xs') }}</a></li>{% endif %}
@@ -200,8 +200,9 @@
   {# Recordings stop here once automatic retries run out; offer one obvious way
      to resume them all. Only on the bare state view, so the count is exact. #}
   {% set retry_statuses = ['error', 'partial'] if lib.state == 'attention' else ([lib.state] if lib.state in attention_states else []) %}
-  {% if retry_statuses and attention_retry_total > 0 and lib.view == 'all' and filter_count == 1 %}
-  <div class="library-banner attention-retry" id="attention-retry">{{ icon('alert') }}<span class="attention-retry-copy"><strong>{{ attention_retry_total }} {{ t('recordings did not finish processing') }}</strong> {{ t('Reprocessing reruns only the failed or unfinished steps; finished speech recognition is not redone.') }}<span class="attention-retry-status" id="attention-retry-status" role="status" aria-live="polite"></span></span><button class="btn btn-sm" type="button" id="attention-retry-button" data-statuses="{{ retry_statuses | join(',') }}">{{ icon('refresh', 'sm') }}{{ t('Reprocess all') }}</button></div>
+  {% if retry_statuses and bulk_retry.ready and lib.view == 'all' and filter_count == 1 %}
+  {% set one_by_one = bulk_retry.stopped + bulk_retry.no_audio + bulk_retry.processing %}
+  <div class="library-banner attention-retry" id="attention-retry">{{ icon('alert') }}<span class="attention-retry-copy"><strong>{% if one_by_one %}{{ t('{count} of {total} recordings can be reprocessed together.').replace('{count}', bulk_retry.ready|string).replace('{total}', pagination.total|string) }}{% else %}{{ bulk_retry.ready }} {{ t('recordings did not finish processing') }}{% endif %}</strong>{% if bulk_retry.stopped %} {{ t('{count} may have stopped: open each one to confirm and retry.').replace('{count}', bulk_retry.stopped|string) }}{% endif %}{% if bulk_retry.no_audio %} {{ t('{count} have no local audio and are left out.').replace('{count}', bulk_retry.no_audio|string) }}{% endif %}{% if bulk_retry.processing %} {{ t('{count} are being processed now.').replace('{count}', bulk_retry.processing|string) }}{% endif %} {{ t('Reprocessing reruns only the failed or unfinished steps; finished speech recognition is not redone.') }}<span class="attention-retry-status" id="attention-retry-status" role="status" aria-live="polite"></span></span><button class="btn btn-sm" type="button" id="attention-retry-button" data-statuses="{{ retry_statuses | join(',') }}">{{ icon('refresh', 'sm') }}{{ t('Reprocess these {count}').replace('{count}', bulk_retry.ready|string) if one_by_one else t('Reprocess all') }}</button></div>
   {% endif %}
 
   {% if lib.view == 'trash' %}
@@ -218,7 +219,7 @@
       {% if lib.view == 'uncategorized' and not filter_count %}<p class="empty-body">{{ t('Every recording is in a folder or tagged.') }}</p>{% endif %}
       <ul class="active-filter-list" aria-label="{{ t('Active filters') }}">
         {% if q %}<li>{{ t('Search') }} · {{ q }}</li>{% endif %}
-        {% if lib.state %}<li>{{ t('State') }} · {{ t('Needs attention') if lib.state == 'attention' else t(lib.state) }}</li>{% endif %}
+        {% if lib.state %}<li>{{ t('State') }} · {{ t(state_words.get(lib.state, lib.state)) }}</li>{% endif %}
         {% if active_scene %}<li>{{ t('Source') }} · {{ t(active_scene.label) }}</li>{% endif %}
         {% if active_folder %}<li>{{ t('Folder') }} · {{ active_folder.name }}</li>{% endif %}
         {% if active_tag %}<li>{{ t('Tag') }} · {{ active_tag.name }}</li>{% endif %}

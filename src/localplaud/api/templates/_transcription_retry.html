@@ -1,4 +1,6 @@
-<div data-retry-body data-tier="{{ retry.tier or 'working' }}" data-file-status="{{ retry.file_status or '' }}" data-file-status-label="{{ t(retry.file_status_label) if retry.file_status_label else '' }}" data-needs-attention="{{ 'true' if retry.file_needs_attention else 'false' }}" data-retry-scheduled="{{ 'true' if retry.retry_scheduled else 'false' }}" data-raw-version="{{ retry.published_raw_version or '' }}" data-active="{{ 'true' if retry.active else 'false' }}" data-poll="{{ 'true' if retry.poll else 'false' }}" data-has-intent="{{ 'true' if retry.intent_id else 'false' }}" data-has-transcript="{{ 'true' if retry.has_transcript else 'false' }}">
+{# The same reading of the recording as the header badge, so a refresh never renames it. #}
+{% set badge = status_view(f|default({}), retry) if retry else {} %}
+<div data-retry-body data-badge-state="{{ badge.state or '' }}" data-badge-label="{{ t(badge.label) if badge.label else '' }}" data-tier="{{ retry.tier or 'working' }}" data-file-status="{{ retry.file_status or '' }}" data-needs-attention="{{ 'true' if retry and (badge.state == 'stalled' or retry.file_needs_attention) else 'false' }}" data-retry-scheduled="{{ 'true' if retry.retry_scheduled else 'false' }}" data-raw-version="{{ retry.published_raw_version or '' }}" data-active="{{ 'true' if retry.active else 'false' }}" data-poll="{{ 'true' if retry.poll else 'false' }}" data-has-intent="{{ 'true' if retry.intent_id else 'false' }}" data-has-transcript="{{ 'true' if retry.has_transcript else 'false' }}">
   {% if retry %}
   <div class="transcription-retry-result" data-retry-announcement>
     {% if retry.status == 'completed' %}{{ t('Transcription completed') }}
@@ -90,7 +92,7 @@
     {% if smaller %}
     <fieldset class="retry-models">
       <legend>{{ t('Retry with a smaller model') }}</legend>
-      {% for model in smaller %}<label><input type="radio" name="model" value="{{ model }}"{% if loop.first %} checked{% endif %}><span><strong>{{ model.split('/')[-1] }}</strong> <span class="sub">{{ t('Needs about a third of the memory; slightly less accurate') if loop.first and smaller|length > 1 else t('Needs the least memory; clearly less accurate') }}</span></span></label>{% endfor %}
+      {% for model in smaller %}<label><input type="radio" id="retry-model-{{ model.split('/')[-1] }}" name="model" value="{{ model }}"{% if loop.first %} checked{% endif %}><span><strong>{{ model.split('/')[-1] }}</strong> <span class="sub">{{ t('Needs about a third of the memory; slightly less accurate') if loop.first and smaller|length > 1 else t('Needs the least memory; clearly less accurate') }}</span></span></label>{% endfor %}
       <p class="sub">{{ t('Only this retry uses it. The first use downloads the model, and you can transcribe again later with the original one.') }}</p>
     </fieldset>
     <button id="retry-smaller" type="submit" class="btn">{{ t('Retry with the smaller model') }}</button>

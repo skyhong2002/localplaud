@@ -119,10 +119,32 @@ def test_stopped_run_header_and_card_use_the_same_word(monkeypatch, tmp_path):
     assert 'data-tier="attention"' in section[: section.index(">")]
 
 
+@pytest.mark.parametrize("minutes", [4, 180])
+def test_a_refresh_keeps_the_header_words_of_a_stopped_run(monkeypatch, tmp_path, minutes):
+    """The card polls every few seconds; it must hand the header what the page said."""
+    from html import unescape
+
+    c = _client(monkeypatch, tmp_path)
+    _seed(leased=False, started_at=datetime.now(UTC) - timedelta(minutes=minutes), duration_ms=600_000)
+    page = c.get("/file/asr").text
+    header = page.split('id="recording-state-label"', 1)[1].split("</span>", 1)[0]
+    card = c.get("/file/asr/transcription-retry?include_details=true").text
+    attribute = lambda name: unescape(card.split(f'{name}="', 1)[1].split('"', 1)[0])  # noqa: E731
+    assert attribute("data-badge-label") == header.rsplit(">", 1)[1]
+    assert f'data-state="{attribute("data-badge-state")}"' in header
+    assert attribute("data-needs-attention") == "true"
+    # The other poller only knows "processing" and must not overwrite that.
+    assert "!['attention','failed'].includes(stateLabel.dataset.tier)" in page
+
+
 @pytest.mark.parametrize(
     ("f", "retry", "tier", "state", "label"),
     [
         ({"status": "processing", "stalled_stage": "transcribe"}, None, "attention", "stalled", "May have stopped"),
+        # An accepted retry that has not started replaces the run that stopped.
+        ({"status": "processing", "stalled_stage": "transcribe"},
+         {"status": "queued", "file_status": "downloaded", "file_status_label": "Waiting for processing"},
+         "working", "downloaded", "Waiting for processing"),
         ({"status": "error"}, {"failed": True, "status": "retry_failed", "file_status": "error"},
          "failed", "error", "Transcription failed"),
         ({"status": "processing", "transcribe_started_ms": 1}, None, "working", "processing", "Transcribing…"),

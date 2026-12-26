@@ -1247,7 +1247,11 @@
         if (!body.isEqualNode(updated)) {
           const focused = body.contains(document.activeElement) ? document.activeElement : null;
           const replacement = focused?.id && updated.querySelector('#' + CSS.escape(focused.id));
+          // Keep the model someone has picked: a refresh must not change what they are about to retry with.
+          const picked = body.querySelector('input[name="model"]:checked')?.value;
           body.replaceWith(updated);
+          const sameModel = [...updated.querySelectorAll('input[name="model"]')].find(radio => radio.value === picked);
+          if (sameModel) sameModel.checked = true;
           body = updated;
           if (updated.dataset.tier) retryPanel.dataset.tier = updated.dataset.tier;
           if (focused) (replacement || retryPanel.querySelector('h2')).focus({preventScroll:true});
@@ -1271,7 +1275,7 @@
           }
         }
         if (body.dataset.fileStatus) {
-          syncRecordingStatus(body.dataset.fileStatus, body.dataset.fileStatusLabel,
+          syncRecordingStatus(body.dataset.badgeState, body.dataset.badgeLabel,
             body.dataset.needsAttention === 'true', body.dataset.retryScheduled === 'true');
           const hasIntent = body.dataset.hasIntent === 'true';
           recordingShell.querySelectorAll('[data-general-reprocess]').forEach(button => {
@@ -1373,8 +1377,8 @@
       }
       if(status&&pendingStates.includes(status)){
         if(progressEmpty&&!progressEmpty.hasAttribute('data-static-title'))document.getElementById('generation-progress-title').textContent=friendly(status);
-        // A run judged stalled keeps saying so; the card below says the same.
-        if(stateLabel&&stateLabel.dataset.state!=='stalled')stateLabel.textContent=friendly(status);
+        // A run judged stopped keeps saying so while the card below offers its retry.
+        if(stateLabel&&!['attention','failed'].includes(stateLabel.dataset.tier))stateLabel.textContent=friendly(status);
         statusTimer=setTimeout(tick,2500);
         return;
       }

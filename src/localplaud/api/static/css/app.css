@@ -1071,7 +1071,8 @@ body.progressive-failed .progressive-shell * { animation: none; }
   .skeleton-player { grid-template-columns: 38px 1fr; } .skeleton-time { display: none; }
   /* rows become two-line app rows */
   .library-head, .active-filters, .library-banner, .pagination { padding-left: 0; margin-left: 0; }
-  .library-banner.attention-retry { flex-wrap: wrap; }
+  .library-banner.attention-retry { flex-wrap: wrap; align-items: flex-start; }
+  .attention-retry-copy { flex-basis: calc(100% - 28px); }
   .attention-retry .btn { margin-left: 28px; }
   .library-head { padding-right: 0; }
   .file-table-head { display: none; }

@@ -778,7 +778,8 @@ def _status_view(f, retry=None) -> dict:
     get = retry.get if isinstance(retry, dict) else (lambda _key, default=None: default)
     file_status = get("file_status") or f.get("status")
     stalled = f.get("stalled_stage")
-    if stalled:
+    # A retry that was accepted but has not started yet replaces the stopped run.
+    if stalled and get("status") != "queued":
         title = "Transcription may have stopped" if stalled == "transcribe" else "Note generation may have stopped"
         return {"tier": "attention", "state": "stalled", "label": "May have stopped", "title": title}
     if file_status == "error" and get("status") != "interrupted":
@@ -792,6 +793,34 @@ def _status_view(f, retry=None) -> dict:
     if tier is None:
         tier = "attention" if get("file_needs_attention", file_status in {"partial", "degraded"}) else "working"
     return {"tier": tier, "state": file_status, "label": label, "title": label}
+
+
+def _status_facts(recording: PlaudFile) -> dict:
+    """What `_status_view` judges a recording by, read the same way for the
+    page and for the card that keeps refreshing on it."""
+    started = {
+        run.stage: _epoch_ms(run.started_at)
+        for run in recording.stage_runs
+        if run.status == StageStatus.running
+    }
+    return {
+        "status": recording.status.value,
+        "transcribe_started_ms": started.get(StageName.transcribe),
+        "stalled_stage": _stalled_stage(
+            recording.status.value,
+            recording.duration_ms,
+            started.get(StageName.transcribe),
+            started.get(StageName.summarize),
+        ),
+        "failed_stage": next(
+            (
+                run.stage.value
+                for run in sorted(recording.stage_runs, key=lambda run: run.id)
+                if run.status == StageStatus.failed
+            ),
+            None,
+        ) if recording.status == FileStatus.error else None,
+    }
 
 
 templates.env.filters["dt"] = _fmt_dt
@@ -1274,6 +1303,15 @@ _STATE_ALIASES = {
     "cloud": [FileStatus.metadata_only],
 }
 
+# What an active state filter is called: the words its link used.
+_STATE_WORDS = {
+    "attention": "Needs attention",
+    "generating": "In progress",
+    "active": "generating",
+    "queued": "awaiting processing",
+    "cloud": "in cloud",
+}
+
 
 # Plaud's undocumented capture-scene codes, named from this library's own
 # evidence: scenes 1/7 carry the physical recorder's serial number, 101 rows
@@ -1600,6 +1638,9 @@ def _library_query(
             stmt = stmt.where(matches)
         else:
             stmt = stmt.where(PlaudFile.status == params["state"])
+            if params["state"] == FileStatus.processing.value and stalled:
+                # Listed under "attention" instead, as everywhere else.
+                stmt = stmt.where(PlaudFile.id.not_in(stalled))
     if params["scene"] is not None:
         stmt = stmt.where(
             PlaudFile.scene.is_(None)
@@ -2720,6 +2761,23 @@ def index(
         selected_ask_thread_data = (
             thread_to_dict(selected_ask_thread) if selected_ask_thread is not None else None
         )
+    bulk_retry = {"ready": 0, "stopped": 0, "no_audio": 0, "processing": 0}
+    if params["state"] == "attention" or params["state"] in _ATTENTION_STATES:
+        # Ask the batch itself what it would take, so the banner never promises
+        # more. A stopped recording is not in it: each one offers its own retry.
+        from ..worker.pipeline import queue_library_reprocess
+
+        plan = queue_library_reprocess(
+            statuses=sorted(_ATTENTION_STATES) if params["state"] == "attention" else [params["state"]],
+            dry_run=True,
+            include_trash=False,
+        )
+        bulk_retry = {
+            "ready": plan["queued"],
+            "stopped": len(stalled) if params["state"] == "attention" else 0,
+            "no_audio": plan["no_audio"],
+            "processing": plan["processing"],
+        }
     ctx = _base_ctx(request, active_page) | {
         "files": files,
         "stats": stats,
@@ -2729,8 +2787,8 @@ def index(
         "organization": organization,
         "states": [s.value for s in FileStatus],
         "attention_states": _ATTENTION_STATES,
-        # Each stopped recording offers its own retry; the bulk one resumes the rest.
-        "attention_retry_total": total - (len(stalled) if params["state"] == "attention" else 0),
+        "state_words": _STATE_WORDS,
+        "bulk_retry": bulk_retry,
         "ask_threads": [{"id": row.id, "title": row.title} for row in recent_ask_threads],
         "selected_ask_thread": selected_ask_thread_data,
         "ask_skills": list_ask_skills("library"),
@@ -2821,16 +2879,29 @@ def discover_automations(request: Request):
 
     with session_scope() as session:
         organization = _organization_summary(session)
-        profiles = [
-            {"id": row.id, "name": row.name, "version": row.version}
-            for row in session.scalars(
+        profile_rows = list(
+            session.scalars(
                 select(ExecutionProfile).order_by(
                     ExecutionProfile.name, ExecutionProfile.version.desc()
                 )
             )
-        ]
+        )
+        profiles = _profile_egress_rows(session, profile_rows)
+        default_profile_id = next(
+            (
+                row.id
+                for row in sorted(profile_rows, key=lambda row: (row.version, row.id), reverse=True)
+                if row.is_system_default
+            ),
+            None,
+        )
         note_templates = [
-            {"key": row.key, "name": row.name, "version": row.version}
+            {
+                "key": row.key,
+                "name": row.name,
+                "version": row.version,
+                "profile_id": row.execution_profile_id,
+            }
             for row in session.scalars(
                 select(NoteTemplate)
                 .where(NoteTemplate.is_active.is_(True))
@@ -2862,7 +2933,10 @@ def discover_automations(request: Request):
         "automation_runs": automation_runs,
         "organization": organization,
         "profiles": profiles,
+        "profile_by_id": {profile["id"]: profile for profile in profiles},
+        "default_profile_id": default_profile_id,
         "note_templates": note_templates,
+        "template_profile_ids": {row["key"]: row["profile_id"] for row in note_templates},
         "default_automation_template_key": DEFAULT_AUTOMATION_TEMPLATE_KEY,
         "webhook_integrations": webhook_integrations,
         "email_integrations": email_integrations,
@@ -3573,6 +3647,42 @@ def _notes_boundary(stages: dict, connections: dict, no_egress: bool) -> dict:
         "model": choice.get("model"),
         "no_egress": no_egress,
     }
+
+
+def _profile_egress_rows(session, rows) -> list[dict]:
+    """Execution profiles with where each may send recording data.
+
+    ``sends_to`` names the connections off this host that a stage or one of its
+    fallbacks uses; a profile that only *allows* egress has none.
+    """
+    from ..db.models import ProviderConnection
+
+    connections = {row.key: row for row in session.scalars(select(ProviderConnection))}
+
+    def used(profile):
+        for selection in profile.stage_selections:
+            yield selection.connection.key
+        for candidates in ((profile.fallback_policy or {}).get("stages") or {}).values():
+            for candidate in candidates or []:
+                yield candidate.get("connection")
+
+    result = []
+    for row in rows:
+        away = {
+            connections[key].name
+            for key in used(row)
+            if key in connections and connections[key].data_egress
+        }
+        result.append(
+            {
+                "id": row.id,
+                "name": row.name,
+                "version": row.version,
+                "no_egress": bool(row.no_egress),
+                "sends_to": [] if row.no_egress else sorted(away),
+            }
+        )
+    return result
 
 
 def _diarization_state(stage_runs, transcript: dict | None, speakers: list[dict]) -> dict:
@@ -4344,22 +4454,11 @@ def file_detail(
         f["notes_state"] = _notes_stage_state(r.stage_runs)
         # A worker holds this recording now (not merely "processing" in the DB).
         f["processing_active"] = _recording_edit_blocked(r)
-        transcribe_run = next((run for run in r.stage_runs if run.stage == StageName.transcribe), None)
-        f["transcribe_started_ms"] = (
-            _epoch_ms(transcribe_run.started_at)
-            if transcribe_run is not None and transcribe_run.status == StageStatus.running
-            else None
-        )
         # One judgement of "running far past its usual time" feeds both the
         # header badge and the progress card, so they never disagree.
         f["transcribe_warn_minutes"] = _transcribe_warn_minutes(r.duration_ms)
         f["notes_warn_minutes"] = _NOTES_WARN_MINUTES
-        f["stalled_stage"] = _stalled_stage(
-            r.status.value,
-            r.duration_ms,
-            f["transcribe_started_ms"],
-            f["notes_state"].get("started_ms"),
-        )
+        f.update(_status_facts(r))
         profile_rows = list(
             session.scalars(
                 select(ExecutionProfile).order_by(
@@ -5614,13 +5713,14 @@ def transcription_retry_status(
             _processing_details(recording, _processing_attempt_rows(session, file_id), retry)
             if include_details else None
         )
+        facts = _status_facts(recording)
         locale = get_workspace_preferences(session)["locale"]
     return_to_param = quote(_validated_library_return_url(return_to), safe="")
     headers = {"Cache-Control": "no-store"}
     if include_details:
         # Pollers can reuse the fragment when its retry state and ledger are
         # unchanged, including their effective status after a lease expires.
-        state = json.dumps([file_id, return_to_param, locale, retry, details], sort_keys=True)
+        state = json.dumps([file_id, return_to_param, locale, retry, details, facts], sort_keys=True)
         etag = f'"{hashlib.sha256(state.encode()).hexdigest()}"'
         headers["ETag"] = etag
         if request.headers.get("If-None-Match") == etag:
@@ -5629,7 +5729,7 @@ def transcription_retry_status(
         request=request,
         name="_transcription_retry_status.html" if include_details else "_transcription_retry.html",
         context={
-            "f": details,
+            "f": facts | (details or {}),
             "retry": retry,
             "file_id": file_id,
             "return_to_param": return_to_param,

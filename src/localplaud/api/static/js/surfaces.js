@@ -895,18 +895,30 @@
     const range = $(root, '[data-sf-date-range]');
     const syncRange = () => { range.hidden = preset.value !== 'custom'; };
     syncRange();
+    /* Only the results are swapped, so the toggle's count and the Clear link follow the form here. */
+    const syncFilters = () => {
+      const value = (name) => $(filters, `[name="${name}"]`)?.value;
+      const used = ['folder', 'tag', 'origin'].filter(value).length + (value('date_from') || value('date_to') ? 1 : 0);
+      const count = $(toggle, '.sf-filter-count'), reset = $(filters, '.sf-filter-reset'), q = input.value.trim();
+      count.textContent = String(used); count.hidden = !used; toggle.classList.toggle('on', used > 0);
+      reset.hidden = !used; reset.href = q ? `/search?q=${encodeURIComponent(q)}` : '/search';
+    };
+    syncFilters();
+    form.addEventListener('change', syncFilters, { signal });
 
     toggle.addEventListener('click', () => {
       const open = filters.hidden;
       filters.hidden = !open; toggle.setAttribute('aria-expanded', String(open));
       if (open) $(filters, 'select')?.focus();
     }, { signal });
-    input.addEventListener('input', () => { clear.hidden = !input.value; }, { signal });
+    input.addEventListener('input', () => { clear.hidden = !input.value; syncFilters(); }, { signal });
     clear.addEventListener('click', () => { input.value = ''; clear.hidden = true; input.focus(); input.dispatchEvent(new Event('input', { bubbles: true })); }, { signal });
     preset.addEventListener('change', (event) => {
       event.stopPropagation();
       const from = $(range, '[name="date_from"]'), to = $(range, '[name="date_to"]');
-      const day = (offset) => { const date = new Date(); date.setDate(date.getDate() - offset); return date.toISOString().slice(0, 10); };
+      /* Today as the workspace's timezone sees it: the server reads these dates in that zone. */
+      const today = new Intl.DateTimeFormat('en-CA', { timeZone: range.dataset.timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+      const day = (offset) => { const date = new Date(`${today}T00:00:00Z`); date.setUTCDate(date.getUTCDate() - offset); return date.toISOString().slice(0, 10); };
       if (preset.value === 'today') { from.value = day(0); to.value = day(0); }
       else if (preset.value === '7') { from.value = day(6); to.value = day(0); }
       else if (preset.value === '30') { from.value = day(29); to.value = day(0); }

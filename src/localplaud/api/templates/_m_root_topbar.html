@@ -2,10 +2,10 @@
     no title; left = local processing status (opens the drawer with all navigation),
     right = AI search and the avatar (Settings / Me). -#}
 {%- set ops = sidebar.ops -%}
-{%- set level = 'attention' if ops.attention else ('busy' if ops.processing or ops.queued else ('idle' if ops.empty else 'ok')) -%}
+{%- set level = 'attention' if ops.attention else ('busy' if ops.processing or ops.queued else ('idle' if ops.empty or ops.cloud else 'ok')) -%}
 <header class="m-topbar m-root-topbar">
   <button class="m-status" type="button" data-nav-open aria-controls="workspace-sidebar" aria-expanded="false"
-    aria-label="{{ t('Open menu') }} · {{ t('Workspace status') }}: {% if ops.attention %}{{ ops.attention }} {{ t('need attention') }}{% elif ops.processing %}{{ ops.processing }} {{ t('generating') }}{% elif ops.empty %}{{ t('No recordings yet') }}{% else %}{{ t('All caught up') }}{% endif %}">
+    aria-label="{{ t('Open menu') }} · {{ t('Workspace status') }}: {% if ops.attention %}{{ ops.attention }} {{ t('need attention') }}{% elif ops.processing %}{{ ops.processing }} {{ t('generating') }}{% elif ops.empty %}{{ t('No recordings yet') }}{% elif ops.queued %}{{ ops.queued }} {{ t('awaiting processing') }}{% elif ops.cloud %}{{ t('Cloud-only recordings await import') }}{% else %}{{ t('All caught up') }}{% endif %}">
     <span class="m-status-level m-status-{{ level }}" aria-hidden="true"></span>{{ icon('drive', 'lg') }}{{ icon('chevron-down', 'sm') }}
   </button>
   <span class="m-title"></span>

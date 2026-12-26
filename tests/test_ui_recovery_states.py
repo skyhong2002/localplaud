@@ -69,19 +69,32 @@ def _library(session, **rows):
 
 def test_a_stopped_recording_is_listed_where_the_user_looks_for_problems(monkeypatch, tmp_path):
     client = _client(monkeypatch, tmp_path)
+    from localplaud.db.models import PlaudFile
     from localplaud.db.session import session_scope
 
     with session_scope() as session:
-        _library(session, stuck=("processing", 600), fresh=("processing", 1), broken=("error", None))
+        _library(session, stuck=("processing", 600), fresh=("processing", 1), broken=("error", None),
+                 bare=("partial", None))
+        session.get(PlaudFile, "broken").audio_path = "/synthetic/broken.wav"
     attention = client.get("/?state=attention").text
     assert 'data-file-id="stuck"' in attention and 'data-file-id="broken"' in attention
     assert 'data-file-id="fresh"' not in attention
-    # The bulk action resumes failed recordings only, and says how many.
-    assert "<strong>1 recordings did not finish processing" in attention
+    # The bulk action takes only what the batch would queue, and says what is left out.
+    assert "<strong>1 of 3 recordings can be reprocessed together.</strong>" in attention
+    assert "1 may have stopped: open each one to confirm and retry." in attention
+    assert "1 have no local audio and are left out." in attention
+    assert "Reprocess these 1</button>" in attention and "Reprocess all" not in attention
+    plan = client.post("/api/files/reprocess-all", json={
+        "mode": "resume", "statuses": ["error", "partial"], "include_trash": False, "dry_run": True,
+    }).json()
+    assert plan["queued"] == 1
+    # The plain "processing" filter uses the same judgement as the counts.
+    processing = client.get("/?state=processing").text
+    assert 'data-file-id="fresh"' in processing and 'data-file-id="stuck"' not in processing
     active = client.get("/?state=active").text
     assert 'data-file-id="fresh"' in active and 'data-file-id="stuck"' not in active
     home = client.get("/home").text
-    assert '<strong class="ops-attn">2</strong>' in home
+    assert '<strong class="ops-attn">3</strong>' in home
     assert '<span class="home-count" data-count>1</span>' in home
 
 
@@ -95,6 +108,26 @@ def test_an_empty_library_does_not_claim_everything_is_done(monkeypatch, tmp_pat
     monkeypatch.setattr(connections, "connection_status", lambda *_a, **_k: {"ok": True})
     page = client.get("/notes").text
     assert "No recordings yet" in page and "All caught up" not in page
+
+
+def test_unfinished_libraries_are_not_called_finished(monkeypatch, tmp_path):
+    client = _client(monkeypatch, tmp_path)
+    from localplaud.db.session import session_scope
+
+    with session_scope() as session:
+        _library(session, cloud=("metadata_only", None))
+    explore, home = client.get("/explore").text, client.get("/home").text
+    for page in (explore, home):
+        assert "All caught up" not in page and "All recordings processed cleanly." not in page
+        assert "Cloud-only recordings await import" in page
+    assert "No recording needs a retry or a decision right now." in home
+    with session_scope() as session:
+        _library(session, queued=("downloaded", None))
+    explore, home = client.get("/explore").text, client.get("/home").text
+    for page in (explore, home):
+        assert "All caught up" not in page and "All recordings processed cleanly." not in page
+    assert "Workspace status: 1 awaiting processing" in home
+    assert "1 queued or in progress</a>" in explore
 
 
 def test_top_level_pages_keep_the_phone_tab_bar(monkeypatch, tmp_path):
@@ -315,3 +348,73 @@ def test_posted_smaller_model_is_the_one_that_runs(monkeypatch, tmp_path):
         stages = session.get(PlaudFile, "f1").transcription_retry["snapshot"]["stages"]
         assert stages["transcribe"]["model"] == "base"
     assert ran
+
+
+def test_search_clear_follows_the_query_and_the_filter_count_is_always_there(monkeypatch, tmp_path):
+    client = _client(monkeypatch, tmp_path)
+    plain = client.get("/search?q=alpha").text
+    assert '<span class="sf-filter-count" hidden>0</span>' in plain
+    # Partial navigation would keep the address the link had when the page loaded.
+    link = plain.split('<a class="sf-filter-reset"', 1)[1].split(">", 1)[0]
+    assert "data-no-partial" in link and "hidden" in link
+    filtered = client.get("/search?q=alpha&origin=local").text
+    assert '<span class="sf-filter-count">1</span>' in filtered
+    assert "hidden" not in filtered.split('<a class="sf-filter-reset"', 1)[1].split(">", 1)[0]
+
+
+def _run_node(script):
+    import shutil
+    import subprocess
+
+    import pytest
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is required")
+    result = subprocess.run(
+        [node, "-e", "const assert = require('node:assert/strict');\n" + script],
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_search_date_presets_use_the_workspace_day():
+    source = (STATIC / "js/surfaces.js").read_text(encoding="utf-8")
+    start = source.index("const today = new Intl.DateTimeFormat")
+    code = source[start : source.index("if (preset.value === 'today')", start)]
+    # 01:30 on 27 December in Taipei is still the 26th in UTC.
+    _run_node(
+        """
+const RealDate = Date;
+globalThis.Date = class extends RealDate {
+  constructor(...args) { super(...(args.length ? args : ['2026-12-26T17:30:00Z'])); }
+};
+const days = (zone) => { const range = {dataset: {timezone: zone}}; """
+        + code
+        + """ return [day(0), day(6), day(29)]; };
+assert.deepEqual(days('Asia/Taipei'), ['2026-12-27', '2026-12-21', '2026-11-28']);
+assert.deepEqual(days('America/Los_Angeles'), ['2026-12-26', '2026-12-20', '2026-11-27']);
+"""
+    )
+
+
+def test_a_background_refresh_keeps_the_chosen_retry_model():
+    page = (STATIC.parent / "templates/detail.html").read_text(encoding="utf-8")
+    start = page.index("const picked = body.querySelector")
+    code = page[start : page.index("body = updated;", start)]
+    _run_node(
+        """
+const form = (values, chosen) => {
+  const radios = values.map(value => ({value, checked: value === chosen}));
+  return {radios, replaceWith() {}, querySelectorAll: () => radios,
+          querySelector: () => radios.find(radio => radio.checked)};
+};
+const refresh = (body, updated) => { """
+        + code
+        + """ return updated.radios.filter(radio => radio.checked).map(radio => radio.value); };
+assert.ok(refresh(form(['small', 'base'], 'base'), form(['small', 'base'], 'small')).includes('base'));
+// No longer offered: the server's default stands.
+assert.deepEqual(refresh(form(['small', 'base'], 'small'), form(['base'], 'base')), ['base']);
+assert.deepEqual(refresh(form([], null), form(['small', 'base'], 'small')), ['small']);
+"""
+    )
