@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 import copy
 import hashlib
+import heapq
 import json
 import logging
 import math
@@ -30,7 +31,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.exc import OperationalError
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import load_only, selectinload
 
 from ..asr.base import Segment, Transcript, Word
 from ..config import Settings, VadConfig, get_settings
@@ -4840,14 +4841,31 @@ def _retry_not_due(count: int, due: datetime | None, settings: Settings, now: da
     return count >= settings.pipeline.retry_max_attempts
 
 
+def _pending_query():
+    """Scan eligibility metadata in batches without fetching recording payloads."""
+    return select(PlaudFile).options(
+        load_only(
+            PlaudFile.id, PlaudFile.status, PlaudFile.is_trash, PlaudFile.audio_path,
+            PlaudFile.processing_token, PlaudFile.processing_lease_until,
+            PlaudFile.transcription_retry, PlaudFile.process_overlong, PlaudFile.duration_ms,
+            PlaudFile.pipeline_retry_count, PlaudFile.pipeline_next_retry_at,
+            PlaudFile.pipeline_last_failure_at, PlaudFile.created_at, PlaudFile.start_time_ms,
+        ),
+        selectinload(PlaudFile.stage_runs).load_only(
+            StageRun.stage, StageRun.status, StageRun.completed_at, StageRun.detail,
+        ),
+        selectinload(PlaudFile.transcripts).load_only(TranscriptRow.source),
+    )
+
+
 def new_recordings_waiting(session, settings: Settings, now: datetime) -> bool:
     """Check eligible new audio again at dispatch time, not just at batch creation."""
     rows = session.scalars(
-        select(PlaudFile).where(
+        _pending_query().where(
             PlaudFile.status == FileStatus.downloaded,
             PlaudFile.is_trash.is_(False),
         )
-    )
+    ).yield_per(64)
     return any(_pending_scope(row, settings, now) is not None for row in rows)
 
 
@@ -4879,12 +4897,6 @@ def process_pending(
                     )
                 ),
             )
-        rows = []
-        for row in session.scalars(select(PlaudFile).where(queued)):
-            scope = _pending_scope(row, settings, now)
-            if scope is None:
-                continue
-            rows.append((row, scope))
 
         def timestamp(value: datetime | None) -> float:
             if value is None:
@@ -4893,12 +4905,11 @@ def process_pending(
                 value = value.replace(tzinfo=UTC)
             return value.timestamp()
 
-        def queue_key(item) -> tuple[int, float, float, str]:
+        def queue_key(row, scope) -> tuple[int, float, float, str]:
             # Fresh downloads always outrank retries. Retry timestamps are
             # recent by construction (a due backoff is near "now"), so ranking
             # purely by event time let a churning retry backlog starve a new
             # recording that carries its older start time.
-            row, scope = item
             if row.status == FileStatus.downloaded:
                 event_time = (
                     row.start_time_ms / 1000
@@ -4926,28 +4937,31 @@ def process_pending(
             recording_time = row.start_time_ms / 1000 if row.start_time_ms is not None else 0
             return fresh_tiebreak, recording_time, event_time, row.id
 
-        rows.sort(key=queue_key, reverse=True)
-        selected = rows[:limit] if limit is not None else rows
-        # When a large full-pipeline retry backlog becomes due while derived
-        # regeneration is still pending, let ASR start without starving meeting
-        # notes.  The configured concurrency still controls simultaneous work;
-        # this only reserves at most one daemon-batch slot for an old full retry.
-        if (
-            limit is not None
-            and limit >= 2
-            and not any(item.status == FileStatus.downloaded for item, _ in rows)
-        ):
-            full_retries = [
-                item
-                for item in rows
-                if item[1] == "full" and item[0].status != FileStatus.downloaded
-            ]
-            narrow_work = [item for item in rows if item[1] in {"derived", "mind_map"}]
-            if full_retries and narrow_work:
-                full_retry_ids = {item[0].id for item in full_retries}
-                non_retry_rows = [item for item in rows if item[0].id not in full_retry_ids]
-                selected = [full_retries[0], *non_retry_rows[: limit - 1]]
-        jobs = [(item.id, scope, (item.transcription_retry or {}).get("id")) for item, scope in selected]
+        # Keep at most one batch per group. A due derived/mind-map job can
+        # reserve all but one slot for non-full work even if it ranks last.
+        full, other = [], []
+        has_fresh = has_narrow = False
+        for row in session.scalars(_pending_query().where(queued)).yield_per(64):
+            scope = _pending_scope(row, settings, now)
+            if scope is None:
+                continue
+            has_fresh |= row.status == FileStatus.downloaded
+            has_narrow |= scope in {"derived", "mind_map"}
+            group = full if scope == "full" else other
+            job = (row.id, scope, (row.transcription_retry or {}).get("id"))
+            candidate = (queue_key(row, scope), job)
+            if limit is None or limit < 0:
+                group.append(candidate)
+            elif len(group) < limit:
+                heapq.heappush(group, candidate)
+            else:
+                heapq.heappushpop(group, candidate)
+
+        if limit is not None and limit >= 2 and not has_fresh and full and has_narrow:
+            selected = [max(full), *sorted(other, reverse=True)[: limit - 1]]
+        else:
+            selected = sorted(full + other, reverse=True)[:limit]
+        jobs = [job for _, job in selected]
     if not jobs:
         return 0
 
@@ -4964,7 +4978,7 @@ def process_pending(
                 # Re-read durable state so a newly deferred or claimed item is
                 # not executed from a stale in-memory queue snapshot.
                 with session_scope() as session:
-                    row = session.get(PlaudFile, fid)
+                    row = session.scalar(_pending_query().where(PlaudFile.id == fid))
                     if row is None or _pending_scope(row, settings, datetime.now(UTC)) != scope:
                         return False
                     if (
