@@ -328,6 +328,16 @@ final class RecordingUploadQueue {
         return status == 413 || status == 415 || status == 422 || status == 409;
     }
 
+    private Entry readForResponse(Path folder) throws IOException {
+        // Another in-flight request may have reported a conflict since requirePending().
+        recoverMarkers(folder);
+        Entry current = read(folder);
+        if (Integer.valueOf(409).equals(current.failureStatus)) {
+            throw new IOException("Recording has an upload conflict");
+        }
+        return current;
+    }
+
     void markFailed(Entry entry, int status) throws IOException {
         if (!isPermanentFailure(status)) {
             throw new IllegalArgumentException("Not a permanent upload failure");
@@ -335,7 +345,7 @@ final class RecordingUploadQueue {
         synchronized (LOCK) {
             requireOwnedAudio(entry);
             Path folder = entry.audio.getParent();
-            Entry current = read(folder);
+            Entry current = readForResponse(folder);
             if (!entry.uploadId.equals(current.uploadId) || current.receiptId != null) {
                 throw new IOException("Failure does not match queued recording");
             }
@@ -353,7 +363,7 @@ final class RecordingUploadQueue {
         synchronized (LOCK) {
             requireOwnedAudio(entry);
             Path folder = entry.audio.getParent();
-            Entry current = read(folder);
+            Entry current = readForResponse(folder);
             if (!entry.uploadId.equals(current.uploadId)
                     || (current.receiptId != null && !receiptId.equals(current.receiptId))) {
                 throw new IOException("Upload receipt does not match the queued recording");
@@ -429,7 +439,14 @@ final class RecordingUploadQueue {
         for (String name : new String[]{"receipt", "failed"}) {
             Path partial = folder.resolve(name + ".partial");
             Path target = folder.resolve(name);
-            if (attributes(target) != null || attributes(partial) == null) {
+            if (attributes(partial) == null) {
+                continue;
+            }
+            if (attributes(target) != null) {
+                // Either failure could be a conflict. Keep both for review.
+                if ("failed".equals(name)) {
+                    throw new MalformedEntry("Multiple upload failure markers");
+                }
                 continue;
             }
             if (!regularFile(partial)) {
