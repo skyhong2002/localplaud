@@ -127,6 +127,49 @@ def test_single_user_shell_offers_opt_in_drafts_with_disclosure(monkeypatch, tmp
     assert "interrupted before you tap Stop cannot be recovered" in page.text
 
 
+def test_browser_upload_needs_a_local_recording_id():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is needed to exercise the browser upload handlers")
+    harness = r"""
+const assert = require('node:assert/strict'), vm = require('node:vm');
+const src = require('node:fs').readFileSync(process.argv[1], 'utf8');
+const phone = src.slice(src.indexOf('function uploadAudio('), src.indexOf("file.addEventListener('change'"));
+const desktop = src.slice(src.indexOf('async function uploadLocal('), src.indexOf("plaudButton.addEventListener('click'"));
+const shared = src.slice(src.indexOf('function hasLocalRecordingId('), src.indexOf('/* ----', src.indexOf('function hasLocalRecordingId(')));
+const id = 'local-' + 'a'.repeat(32);
+(async () => {
+  for (const receipt of [null, {}, {id: {}}, {id: ' '}, {id: 'local-broken'}, {id}]) {
+    let discarded = false, opened = '', progress = '';
+    const context = {
+      XMLHttpRequest: class {
+        upload = {addEventListener() {}}; status = 201; responseText = JSON.stringify(receipt);
+        open() {} addEventListener(type, fn) { this[type] = fn; } send() { this.load(); }
+      },
+      lp: {t: v => v, toast() {}}, tr: v => v, FormData: class {append() {}},
+      recordingFile: {}, keptDraftId: 'draft', draftScope: 'test', capturedAt: null,
+      busy() {}, setProgress(n, msg) { progress = msg; }, file: {}, sheet: {close() {}},
+      resetCapture() {}, drafts: {async discard() { discarded = true; }}, refreshDrafts() {},
+      document: {body: {append() {}}, createElement: () => ({click() { opened = this.href; }, remove() {}})},
+      localStatus: {}, setDialogBusy() {}, input: {}, location: {}, requestJson: async () => receipt,
+    };
+    await vm.runInNewContext(shared + phone + desktop + 'uploadAudio(recordingFile); uploadLocal({})', context);
+    assert.equal(discarded, receipt?.id === id);
+    if (discarded) {
+      assert.equal(opened, '/file/' + id);
+      assert.equal(context.location.href, opened);
+    } else {
+      assert.equal(opened, '');
+      assert.equal(context.location.href, undefined);
+      assert.match(progress, /Check All files/);
+      assert.equal(context.localStatus.textContent, progress);
+    }
+  }
+})().catch(error => { console.error(error); process.exit(1); });
+"""
+    subprocess.run([node, "-e", harness, str(STATIC / "js/app.js")], check=True)
+
+
 def test_app_never_uploads_a_draft_without_save():
     source = (STATIC / "js/app.js").read_text()
     start = source.index("phone \"+\" sheet")
@@ -135,7 +178,7 @@ def test_app_never_uploads_a_draft_without_save():
     assert region.count("uploadAudio(") == 3  # definition + save + file picker
     assert "if (recordingFile && !save.disabled) uploadAudio(recordingFile)" in region
     # Cleanup happens only after the server confirmed the saved recording.
-    confirmed = region.index("xhr.status >= 200 && xhr.status < 300 && data.id")
+    confirmed = region.index("if (ok && hasLocalRecordingId(data))")
     assert region.index("drafts.discard(savedDraftId)") > confirmed
     assert "confirmDeleteDraft()" in region
 
