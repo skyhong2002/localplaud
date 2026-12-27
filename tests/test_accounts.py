@@ -202,7 +202,8 @@ def test_android_approval_requires_browser_consent_and_only_one_matching_exchang
     assert client.post(
         approve_path, data=body, headers={"Origin": "https://not-localplaud.example"}
     ).status_code == 403
-    assert client.post(approve_path, data=body).status_code == 200
+    approved = client.post(approve_path, data=body)
+    assert approved.status_code == 200
     _, wrong_proof = _android_upload_request()
 
     def claim(proof_headers):
@@ -213,6 +214,12 @@ def test_android_approval_requires_browser_consent_and_only_one_matching_exchang
     with ThreadPoolExecutor(max_workers=2) as executor:
         results = list(executor.map(claim, (headers, headers)))
     assert sorted(response.status_code for response in results) == [200, 404]
+    grant = next(response.json() for response in results if response.status_code == 200)
+    _, account, _, workspace = grant["capture_scope"].split(":")
+    session_id = grant["upload_token"].split(".")[1]
+    for response in (page, approved):
+        assert f"帳號 #{account} · 工作區 #{workspace} · 瀏覽器工作階段 #{session_id}" in response.text
+        assert grant["upload_token"] not in response.text
     assert client.post(approve_path, data=body).status_code == 409
     expired_body, expired_proof = _android_upload_request()
     assert client.post(approve_path, data=expired_body).status_code == 200

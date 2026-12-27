@@ -25,7 +25,6 @@ import android.os.Looper;
 import android.os.ParcelUuid;
 import android.os.SystemClock;
 import android.provider.Settings;
-import android.util.Log;
 import android.view.Gravity;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
@@ -36,6 +35,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import java.io.IOException;
+import java.io.OutputStream;
 import java.net.URI;
 import java.util.List;
 import java.util.Locale;
@@ -80,6 +80,9 @@ public final class PlaudSyncActivity extends Activity {
     private UploadNetworkMonitor uploadNetworkMonitor;
     private Button startApprovalButton;
     private Button uploadPendingButton;
+    private static final int EXPORT_AUDIO = 21;
+    private LinearLayout recovery;
+    private RecordingUploadQueue.Retained exporting;
     private RecordingUploadApproval approval;
     private RecordingUploadApproval.Grant uploadGrant;
 
@@ -146,8 +149,11 @@ public final class PlaudSyncActivity extends Activity {
             uploadStatus = text(upload, R.string.plaud_approval_idle, 16);
             uploadStatus.setAccessibilityLiveRegion(TextView.ACCESSIBILITY_LIVE_REGION_POLITE);
             startApprovalButton = button(upload, R.string.plaud_approval_start, this::startUploadApproval);
-            uploadPendingButton = button(upload, R.string.plaud_approval_check, this::uploadPendingRecordings);
+            uploadPendingButton = button(upload, R.string.plaud_approval_check, this::checkApproval);
             uploadPendingButton.setEnabled(false);
+            recovery = new LinearLayout(this);
+            recovery.setOrientation(LinearLayout.VERTICAL);
+            upload.addView(recovery);
         }
     }
 
@@ -179,7 +185,7 @@ public final class PlaudSyncActivity extends Activity {
         try {
             startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(pending.browserUri().toString())));
             approval = pending;
-            uploadGrant = null;
+            clearGrant();
             uploadPendingButton.setEnabled(true);
             uploadStatus.setText(getString(R.string.plaud_approval_code, pending.comparisonCode()));
         } catch (ActivityNotFoundException error) {
@@ -187,69 +193,208 @@ public final class PlaudSyncActivity extends Activity {
         }
     }
 
-    private void uploadPendingRecordings() {
+    private void clearGrant() {
+        uploadGrant = null;
+        exporting = null;
+        recovery.removeAllViews();
+        uploadPendingButton.setText(R.string.plaud_approval_check);
+    }
+
+    private void busy(boolean working) {
+        startApprovalButton.setEnabled(!working);
+        uploadPendingButton.setEnabled(!working && approval != null);
+        if (working) {
+            recovery.removeAllViews();
+            uploadStatus.setText(R.string.plaud_approval_checking);
+        }
+    }
+
+    private void expireGrant() {
+        approval = null;
+        clearGrant();
+        busy(false);
+        uploadStatus.setText(R.string.plaud_approval_expired);
+    }
+
+    private String destination(RecordingUploadApproval.Grant grant) {
+        return getString(R.string.upload_destination, BuildConfig.WORKSPACE_ORIGIN,
+                grant.accountId, grant.workspaceId, grant.sessionId);
+    }
+
+    private void checkApproval() {
         RecordingUploadApproval pending = approval;
-        RecordingUploadApproval.Grant existing = uploadGrant;
-        if (pending == null || !uploadPendingButton.isEnabled()) {
+        if (uploadGrant != null) {
+            reviewQueue(uploadGrant, null);
             return;
         }
-        uploadStatus.setText(R.string.plaud_approval_checking);
-        startApprovalButton.setEnabled(false);
-        uploadPendingButton.setEnabled(false);
+        if (pending == null) {
+            return;
+        }
+        busy(true);
         new Thread(() -> {
-            RecordingUploadApproval.Grant grant = existing;
-            int completed = 0;
-            int message;
-            String batchSummary = null;
             try {
-                if (grant == null) {
-                    grant = pending.claim();
-                }
-                if (grant == null) {
-                    message = R.string.plaud_approval_waiting;
-                } else if (grant.isExpired()) {
-                    message = R.string.plaud_approval_expired;
-                } else {
-                    RecordingUploadQueue queue = RecordingUploadQueue.forOrigin(
-                            getNoBackupFilesDir().toPath().resolve("recording-uploads"),
-                            BuildConfig.WORKSPACE_ORIGIN, grant.scope);
-                    RecordingUploader uploader = new RecordingUploader();
-                    RecordingUploader.BatchResult batch = uploader.uploadPending(queue, grant.scope, grant.token);
-                    completed = batch.uploaded;
-                    if (batch.unauthorized) {
-                        message = R.string.plaud_approval_expired;
-                    } else if (batch.retryable + batch.diagnostics.failed
-                            + batch.diagnostics.quarantined + batch.diagnostics.unavailable > 0) {
-                        batchSummary = getString(R.string.plaud_approval_batch_result, completed,
-                                batch.retryable, batch.diagnostics.failed
-                                        + batch.diagnostics.quarantined, batch.diagnostics.unavailable);
-                        message = R.string.plaud_approval_batch_result;
-                    } else {
-                        message = completed == 0 ? R.string.plaud_approval_no_queue : R.string.plaud_approval_uploaded;
+                RecordingUploadApproval.Grant grant = pending.claim();
+                handler.post(() -> {
+                    if (isDestroyed() || isFinishing()) {
+                        return;
                     }
-                }
-            } catch (RecordingUploader.Rejected error) {
-                Log.w("LocalplaudUpload", "Workspace rejected upload authorization or audio: " + error.status);
-                message = error.status == 401 ? R.string.plaud_approval_expired : R.string.plaud_approval_failed;
+                    busy(false);
+                    if (grant == null) {
+                        uploadStatus.setText(R.string.plaud_approval_waiting);
+                    } else if (grant.isExpired() || !screenStarted) {
+                        expireGrant();
+                    } else {
+                        confirmGrant(grant);
+                    }
+                });
             } catch (IOException | IllegalArgumentException error) {
-                Log.w("LocalplaudUpload", error.getClass().getSimpleName());
-                message = R.string.plaud_approval_failed;
+                handler.post(() -> {
+                    if (!isDestroyed()) {
+                        expireGrant();
+                        uploadStatus.setText(R.string.plaud_approval_failed);
+                    }
+                });
             }
-            final RecordingUploadApproval.Grant result = grant;
-            final int status = message;
-            final int count = completed;
-            final String summary = batchSummary;
-            handler.post(() -> {
-                if (isDestroyed()) {
-                    return;
-                }
-                uploadGrant = result;
-                startApprovalButton.setEnabled(true);
-                uploadPendingButton.setEnabled(status != R.string.plaud_approval_expired);
-                uploadStatus.setText(summary != null ? summary : status == R.string.plaud_approval_uploaded
-                        ? getString(R.string.plaud_approval_uploaded, count) : getString(status));
-            });
+        }, "localplaud-claim").start();
+    }
+
+    private void confirmGrant(RecordingUploadApproval.Grant grant) {
+        uploadPendingButton.setEnabled(false);
+        uploadStatus.setText(R.string.upload_verify);
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.upload_verify)
+                .setMessage(destination(grant))
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.upload_review, (dialog, which) -> {
+                    uploadGrant = grant;
+                    uploadPendingButton.setText(R.string.upload_refresh);
+                    reviewQueue(grant, null);
+                }).show();
+    }
+
+    private interface QueueAction {
+        String run(RecordingUploadQueue queue) throws IOException;
+    }
+
+    private void reviewQueue(RecordingUploadApproval.Grant grant, QueueAction action) {
+        if (grant != uploadGrant || !startApprovalButton.isEnabled()) {
+            return;
+        }
+        if (grant.isExpired()) {
+            expireGrant();
+            return;
+        }
+        busy(true);
+        new Thread(() -> {
+            try {
+                RecordingUploadQueue queue = RecordingUploadQueue.forOrigin(
+                        getNoBackupFilesDir().toPath().resolve("recording-uploads"),
+                        BuildConfig.WORKSPACE_ORIGIN, grant.scope);
+                String result = action == null ? null : action.run(queue);
+                int pending = queue.pending().size();
+                RecordingUploadQueue.Diagnostics diagnostics = queue.lastScan();
+                handler.post(() -> {
+                    if (!isDestroyed() && uploadGrant == grant) {
+                        busy(false);
+                        if (grant.isExpired()) {
+                            expireGrant();
+                            return;
+                        }
+                        showQueue(grant, result, pending, diagnostics);
+                    }
+                });
+            } catch (IOException | IllegalArgumentException | SecurityException error) {
+                handler.post(() -> {
+                    if (!isDestroyed() && uploadGrant == grant) {
+                        busy(false);
+                        if (error instanceof RecordingUploader.Rejected rejected && rejected.status == 401) {
+                            expireGrant();
+                        } else {
+                            uploadStatus.setText(R.string.plaud_approval_failed);
+                        }
+                    }
+                });
+            }
         }, "localplaud-upload-test").start();
+    }
+
+    private void showQueue(RecordingUploadApproval.Grant grant, String result, int pending,
+            RecordingUploadQueue.Diagnostics diagnostics) {
+        uploadStatus.setText(destination(grant) + "\n" + (result == null ? "" : result + "\n")
+                + getString(R.string.upload_counts, pending, diagnostics.retained.size(), diagnostics.unavailable));
+        if (pending > 0) {
+            button(recovery, R.string.upload_send, () -> reviewQueue(grant, queue -> {
+                RecordingUploader.BatchResult batch = new RecordingUploader().uploadPending(queue, grant.scope, grant.token);
+                if (batch.unauthorized) {
+                    throw new RecordingUploader.Rejected(401);
+                }
+                return getString(R.string.plaud_approval_uploaded, batch.uploaded);
+            }));
+        }
+        for (RecordingUploadQueue.Retained item : diagnostics.retained) {
+            int reason = item.failed == null ? R.string.upload_quarantine : switch (item.failed.failureStatus) {
+                case 409 -> R.string.upload_conflict;
+                case 413 -> R.string.upload_large;
+                case 415 -> R.string.upload_type;
+                default -> R.string.upload_invalid;
+            };
+            text(recovery, reason, 16).setText(item.label() + "\n" + getString(reason) + "\n"
+                    + getString(item.hasAudio ? R.string.upload_available : R.string.upload_missing));
+            if (item.canRetry()) {
+                button(recovery, R.string.upload_requeue, () -> reviewQueue(grant, queue -> {
+                    queue.requeue(item);
+                    return getString(R.string.upload_queued);
+                }));
+            }
+            if (item.hasAudio) {
+                button(recovery, R.string.upload_export, () -> {
+                    if (grant != uploadGrant || grant.isExpired()) {
+                        expireGrant();
+                        return;
+                    }
+                    try {
+                        exporting = item;
+                        startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                                .addCategory(Intent.CATEGORY_OPENABLE).setType("application/octet-stream")
+                                .putExtra(Intent.EXTRA_TITLE, item.failed == null
+                                        ? "recovered-" + item.label() + ".bin" : item.failed.filename), EXPORT_AUDIO);
+                    } catch (ActivityNotFoundException error) {
+                        exporting = null;
+                        uploadStatus.setText(R.string.plaud_approval_failed);
+                    }
+                });
+            }
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != EXPORT_AUDIO || resultCode != RESULT_OK) {
+            if (requestCode == EXPORT_AUDIO) {
+                exporting = null;
+            }
+            return;
+        }
+        if (exporting == null) {
+            // Recreation cleared the confirmed grant. Never infer a new owner.
+            uploadStatus.setText(R.string.upload_interrupted);
+            return;
+        }
+        RecordingUploadQueue.Retained item = exporting;
+        exporting = null;
+        Uri target = data == null ? null : data.getData();
+        if (target != null && "content".equals(target.getScheme())) {
+            reviewQueue(uploadGrant, queue -> {
+                try (OutputStream output = getContentResolver().openOutputStream(target, "wt")) {
+                    if (output == null) {
+                        throw new IOException("Export destination unavailable");
+                    }
+                    queue.exportAudio(item, output);
+                }
+                return getString(R.string.upload_exported);
+            });
+        }
     }
 
     @Override

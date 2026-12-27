@@ -57,8 +57,22 @@ final class RecordingUploadApproval {
         final String token;
         final String scope;
         final Instant expires;
+        final String accountId;
+        final String workspaceId;
+        final String sessionId;
 
         Grant(String token, String scope, Instant expires) {
+            if (!scope.matches("account:[1-9][0-9]{0,17}:workspace:[1-9][0-9]{0,17}")
+                    || !token.matches("lpu1\\.[1-9][0-9]{0,17}\\.[1-9][0-9]{0,17}\\.[0-9]{10}\\.[a-f0-9]{64}")) {
+                throw new IllegalArgumentException("Invalid upload grant");
+            }
+            accountId = scope.split(":")[1];
+            workspaceId = scope.split(":")[3];
+            String[] fields = token.split("\\.");
+            sessionId = fields[1];
+            if (!workspaceId.equals(fields[2])) {
+                throw new IllegalArgumentException("Mismatched upload grant");
+            }
             this.token = token;
             this.scope = scope;
             this.expires = expires;
