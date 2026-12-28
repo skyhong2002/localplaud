@@ -733,6 +733,19 @@ def test_concurrent_callback_consumption_is_single_use(client):
     assert results.count(state_hash) == 1
 
 
+@pytest.mark.parametrize("google_enabled", [False, True])
+def test_login_recovery_help_matches_available_sign_in_methods(client, monkeypatch, google_enabled):
+    monkeypatch.setattr(auth, "render", render_account_page)
+    if not google_enabled:
+        get_settings().api.google_client_secret = None
+    page = client.get("/login")
+    assert page.status_code == 200
+    assert ('href="/auth/google?' in page.text) is google_enabled
+    help_text = re.search(r"<details\b[^>]*>(.*?)</details>", page.text, re.S)
+    assert help_text and "管理員" in help_text[1]
+    assert ("Google" in help_text[1]) is google_enabled
+
+
 def test_incomplete_google_keeps_local_login_and_operator_account_recovery(client):
     create_user(status="pending")
     get_settings().api.google_client_secret = None
