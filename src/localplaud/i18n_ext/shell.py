@@ -118,6 +118,7 @@ ZH_HANT_TW = {
     "Tag action": "標籤動作",
     "Choose at least one tag": "請至少選擇一個標籤",
     "Record audio": "錄製音訊",
+    "Could not confirm the upload. Check All files before trying again.": "無法確認是否已上傳。請先查看「所有檔案」，再決定是否重試。",
     "Record on this device and review before uploading": "使用此裝置錄音，上傳前可先試聽",
     "Check for recordings already uploaded to Plaud Cloud": "查看已上傳至 Plaud 雲端的錄音",
     "Library views": "檔案庫檢視",

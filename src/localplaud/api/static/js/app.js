@@ -556,6 +556,13 @@
     link.textContent = lp.t(id ? 'Open recording' : 'View all');
   };
 
+  // Browser uploads do not send an upload_id. Only a local file receipt
+  // confirms that it is safe to leave the dialog or discard a kept draft.
+  function hasLocalRecordingId(data) {
+    return typeof data?.id === 'string' && /^local-[a-f0-9]{32}$/.test(data.id);
+  }
+  const unconfirmedUpload = () => lp.t('Could not confirm the upload. Check All files before trying again.');
+
   /* ------------------------------- phone "+" sheet: upload / Plaud sync */
   whenReady(() => {
     const sheet = document.getElementById('add-sheet');
@@ -803,7 +810,8 @@
       xhr.addEventListener('load', () => {
         busy(false); file.value = '';
         let data = {}; try { data = JSON.parse(xhr.responseText || '{}'); } catch (_error) { /* non-JSON */ }
-        if (xhr.status >= 200 && xhr.status < 300 && data.id) {
+        const ok = xhr.status >= 200 && xhr.status < 300;
+        if (ok && hasLocalRecordingId(data)) {
           if (fromMicrophone) resetCapture();
           // The server confirmed the upload, so the kept local copy is no longer needed.
           if (savedDraftId) {
@@ -814,7 +822,8 @@
           lp.toast(lp.t(fromMicrophone ? 'Recording saved' : 'Imported. Processing starts automatically.'), {type: 'success', action: {label: lp.t('Open'), onClick: () => { location.href = `/file/${encodeURIComponent(data.id)}`; }}});
           const link = document.createElement('a'); link.href = `/file/${encodeURIComponent(data.id)}`; link.hidden = true; document.body.append(link); link.click(); link.remove();
         } else {
-          const detail = typeof data.detail === 'string' ? lp.t(data.detail) : lp.t('Could not upload audio');
+          const detail = ok ? unconfirmedUpload()
+            : typeof data?.detail === 'string' ? lp.t(data.detail) : lp.t('Could not upload audio');
           setProgress(0, detail); lp.toast(detail, {type: 'error'});
         }
       });
@@ -1157,7 +1166,20 @@
     input.addEventListener('change',()=>{if(!busy&&input.files[0])uploadLocal(input.files[0]);});
     async function uploadLocal(file){
       setDialogBusy(true);localStatus.textContent=`${tr('Importing')} ${file.name}…`;const body=new FormData();body.append('file',file);
-      try{const data=await requestJson('/api/imports/local/audio',{method:'POST',body},'Could not upload audio');localStatus.textContent=tr('Imported. Opening recording…');location.href=`/file/${encodeURIComponent(data.id)}`;}catch(error){if(error.name!=='AbortError')localStatus.textContent=error.message||tr('Import failed');}finally{setDialogBusy(false);input.value='';}
+      try {
+        const data = await requestJson('/api/imports/local/audio', {method: 'POST', body}, 'Could not upload audio');
+        if (!hasLocalRecordingId(data)) {
+          localStatus.textContent = unconfirmedUpload();
+          return;
+        }
+        localStatus.textContent = tr('Imported. Opening recording…');
+        location.href = `/file/${encodeURIComponent(data.id)}`;
+      } catch (error) {
+        if (error.name !== 'AbortError') localStatus.textContent = error.message || tr('Import failed');
+      } finally {
+        setDialogBusy(false);
+        input.value = '';
+      }
     }
     plaudButton.addEventListener('click',async()=>{if(plaudButton.disabled)return;setPlaudBusy(true);setDialogBusy(true);lp.updatePlaudCheckLink(checkLink);showCheckResult(tr('Checking Plaud…'));try{const data=await requestJson('/api/imports/plaud/check',{method:'POST'},'Could not reach Plaud');showCheckResult(lp.plaudCheckMessage(data));lp.updatePlaudCheckLink(checkLink,data);}catch(error){if(error.name!=='AbortError')showCheckResult(error.message);}finally{setDialogBusy(false);setPlaudBusy(false);}});
     function showCheckResult(message){
