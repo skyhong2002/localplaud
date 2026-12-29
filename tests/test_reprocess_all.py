@@ -168,3 +168,49 @@ def test_include_trash_false_skips_trashed_recordings(monkeypatch, tmp_path):
     assert result["queued_ids"] == ["live"]
     with session_scope() as session:
         assert session.get(PlaudFile, "binned").pipeline_next_retry_at is None
+
+
+def test_manual_queue_checks_transcript_source_without_loading_payloads(monkeypatch, tmp_path):
+    _init_db(monkeypatch, tmp_path)
+    from sqlalchemy import event
+
+    from localplaud.db.models import FileStatus, PlaudFile, Transcript
+    from localplaud.db.session import get_engine, session_scope
+    from localplaud.worker.pipeline import queue_library_reprocess
+
+    with session_scope() as session:
+        _seed(session)
+        session.add(PlaudFile(
+            id="imported", status=FileStatus.done, audio_path="/x/imported.opus",
+            transcripts=[Transcript(provider="test", source="cloud", segments=[{"text": "x"}])],
+        ))
+
+    queries = []
+
+    def trace(conn, cursor, statement, parameters, context, executemany):
+        queries.append(statement)
+
+    engine = get_engine()
+    event.listen(engine, "before_cursor_execute", trace)
+    try:
+        preview = queue_library_reprocess(mode="derived_only", dry_run=True)
+        assert preview["queued_ids"] == ["done1"]
+        assert preview["skipped"] == 2
+        assert preview["no_audio"] == 1
+        assert sum("FROM transcripts" in sql for sql in queries) == 1
+        preview_end = len(queries)
+        limited = queue_library_reprocess(mode="derived_only", dry_run=True, limit=1)
+        assert limited["queued_ids"] == ["done1"]
+        assert queue_library_reprocess(mode="resume")["queued"] == 3
+        assert not any("transcripts.file_id IN (" in sql for sql in queries[preview_end:])
+    finally:
+        event.remove(engine, "before_cursor_execute", trace)
+
+    with session_scope() as session:
+        assert session.get(PlaudFile, "done1").status == FileStatus.partial
+        assert session.get(PlaudFile, "imported").status == FileStatus.downloaded
+    assert not any(
+        column in sql
+        for sql in queries
+        for column in ("transcripts.text", "transcripts.segments", "transcripts.resolved_profile_snapshot")
+    )

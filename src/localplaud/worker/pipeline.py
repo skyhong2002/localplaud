@@ -31,7 +31,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.exc import OperationalError
-from sqlalchemy.orm import load_only, selectinload
+from sqlalchemy.orm import defaultload, load_only, selectinload
 
 from ..asr.base import Segment, Transcript, Word
 from ..config import Settings, VadConfig, get_settings
@@ -1399,6 +1399,12 @@ def queue_library_reprocess(
                     selectinload(PlaudFile.stage_runs),
                     selectinload(PlaudFile.transcripts).load_only(TranscriptRow.source),
                 )
+        elif mode == "derived_only" or (mode == "resume" and not dry_run):
+            # Batch provenance for a full preview. Keep reads lazy for writes
+            # and limited scans, which can stop before reaching most files.
+            batch = dry_run and limit is None
+            loader = selectinload if batch else defaultload
+            query = query.options(loader(PlaudFile.transcripts).load_only(TranscriptRow.source))
         if statuses:
             query = query.where(PlaudFile.status.in_([FileStatus(s) for s in statuses]))
         if not include_trash:
